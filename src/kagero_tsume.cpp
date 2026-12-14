@@ -1457,9 +1457,13 @@ struct SolveStats {
 struct SolveResult {
     Verdict verdict = Verdict::UNKNOWN;
     std::vector<Move> pv;
+    std::vector<Move> mudaai_excluded_pv;
     bool verified = false;
     bool shortest_proven = false;
     int verified_max_plies = 0;
+    int mudaai_excluded_plies = 0;
+    int mudaai_removed_pairs = 0;
+    int mudaai_cut_plies = 0;
     SolveStats stats;
 };
 
@@ -1553,6 +1557,18 @@ public:
                             break;
                         }
                     }
+                }
+            }
+            if (res.verified) {
+                if (res.verified_max_plies <= 1) {
+                    res.mudaai_excluded_pv = res.pv;
+                    res.mudaai_excluded_plies = res.verified_max_plies;
+                } else {
+                    auto mf = filter_and_truncate_pv(pos, res.pv);
+                    res.mudaai_excluded_pv = std::move(mf.pv);
+                    res.mudaai_excluded_plies = static_cast<int>(res.mudaai_excluded_pv.size());
+                    res.mudaai_removed_pairs = mf.removed_pairs;
+                    res.mudaai_cut_plies = mf.cut_plies;
                 }
             }
         } else if (root.dn == 0 && !aborted_) {
@@ -2951,6 +2967,196 @@ private:
             return r;
         }
     }
+
+    // ------------------------------------------------------------------------
+    // Post-Verification MudaaiExcluded (rust-tsume #222) PV Filter & Truncation
+    // ------------------------------------------------------------------------
+    struct StateKey {
+        uint64_t bhash;
+        Hand hand;
+        bool operator==(const StateKey& o) const {
+            return bhash == o.bhash && hand == o.hand;
+        }
+    };
+    struct StateKeyHash {
+        size_t operator()(const StateKey& k) const {
+            return static_cast<size_t>(k.bhash ^ (static_cast<uint64_t>(k.hand) * 0x9E3779B97F4A7C15ULL));
+        }
+    };
+
+    static bool is_interposition(const Position& pos, Move m) {
+        if (pos.side != WHITE || !pos.in_check(WHITE)) return false;
+        if (m.is_drop()) return true;
+        if (m.moved_pt() == KING) return false;
+        if (m.captured_pt() != PT_NONE) return false;
+        return true;
+    }
+
+    static int is_mate_modulo_rec(Position& pos, int depth,
+                                  std::unordered_map<StateKey, bool, StateKeyHash>& memo,
+                                  uint64_t& nodes, uint64_t budget) {
+        if (nodes++ >= budget || depth > 40) return -1;
+        if (!pos.in_check(WHITE)) return 0;
+        MoveList evasions;
+        pos.generate_evasions(evasions);
+        if (evasions.empty()) return 1;
+
+        StateKey sk{pos.board_hash, pos.hand[BLACK]};
+        auto it = memo.find(sk);
+        if (it != memo.end()) return it->second ? 1 : 0;
+
+        bool result = true;
+        for (Move m : evasions) {
+            if (!is_interposition(pos, m)) {
+                result = false;
+                break;
+            }
+            pos.do_move(m);
+            MoveList checks;
+            pos.generate_checks(checks);
+            bool futile = false;
+            for (Move cap : checks) {
+                if (!cap.is_drop() && cap.to() == m.to()) {
+                    pos.do_move(cap);
+                    int sub = is_mate_modulo_rec(pos, depth + 1, memo, nodes, budget);
+                    pos.undo_move(cap);
+                    if (sub < 0) {
+                        pos.undo_move(m);
+                        return -1;
+                    }
+                    if (sub == 1) {
+                        futile = true;
+                        break;
+                    }
+                }
+            }
+            pos.undo_move(m);
+            if (!futile) {
+                result = false;
+                break;
+            }
+        }
+        memo[sk] = result;
+        return result ? 1 : 0;
+    }
+
+    static bool verify_line_modulo(Position cur, const std::vector<Move>& pv, uint64_t budget = 50000) {
+        if (pv.empty()) return false;
+        MoveList legal;
+        for (Move m : pv) {
+            if (cur.side == BLACK) cur.generate_checks(legal);
+            else cur.generate_evasions(legal);
+            bool ok = false;
+            for (Move lm : legal) {
+                if (lm == m) { ok = true; break; }
+            }
+            if (!ok) return false;
+            cur.do_move(m);
+        }
+        if (cur.side != WHITE) return false;
+        if (!cur.has_any_evasion(WHITE)) return true;
+        if (!cur.in_check(WHITE)) return false;
+        std::unordered_map<StateKey, bool, StateKeyHash> memo;
+        uint64_t nodes = 0;
+        return is_mate_modulo_rec(cur, 0, memo, nodes, budget) == 1;
+    }
+
+    static std::pair<std::vector<Move>, int> truncate_pv(const Position& root, const std::vector<Move>& pv) {
+        Position cur = root;
+        MoveList legal;
+        for (size_t k = 1; k < pv.size(); ++k) {
+            if (cur.side == BLACK) cur.generate_checks(legal);
+            else cur.generate_evasions(legal);
+            bool ok = false;
+            for (Move lm : legal) {
+                if (lm == pv[k - 1]) { ok = true; break; }
+            }
+            if (!ok) return {pv, 0};
+            cur.do_move(pv[k - 1]);
+            if (cur.side == BLACK) continue;
+            if (!is_interposition(cur, pv[k])) continue;
+            std::vector<Move> prefix(pv.begin(), pv.begin() + static_cast<ptrdiff_t>(k));
+            if (verify_line_modulo(root, prefix)) {
+                return {std::move(prefix), static_cast<int>(pv.size() - k)};
+            }
+        }
+        return {pv, 0};
+    }
+
+    static std::pair<std::vector<Move>, int> filter_pv(const Position& root, std::vector<Move> pv) {
+        int removed = 0;
+        while (true) {
+            std::vector<size_t> starts;
+            Position cur = root;
+            MoveList legal;
+            for (size_t i = 0; i < pv.size(); ++i) {
+                if (cur.side == WHITE && i + 1 < pv.size() &&
+                    is_interposition(cur, pv[i]) &&
+                    !pv[i + 1].is_drop() && pv[i + 1].to() == pv[i].to()) {
+                    starts.push_back(i);
+                }
+                if (cur.side == BLACK) cur.generate_checks(legal);
+                else cur.generate_evasions(legal);
+                bool ok = false;
+                for (Move lm : legal) {
+                    if (lm == pv[i]) { ok = true; break; }
+                }
+                if (!ok) return {pv, removed};
+                cur.do_move(pv[i]);
+            }
+            if (starts.empty()) break;
+
+            std::vector<std::vector<size_t>> chains;
+            for (size_t s : starts) {
+                if (!chains.empty() && s == chains.back().back() + 2) {
+                    chains.back().push_back(s);
+                } else {
+                    chains.push_back({s});
+                }
+            }
+
+            bool accepted = false;
+            for (const auto& chain : chains) {
+                std::vector<std::vector<size_t>> groups;
+                if (chain.size() > 1) groups.push_back(chain);
+                for (size_t s : chain) groups.push_back({s});
+                for (const auto& group : groups) {
+                    std::vector<bool> drop(pv.size(), false);
+                    for (size_t s : group) {
+                        drop[s] = true;
+                        drop[s + 1] = true;
+                    }
+                    std::vector<Move> candidate;
+                    candidate.reserve(pv.size());
+                    for (size_t i = 0; i < pv.size(); ++i) {
+                        if (!drop[i]) candidate.push_back(pv[i]);
+                    }
+                    if (!candidate.empty() && verify_line_modulo(root, candidate)) {
+                        removed += static_cast<int>(group.size());
+                        pv = std::move(candidate);
+                        accepted = true;
+                        break;
+                    }
+                }
+                if (accepted) break;
+            }
+            if (!accepted) break;
+        }
+        return {pv, removed};
+    }
+
+    struct MudaaiFilterResult {
+        std::vector<Move> pv;
+        int removed_pairs = 0;
+        int cut_plies = 0;
+    };
+
+    static MudaaiFilterResult filter_and_truncate_pv(const Position& root, const std::vector<Move>& pv) {
+        auto [p1, cut1] = truncate_pv(root, pv);
+        auto [p2, rem] = filter_pv(root, std::move(p1));
+        auto [p3, cut2] = truncate_pv(root, p2);
+        return {std::move(p3), rem, cut1 + cut2};
+    }
 };
 
 // ============================================================================
@@ -3165,6 +3371,15 @@ int main(int argc, char** argv) {
                       << ", plies=" << res.verified_max_plies << (shortest ? (res.shortest_proven ? ", shortest=YES" : ", shortest=NO") : "") << ")\n"
                       << "PV (JP) : " << format_pv_jp(res.pv) << "\n"
                       << "PV (USI): " << format_pv_usi(res.pv) << "\n";
+            if (res.verified && !res.mudaai_excluded_pv.empty()) {
+                std::cout << "NoMudaai: plies=" << res.mudaai_excluded_plies
+                          << " (removed_pairs=" << res.mudaai_removed_pairs
+                          << ", cut_plies=" << res.mudaai_cut_plies << ")\n";
+                if (res.mudaai_excluded_plies != res.verified_max_plies) {
+                    std::cout << "PV (NoMudaai JP) : " << format_pv_jp(res.mudaai_excluded_pv) << "\n"
+                              << "PV (NoMudaai USI): " << format_pv_usi(res.mudaai_excluded_pv) << "\n";
+                }
+            }
         } else if (res.verdict == Verdict::NO_MATE) {
             std::cout << "Verdict : NO_MATE\n";
         } else {

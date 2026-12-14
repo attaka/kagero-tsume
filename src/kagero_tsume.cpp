@@ -1,4 +1,4 @@
-// Kagero-Tsume (陽炎詰) v0.5 - Standalone Zero-Dependency C++20 Tsume-Shogi Solver
+// Kagero-Tsume (陽炎詰) v0.6 - Standalone Zero-Dependency C++20 Tsume-Shogi Solver
 // Architecture:
 //   - Bit-packed 28-bit Hand with O(1) dominance check (superiority/inferiority)
 //   - Exact Tsume-Shogi rule engine (uchifuzume, nifu, pins, double-check, white remaining hand)
@@ -192,18 +192,6 @@ struct Move {
     constexpr bool is_promo() const { return ((v >> 15) & 1) != 0; }
     constexpr PieceType moved_pt() const { return static_cast<PieceType>((v >> 16) & 0x1F); }
     constexpr PieceType captured_pt() const { return static_cast<PieceType>((v >> 21) & 0x1F); }
-    constexpr uint32_t pack24() const {
-        return (v & 0xFFFFu) |
-               (static_cast<uint32_t>(moved_pt() & 0x0Fu) << 16) |
-               (static_cast<uint32_t>(captured_pt() & 0x0Fu) << 20);
-    }
-    static constexpr Move unpack24(uint32_t p) {
-        return Move{
-            (p & 0xFFFFu) |
-            (((p >> 16) & 0x0Fu) << 16) |
-            (((p >> 20) & 0x0Fu) << 21)
-        };
-    }
     constexpr bool operator==(const Move& o) const { return v == o.v; }
     constexpr bool operator!=(const Move& o) const { return v != o.v; }
 
@@ -345,7 +333,6 @@ struct Geometry {
     int8_t knight_from[2][81][2]{};
     uint8_t knight_from_cnt[2][81]{};
 
-    BB sq_bb[81]{};
     BB ray_bb[8][81]{};
     BB orth_rays[81]{};
     BB diag_rays[81]{};
@@ -373,7 +360,6 @@ struct Geometry {
         }
 
         for (int a = 0; a < 81; ++a) {
-            sq_bb[a] = bb_sq(static_cast<Square>(a));
             int ax = sq_x(a), ay = sq_y(a);
             for (int d = 0; d < 8; ++d) {
                 int x = ax + DIR_DX[d], y = ay + DIR_DY[d];
@@ -662,39 +648,9 @@ struct Position {
         }
     }
 
-    inline uint64_t child_board_hash(Move m) const {
-        const auto& z = zobrist();
-        uint64_t h = board_hash ^ z.side;
-        if (m.is_drop()) {
-            h ^= z.psq[make_piece(side, m.drop_pt())][m.to()];
-        } else {
-            Square from = m.from();
-            Square to = m.to();
-            Piece moved = board[from];
-            PieceType pt = piece_type(moved);
-            PieceType new_pt = m.is_promo() ? promote_pt(pt) : pt;
-            h ^= z.psq[moved][from] ^ z.psq[make_piece(side, new_pt)][to];
-            PieceType cap_pt = m.captured_pt();
-            if (cap_pt != PT_NONE) {
-                h ^= z.psq[make_piece(opp(side), cap_pt)][to];
-            }
-        }
-        return h;
-    }
-
-    inline Hand child_black_hand(Move m) const {
-        if (side == WHITE) return hand[BLACK];
-        if (m.is_drop()) return hand_sub(hand[BLACK], m.drop_pt());
-        PieceType cap_pt = m.captured_pt();
-        if (cap_pt != PT_NONE && cap_pt != KING) {
-            return hand_add(hand[BLACK], unpromote_pt(cap_pt));
-        }
-        return hand[BLACK];
-    }
-
     bool is_attacked(Square sq, Color attacker, Square ignore_sq = SQ_NONE) const {
         const auto& g = geom();
-        const BB mask_ign = (ignore_sq == SQ_NONE) ? ~BB(0) : ~g.sq_bb[ignore_sq];
+        const BB mask_ign = (ignore_sq == SQ_NONE) ? ~BB(0) : ~bb_sq(ignore_sq);
 
         if (((g.att_knight[attacker][sq] & knight_bb[attacker]) |
              (g.att_pawn[attacker][sq]   & pawn_bb[attacker])   |
@@ -708,12 +664,26 @@ struct Position {
 
         const BB occ_m = occ_all & mask_ign;
         const int lance_dir = (attacker == BLACK) ? 4 : 0;
-        BB cand_sliders = ((orth_sliders[attacker] & g.orth_rays[sq]) |
-                           (lance_bb[attacker] & g.ray_bb[lance_dir][sq]) |
-                           (diag_sliders[attacker] & g.diag_rays[sq])) & mask_ign;
-        while (cand_sliders) {
-            Square s = pop_lsb128(cand_sliders);
-            if ((g.between_bb[sq][s] & occ_m) == 0) return true;
+        BB cand_orth = ((orth_sliders[attacker] & g.orth_rays[sq]) |
+                        (lance_bb[attacker] & g.ray_bb[lance_dir][sq])) & mask_ign;
+        if (cand_orth) {
+            for (int d = 0; d < 8; d += 2) {
+                BB r = g.ray_bb[d][sq];
+                if (cand_orth & r) {
+                    Square blk = first_blocker(d, r & occ_m);
+                    if (cand_orth & bb_sq(blk)) return true;
+                }
+            }
+        }
+        BB cand_diag = (diag_sliders[attacker] & g.diag_rays[sq]) & mask_ign;
+        if (cand_diag) {
+            for (int d = 1; d < 8; d += 2) {
+                BB r = g.ray_bb[d][sq];
+                if (cand_diag & r) {
+                    Square blk = first_blocker(d, r & occ_m);
+                    if (cand_diag & bb_sq(blk)) return true;
+                }
+            }
         }
         return false;
     }
@@ -743,14 +713,31 @@ struct Position {
         }
 
         const int lance_dir = (attacker == BLACK) ? 4 : 0;
-        BB cand_sliders = (orth_sliders[attacker] & g.orth_rays[ksq]) |
-                          (lance_bb[attacker] & g.ray_bb[lance_dir][ksq]) |
-                          (diag_sliders[attacker] & g.diag_rays[ksq]);
-        while (cand_sliders) {
-            Square s = pop_lsb128(cand_sliders);
-            if ((g.between_bb[ksq][s] & occ_all) == 0) {
-                checkers[cnt++] = s;
-                if (cnt == 2) return 2;
+        BB cand_orth = (orth_sliders[attacker] & g.orth_rays[ksq]) |
+                       (lance_bb[attacker] & g.ray_bb[lance_dir][ksq]);
+        if (cand_orth) {
+            for (int d = 0; d < 8; d += 2) {
+                BB r = g.ray_bb[d][ksq];
+                if (cand_orth & r) {
+                    Square blk = first_blocker(d, r & occ_all);
+                    if (cand_orth & bb_sq(blk)) {
+                        checkers[cnt++] = blk;
+                        if (cnt == 2) return 2;
+                    }
+                }
+            }
+        }
+        BB cand_diag = diag_sliders[attacker] & g.diag_rays[ksq];
+        if (cand_diag) {
+            for (int d = 1; d < 8; d += 2) {
+                BB r = g.ray_bb[d][ksq];
+                if (cand_diag & r) {
+                    Square blk = first_blocker(d, r & occ_all);
+                    if (cand_diag & bb_sq(blk)) {
+                        checkers[cnt++] = blk;
+                        if (cnt == 2) return 2;
+                    }
+                }
             }
         }
         return cnt;
@@ -1224,6 +1211,10 @@ public:
     void clear() {
         for (auto& c : clusters_)
             for (auto& e : c) e = TTEntry{};
+        for (size_t i = 0; i < PROOF_SHARDS; ++i) {
+            std::lock_guard<std::mutex> lk(proof_locks_[i]);
+            proof_shards_[i].clear();
+        }
         generation_ = 1;
     }
 
@@ -1263,12 +1254,60 @@ public:
         return exact_working;
     }
 
+    // Eviction-free proof lookup for independent Proof-DAG verification
+    LookupResult probe_proven(uint64_t bhash, Hand black_hand) const {
+        auto lr = probe(bhash, black_hand);
+        if (lr.found && lr.status == ST_PROVEN) return lr;
+        const size_t sh = bhash & (PROOF_SHARDS - 1);
+        std::unique_lock<std::mutex> lk;
+        if (thread_safe_) lk = std::unique_lock<std::mutex>(proof_locks_[sh]);
+        auto it = proof_shards_[sh].find(bhash);
+        if (it != proof_shards_[sh].end()) {
+            for (const auto& pe : it->second) {
+                if (hand_ge(black_hand, pe.hand)) {
+                    return {0, INF_PN, pe.hand, pe.best_move, 0, true, ST_PROVEN};
+                }
+            }
+        }
+        return lr;
+    }
+
+    size_t proof_store_count() const {
+        size_t tot = 0;
+        for (size_t i = 0; i < PROOF_SHARDS; ++i) tot += proof_shards_[i].size();
+        return tot;
+    }
+
     inline void prefetch(uint64_t bhash) const {
         __builtin_prefetch(&clusters_[bhash & mask_], 0, 1);
     }
 
+    void record_proof_locked(uint64_t bhash, Hand h, Move best_move) {
+        const size_t sh = bhash & (PROOF_SHARDS - 1);
+        std::unique_lock<std::mutex> lk;
+        if (thread_safe_) lk = std::unique_lock<std::mutex>(proof_locks_[sh]);
+        auto& vec = proof_shards_[sh][bhash];
+        for (auto& pe : vec) {
+            if (hand_ge(pe.hand, h)) {
+                pe.hand = h;
+                if (!best_move.is_none()) pe.best_move = best_move;
+                return;
+            }
+            if (hand_ge(h, pe.hand)) {
+                if (pe.best_move.is_none() && !best_move.is_none()) pe.best_move = best_move;
+                return;
+            }
+        }
+        if (vec.size() < 32) {
+            vec.push_back({h, best_move});
+        }
+    }
+
     void store(uint64_t bhash, Hand h, uint32_t pn, uint32_t dn, Move best_move,
                EntryStatus st, uint16_t depth) {
+        if (st == ST_PROVEN) {
+            record_proof_locked(bhash, h, best_move);
+        }
         const size_t idx = bhash & mask_;
         std::unique_lock<std::mutex> lk;
         if (thread_safe_) lk = std::unique_lock<std::mutex>(locks_[idx & (NUM_LOCKS - 1)]);
@@ -1312,7 +1351,8 @@ public:
                 break;
             }
             int score = 0;
-            if (cl[i].status == ST_PROVEN || cl[i].status == ST_DISPROVEN) score += 10000;
+            if (cl[i].status == ST_PROVEN) score += 100000;
+            else if (cl[i].status == ST_DISPROVEN) score += 10000;
             if (cl[i].age == generation_) score += 1000;
             score += static_cast<int>(cl[i].pn + cl[i].dn > 500 ? 500 : cl[i].pn + cl[i].dn);
             if (score < best_score) {
@@ -1343,9 +1383,16 @@ public:
     };
 
 private:
+    struct ProofEntry {
+        Hand hand = HAND_EMPTY;
+        Move best_move = Move::none();
+    };
     static constexpr size_t NUM_LOCKS = 256;
+    static constexpr size_t PROOF_SHARDS = 64;
     std::vector<TTCluster> clusters_;
     mutable std::array<std::mutex, NUM_LOCKS> locks_;
+    std::array<std::unordered_map<uint64_t, std::vector<ProofEntry>>, PROOF_SHARDS> proof_shards_;
+    mutable std::array<std::mutex, PROOF_SHARDS> proof_locks_;
     size_t mask_ = 0;
     uint16_t generation_ = 1;
     bool thread_safe_ = false;
@@ -1705,7 +1752,7 @@ private:
         std::vector<pthread_t> pthreads(static_cast<size_t>(num_threads));
         pthread_attr_t attr;
         pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 16u * 1024u * 1024u); // 16 MiB stack per worker on macOS
+        pthread_attr_setstacksize(&attr, 16u * 1024u * 1024u);
 
         for (int t = 0; t < num_threads; ++t) {
             args[static_cast<size_t>(t)] = WorkerArg{
@@ -2391,7 +2438,7 @@ private:
                 return {false, 0, {}};
             }
 
-            auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+            auto lr = tt_.probe_proven(pos.board_hash, pos.hand[BLACK]);
             std::vector<Move> ordered;
             ordered.reserve(checks.size());
             if (lr.found && !lr.best_move.is_none()) {
@@ -2404,7 +2451,7 @@ private:
                 pos.do_move(m);
                 bool child_proven = !pos.has_any_evasion(WHITE);
                 if (!child_proven) {
-                    auto clr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                    auto clr = tt_.probe_proven(pos.board_hash, pos.hand[BLACK]);
                     if (clr.found && clr.status == ST_PROVEN) child_proven = true;
                 }
                 pos.undo_move(m);
@@ -2790,7 +2837,7 @@ inline int run_self_test(bool verbose_stats = false) {
     uint64_t total_nodes = 0, total_tt = 0, total_mudaai = 0, total_tca = 0;
     double total_ms = 0.0;
 
-    std::cout << "=== Kagero-Tsume v0.5 Self-Test & Benchmark ===\n";
+    std::cout << "=== Kagero-Tsume v0.6 Self-Test & Benchmark ===\n";
     for (const auto& tc : suite) {
         Position pos;
         if (!pos.parse_sfen(tc.sfen)) {
@@ -2897,19 +2944,25 @@ int main(int argc, char** argv) {
         bool unique = false;
         uint64_t max_nodes = 10000000;
         int threads = 1;
+        size_t tt_mb = 64;
         for (int i = 3; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--shortest") shortest = true;
             else if (arg == "--unique") unique = true;
             else if (arg == "--nodes" && i + 1 < argc) max_nodes = std::stoull(argv[++i]);
             else if (arg == "--threads" && i + 1 < argc) threads = std::max(1, std::stoi(argv[++i]));
+            else if (arg == "--tt-mb" && i + 1 < argc) tt_mb = std::max<size_t>(4, std::stoull(argv[++i]));
         }
         Position pos;
         if (!pos.parse_sfen(sfen)) {
             std::cerr << "Error: Invalid SFEN\n";
             return 1;
         }
-        DfPnSolver solver(1u << 18);
+        size_t tt_bytes = tt_mb * 1024ULL * 1024ULL;
+        size_t raw_clusters = tt_bytes / sizeof(TranspositionTable::TTCluster);
+        size_t tt_clusters = (1u << 14);
+        while ((tt_clusters << 1) <= raw_clusters) tt_clusters <<= 1;
+        DfPnSolver solver(tt_clusters);
         DfPnSolver::Config cfg;
         cfg.max_nodes = max_nodes;
         cfg.num_threads = threads;
@@ -2952,11 +3005,11 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "Kagero-Tsume (陽炎詰) v0.5 - C++20 Tsume-Shogi Solver\n"
+    std::cout << "Kagero-Tsume (陽炎詰) v0.6 - C++20 Tsume-Shogi Solver\n"
               << "Usage:\n"
               << "  kagero_tsume --self-test\n"
               << "  kagero_tsume --bench\n"
-              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--nodes N]\n"
+              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--threads N] [--tt-mb MB] [--nodes N]\n"
               << "  kagero_tsume --usi\n";
     return 0;
 }

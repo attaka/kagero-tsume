@@ -191,6 +191,18 @@ struct Move {
     constexpr bool is_promo() const { return ((v >> 15) & 1) != 0; }
     constexpr PieceType moved_pt() const { return static_cast<PieceType>((v >> 16) & 0x1F); }
     constexpr PieceType captured_pt() const { return static_cast<PieceType>((v >> 21) & 0x1F); }
+    constexpr uint32_t pack24() const {
+        return (v & 0xFFFFu) |
+               (static_cast<uint32_t>(moved_pt() & 0x0Fu) << 16) |
+               (static_cast<uint32_t>(captured_pt() & 0x0Fu) << 20);
+    }
+    static constexpr Move unpack24(uint32_t p) {
+        return Move{
+            (p & 0xFFFFu) |
+            (((p >> 16) & 0x0Fu) << 16) |
+            (((p >> 20) & 0x0Fu) << 21)
+        };
+    }
     constexpr bool operator==(const Move& o) const { return v == o.v; }
     constexpr bool operator!=(const Move& o) const { return v != o.v; }
 
@@ -332,6 +344,7 @@ struct Geometry {
     int8_t knight_from[2][81][2]{};
     uint8_t knight_from_cnt[2][81]{};
 
+    BB sq_bb[81]{};
     BB ray_bb[8][81]{};
     BB orth_rays[81]{};
     BB diag_rays[81]{};
@@ -359,6 +372,7 @@ struct Geometry {
         }
 
         for (int a = 0; a < 81; ++a) {
+            sq_bb[a] = bb_sq(static_cast<Square>(a));
             int ax = sq_x(a), ay = sq_y(a);
             for (int d = 0; d < 8; ++d) {
                 int x = ax + DIR_DX[d], y = ay + DIR_DY[d];
@@ -647,9 +661,39 @@ struct Position {
         }
     }
 
+    inline uint64_t child_board_hash(Move m) const {
+        const auto& z = zobrist();
+        uint64_t h = board_hash ^ z.side;
+        if (m.is_drop()) {
+            h ^= z.psq[make_piece(side, m.drop_pt())][m.to()];
+        } else {
+            Square from = m.from();
+            Square to = m.to();
+            Piece moved = board[from];
+            PieceType pt = piece_type(moved);
+            PieceType new_pt = m.is_promo() ? promote_pt(pt) : pt;
+            h ^= z.psq[moved][from] ^ z.psq[make_piece(side, new_pt)][to];
+            PieceType cap_pt = m.captured_pt();
+            if (cap_pt != PT_NONE) {
+                h ^= z.psq[make_piece(opp(side), cap_pt)][to];
+            }
+        }
+        return h;
+    }
+
+    inline Hand child_black_hand(Move m) const {
+        if (side == WHITE) return hand[BLACK];
+        if (m.is_drop()) return hand_sub(hand[BLACK], m.drop_pt());
+        PieceType cap_pt = m.captured_pt();
+        if (cap_pt != PT_NONE && cap_pt != KING) {
+            return hand_add(hand[BLACK], unpromote_pt(cap_pt));
+        }
+        return hand[BLACK];
+    }
+
     bool is_attacked(Square sq, Color attacker, Square ignore_sq = SQ_NONE) const {
         const auto& g = geom();
-        const BB mask_ign = (ignore_sq == SQ_NONE) ? ~BB(0) : ~bb_sq(ignore_sq);
+        const BB mask_ign = (ignore_sq == SQ_NONE) ? ~BB(0) : ~g.sq_bb[ignore_sq];
 
         if (((g.att_knight[attacker][sq] & knight_bb[attacker]) |
              (g.att_pawn[attacker][sq]   & pawn_bb[attacker])   |
@@ -663,26 +707,12 @@ struct Position {
 
         const BB occ_m = occ_all & mask_ign;
         const int lance_dir = (attacker == BLACK) ? 4 : 0;
-        BB cand_orth = ((orth_sliders[attacker] & g.orth_rays[sq]) |
-                        (lance_bb[attacker] & g.ray_bb[lance_dir][sq])) & mask_ign;
-        if (cand_orth) {
-            for (int d = 0; d < 8; d += 2) {
-                BB r = g.ray_bb[d][sq];
-                if (cand_orth & r) {
-                    Square blk = first_blocker(d, r & occ_m);
-                    if (cand_orth & bb_sq(blk)) return true;
-                }
-            }
-        }
-        BB cand_diag = (diag_sliders[attacker] & g.diag_rays[sq]) & mask_ign;
-        if (cand_diag) {
-            for (int d = 1; d < 8; d += 2) {
-                BB r = g.ray_bb[d][sq];
-                if (cand_diag & r) {
-                    Square blk = first_blocker(d, r & occ_m);
-                    if (cand_diag & bb_sq(blk)) return true;
-                }
-            }
+        BB cand_sliders = ((orth_sliders[attacker] & g.orth_rays[sq]) |
+                           (lance_bb[attacker] & g.ray_bb[lance_dir][sq]) |
+                           (diag_sliders[attacker] & g.diag_rays[sq])) & mask_ign;
+        while (cand_sliders) {
+            Square s = pop_lsb128(cand_sliders);
+            if ((g.between_bb[sq][s] & occ_m) == 0) return true;
         }
         return false;
     }
@@ -712,31 +742,14 @@ struct Position {
         }
 
         const int lance_dir = (attacker == BLACK) ? 4 : 0;
-        BB cand_orth = (orth_sliders[attacker] & g.orth_rays[ksq]) |
-                       (lance_bb[attacker] & g.ray_bb[lance_dir][ksq]);
-        if (cand_orth) {
-            for (int d = 0; d < 8; d += 2) {
-                BB r = g.ray_bb[d][ksq];
-                if (cand_orth & r) {
-                    Square blk = first_blocker(d, r & occ_all);
-                    if (cand_orth & bb_sq(blk)) {
-                        checkers[cnt++] = blk;
-                        if (cnt == 2) return 2;
-                    }
-                }
-            }
-        }
-        BB cand_diag = diag_sliders[attacker] & g.diag_rays[ksq];
-        if (cand_diag) {
-            for (int d = 1; d < 8; d += 2) {
-                BB r = g.ray_bb[d][ksq];
-                if (cand_diag & r) {
-                    Square blk = first_blocker(d, r & occ_all);
-                    if (cand_diag & bb_sq(blk)) {
-                        checkers[cnt++] = blk;
-                        if (cnt == 2) return 2;
-                    }
-                }
+        BB cand_sliders = (orth_sliders[attacker] & g.orth_rays[ksq]) |
+                          (lance_bb[attacker] & g.ray_bb[lance_dir][ksq]) |
+                          (diag_sliders[attacker] & g.diag_rays[ksq]);
+        while (cand_sliders) {
+            Square s = pop_lsb128(cand_sliders);
+            if ((g.between_bb[ksq][s] & occ_all) == 0) {
+                checkers[cnt++] = s;
+                if (cnt == 2) return 2;
             }
         }
         return cnt;
@@ -1737,6 +1750,17 @@ private:
                 lst.tt_hits++;
                 return {INF_PN, 0, probe_self.dom_hand, Move::none(), false};
             }
+            if (probe_self.pn >= th_pn || probe_self.dn >= th_dn) {
+                lst.tt_hits++;
+                return {probe_self.pn, probe_self.dn, pos.hand[BLACK], probe_self.best_move, false};
+            }
+        }
+        for (const auto& anc : lpath) {
+            if (anc.board_hash == pos.board_hash && anc.side == pos.side &&
+                hand_ge(anc.black_hand, pos.hand[BLACK])) {
+                lst.loop_cuts++;
+                return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
+            }
         }
 
         MoveList moves;
@@ -1926,17 +1950,39 @@ private:
             if (ch.path_dependent) any_path_dep = true;
 
             if (!is_or && single_king && ch.pn == 0 && moves[pick].is_drop() &&
-                !ch.winning_move.is_none() && ch.winning_move.to() == moves[pick].to()) {
-                PieceType dropped_pt = moves[pick].drop_pt();
-                if (hand_count(ch.dom_hand, dropped_pt) == 0) {
-                    Square drop_sq = moves[pick].to();
+                !ch.winning_move.is_none() && !ch.winning_move.is_drop() &&
+                ch.winning_move.to() == moves[pick].to()) {
+                Square drop_sq = moves[pick].to();
+                // Verify that the post-capture proof hand doesn't depend on the dropped piece type:
+                // Since `ch.winning_move` captures `moves[pick].drop_pt()`, if the winning child's
+                // proof hand `ch.dom_hand` is already <= `pos.hand[BLACK]` AND after capture the
+                // sub-proof did not need the extra captured piece, check via child TT:
+                pos.do_move(moves[pick]);
+                pos.do_move(ch.winning_move);
+                auto after_cap = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                pos.undo_move(ch.winning_move);
+                pos.undo_move(moves[pick]);
+
+                if (after_cap.found && after_cap.status == ST_PROVEN &&
+                    hand_ge(pos.hand[BLACK], after_cap.dom_hand)) {
+                    // The proof after capturing at `drop_sq` did NOT use the dropped piece at all!
+                    // Therefore every other drop on `drop_sq` is strictly dominated (futile interposition).
                     for (size_t j = 0; j < n; ++j) {
                         if (j == pick || c_pn[j] == 0) continue;
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
-                            c_ph[j] = ch.dom_hand;
+                            c_ph[j] = after_cap.dom_hand;
                             lst.mudaai_skips++;
+                            // Record proven move in TT so independent verifier can also follow fast
+                            pos.do_move(moves[j]);
+                            Move adapted_cap = Move::make_move(
+                                ch.winning_move.from(), ch.winning_move.to(),
+                                ch.winning_move.moved_pt(), moves[j].drop_pt(),
+                                ch.winning_move.is_promo());
+                            tt_.store(pos.board_hash, after_cap.dom_hand, 0, INF_PN,
+                                      adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
+                            pos.undo_move(moves[j]);
                         }
                     }
                 }

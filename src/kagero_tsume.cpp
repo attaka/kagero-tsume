@@ -1672,6 +1672,14 @@ private:
     };
     std::vector<BTTCluster> btt_;
 
+    struct BoundedProofEntry {
+        Hand hand = HAND_EMPTY;
+        uint16_t plies_left = 0;
+        Move best_move = Move::none();
+    };
+    static constexpr size_t BPROOF_SHARDS = 64;
+    std::array<std::unordered_map<uint64_t, std::vector<BoundedProofEntry>>, BPROOF_SHARDS> bproof_shards_;
+
     void init_bounded_tt() {
         if (btt_.empty()) {
             btt_.resize(BTT_CLUSTERS);
@@ -1679,6 +1687,7 @@ private:
             for (auto& c : btt_)
                 for (auto& x : c.e) x = BoundedTTEntry{};
         }
+        for (auto& sh : bproof_shards_) sh.clear();
     }
 
     struct BoundedOutcome {
@@ -1689,6 +1698,44 @@ private:
 
     inline uint64_t bounded_key(const Position& pos) const {
         return full_state_key(pos) ^ (pos.side == WHITE ? 0xD6E8FEB86659FD93ULL : 0ULL);
+    }
+
+    static inline uint64_t bproof_key(uint64_t bhash, Color side) {
+        return bhash ^ (side == WHITE ? 0xD6E8FEB86659FD93ULL : 0ULL);
+    }
+
+    void bproof_store(uint64_t bhash, Color side, Hand h, uint16_t plies_left, Move best_move) {
+        uint64_t bk = bproof_key(bhash, side);
+        auto& vec = bproof_shards_[bk & (BPROOF_SHARDS - 1)][bk];
+        for (auto& pe : vec) {
+            if (hand_ge(pe.hand, h) && pe.plies_left >= plies_left) {
+                pe.hand = h;
+                pe.plies_left = plies_left;
+                if (!best_move.is_none()) pe.best_move = best_move;
+                return;
+            }
+            if (hand_ge(h, pe.hand) && pe.plies_left <= plies_left) {
+                if (pe.best_move.is_none() && !best_move.is_none()) pe.best_move = best_move;
+                return;
+            }
+        }
+        if (vec.size() < 64) {
+            vec.push_back({h, plies_left, best_move});
+        }
+    }
+
+    bool bproof_probe(uint64_t bhash, Color side, Hand h, uint16_t plies_left, BoundedOutcome& out) const {
+        uint64_t bk = bproof_key(bhash, side);
+        const auto& sh = bproof_shards_[bk & (BPROOF_SHARDS - 1)];
+        auto it = sh.find(bk);
+        if (it == sh.end()) return false;
+        for (const auto& pe : it->second) {
+            if (hand_ge(h, pe.hand) && pe.plies_left <= plies_left) {
+                out = {0, INF_PN, pe.best_move};
+                return true;
+            }
+        }
+        return false;
     }
 
     bool btt_probe(uint64_t fkey, uint16_t plies_left, BoundedOutcome& out) const {
@@ -2618,6 +2665,9 @@ private:
                 stats_.tt_hits++;
                 return cached;
             }
+        } else if (bproof_probe(pos.board_hash, pos.side, pos.hand[BLACK], upl, cached)) {
+            stats_.tt_hits++;
+            return cached;
         }
 
         // Cross-layer pruning from main df-pn TT: globally disproven => disproven for any bound
@@ -2638,6 +2688,7 @@ private:
                 if (mated) {
                     stats_.mate1_hits++;
                     btt_store(fkey, 1, 0, INF_PN, m, ST_PROVEN);
+                    bproof_store(pos.board_hash, BLACK, pos.hand[BLACK], 1, m);
                     return {0, INF_PN, m};
                 }
             }
@@ -2649,6 +2700,7 @@ private:
             pos.generate_evasions(moves);
             if (moves.empty()) {
                 btt_store(fkey, 0, 0, INF_PN, Move::none(), ST_PROVEN);
+                bproof_store(pos.board_hash, WHITE, pos.hand[BLACK], 0, Move::none());
                 return {0, INF_PN, Move::none()};
             }
         }
@@ -2737,8 +2789,10 @@ private:
             best_move = moves[best_idx];
 
             if (cur_pn == 0) {
-                btt_store(fkey, upl, 0, INF_PN, is_or ? best_move : Move::none(), ST_PROVEN);
-                return {0, INF_PN, is_or ? best_move : Move::none()};
+                Move wm = is_or ? best_move : Move::none();
+                btt_store(fkey, upl, 0, INF_PN, wm, ST_PROVEN);
+                bproof_store(pos.board_hash, pos.side, pos.hand[BLACK], upl, wm);
+                return {0, INF_PN, wm};
             }
             if (cur_dn == 0) {
                 btt_store(fkey, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
@@ -2798,6 +2852,7 @@ private:
                                 ch.best_move.moved_pt(), moves[j].drop_pt(),
                                 ch.best_move.is_promo());
                             btt_store(c_fkey[j], child_pl, 0, INF_PN, adapted_cap, ST_PROVEN);
+                            bproof_store(c_hash[j], WHITE, c_hand[j], child_pl, adapted_cap);
                         }
                     }
                 }
@@ -2831,8 +2886,12 @@ private:
             MoveList checks;
             pos.generate_checks(checks);
             BoundedOutcome co;
-            if (btt_probe(bounded_key(pos), static_cast<uint16_t>(plies_left), co) &&
-                !co.best_move.is_none()) {
+            bool has_co = bproof_probe(pos.board_hash, BLACK, pos.hand[BLACK], static_cast<uint16_t>(plies_left), co);
+            if (!has_co || co.best_move.is_none()) {
+                has_co = btt_probe(bounded_key(pos), static_cast<uint16_t>(plies_left), co) && co.pn == 0;
+            }
+            bool has_best = has_co && !co.best_move.is_none();
+            if (has_best) {
                 for (size_t i = 1; i < checks.size(); ++i) {
                     if (checks[i] == co.best_move) {
                         std::swap(checks[0], checks[i]);
@@ -2840,12 +2899,15 @@ private:
                     }
                 }
             }
-            for (Move m : checks) {
+            for (size_t idx = 0; idx < checks.size(); ++idx) {
+                Move m = checks[idx];
+                bool is_best = (idx == 0 && has_best && m == co.best_move);
                 pos.do_move(m);
                 BoundedOutcome cco;
-                bool hinted = btt_probe(bounded_key(pos), static_cast<uint16_t>(plies_left - 1), cco) &&
-                              cco.pn == 0;
-                if (hinted || checks.size() <= 4) {
+                bool hinted = is_best ||
+                              bproof_probe(pos.board_hash, WHITE, pos.hand[BLACK], static_cast<uint16_t>(plies_left - 1), cco) ||
+                              (btt_probe(bounded_key(pos), static_cast<uint16_t>(plies_left - 1), cco) && cco.pn == 0);
+                if (hinted || checks.size() <= 4 || plies_left <= 3) {
                     auto sub = verify_bounded_rec(pos, plies_left - 1, memo);
                     if (sub.ok && sub.plies + 1 <= plies_left) {
                         pos.undo_move(m);

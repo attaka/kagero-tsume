@@ -1201,18 +1201,47 @@ enum EntryStatus : uint8_t {
 
 struct TTEntry {
     uint64_t board_hash = 0;
-    Hand hand = 0;
-    uint32_t pn = 1;
-    uint32_t dn = 1;
-    Move best_move = Move::none();
-    uint16_t age = 0;
-    uint16_t min_depth = 0xFFFF;
-    EntryStatus status = ST_EMPTY;
+    // lo: hand(28) | status(2) | pn(27) | age(7)
+    // hi: dn(27) | best_move24(24) | min_depth(13)
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+
+    inline Hand hand() const { return static_cast<Hand>(lo & 0x0FFFFFFFULL); }
+    inline EntryStatus status() const { return static_cast<EntryStatus>((lo >> 28) & 0x3ULL); }
+    inline uint32_t pn() const { return static_cast<uint32_t>((lo >> 30) & 0x07FFFFFFULL); }
+    inline uint16_t age() const { return static_cast<uint16_t>((lo >> 57) & 0x7FULL); }
+    inline uint32_t dn() const { return static_cast<uint32_t>(hi & 0x07FFFFFFULL); }
+    inline Move best_move() const { return Move::unpack24(static_cast<uint32_t>((hi >> 27) & 0xFFFFFFULL)); }
+    inline uint16_t min_depth() const { return static_cast<uint16_t>((hi >> 51) & 0x1FFFULL); }
+
+    inline void set(uint64_t bhash, Hand h, EntryStatus st, uint32_t pn_v, uint32_t dn_v,
+                    Move bm, uint16_t age_v, uint16_t md) {
+        board_hash = bhash;
+        lo = (static_cast<uint64_t>(h) & 0x0FFFFFFFULL) |
+             ((static_cast<uint64_t>(st) & 0x3ULL) << 28) |
+             ((static_cast<uint64_t>(pn_v) & 0x07FFFFFFULL) << 30) |
+             ((static_cast<uint64_t>(age_v) & 0x7FULL) << 57);
+        hi = (static_cast<uint64_t>(dn_v) & 0x07FFFFFFULL) |
+             ((static_cast<uint64_t>(bm.pack24()) & 0xFFFFFFULL) << 27) |
+             ((static_cast<uint64_t>(md) & 0x1FFFULL) << 51);
+    }
+    inline void set_lo(Hand h, EntryStatus st, uint32_t pn_v, uint16_t age_v) {
+        lo = (static_cast<uint64_t>(h) & 0x0FFFFFFFULL) |
+             ((static_cast<uint64_t>(st) & 0x3ULL) << 28) |
+             ((static_cast<uint64_t>(pn_v) & 0x07FFFFFFULL) << 30) |
+             ((static_cast<uint64_t>(age_v) & 0x7FULL) << 57);
+    }
+    inline void set_hi(uint32_t dn_v, Move bm, uint16_t md) {
+        hi = (static_cast<uint64_t>(dn_v) & 0x07FFFFFFULL) |
+             ((static_cast<uint64_t>(bm.pack24()) & 0xFFFFFFULL) << 27) |
+             ((static_cast<uint64_t>(md) & 0x1FFFULL) << 51);
+    }
 };
+static_assert(sizeof(TTEntry) == 24, "TTEntry must be 24 bytes");
 
 class TranspositionTable {
 public:
-    static constexpr size_t CLUSTER_SIZE = 8;
+    static constexpr size_t CLUSTER_SIZE = 5;
 
     explicit TranspositionTable(size_t num_clusters = (1u << 17)) {
         size_t n = 1;
@@ -1227,7 +1256,10 @@ public:
         generation_ = 1;
     }
 
-    void new_search() { generation_++; }
+    void new_search() {
+        generation_ = static_cast<uint16_t>((generation_ + 1) & 0x7Fu);
+        if (generation_ == 0) generation_ = 1;
+    }
     void set_thread_safe(bool on) { thread_safe_ = on; }
 
     struct LookupResult {
@@ -1235,7 +1267,7 @@ public:
         uint32_t dn = 1;
         Hand dom_hand = HAND_EMPTY;
         Move best_move = Move::none();
-        uint16_t min_depth = 0xFFFF;
+        uint16_t min_depth = 0x1FFF;
         bool found = false;
         EntryStatus status = ST_EMPTY;
     };
@@ -1247,17 +1279,19 @@ public:
         const auto& cl = clusters_[idx];
         LookupResult exact_working;
         for (const auto& e : cl) {
-            if (e.status == ST_EMPTY || e.board_hash != bhash) continue;
-            if (e.status == ST_PROVEN) {
-                if (hand_ge(black_hand, e.hand)) {
-                    return {0, INF_PN, e.hand, e.best_move, e.min_depth, true, ST_PROVEN};
+            const EntryStatus st = e.status();
+            if (st == ST_EMPTY || e.board_hash != bhash) continue;
+            const Hand eh = e.hand();
+            if (st == ST_PROVEN) {
+                if (hand_ge(black_hand, eh)) {
+                    return {0, INF_PN, eh, e.best_move(), e.min_depth(), true, ST_PROVEN};
                 }
-            } else if (e.status == ST_DISPROVEN) {
-                if (hand_ge(e.hand, black_hand)) {
-                    return {INF_PN, 0, e.hand, Move::none(), e.min_depth, true, ST_DISPROVEN};
+            } else if (st == ST_DISPROVEN) {
+                if (hand_ge(eh, black_hand)) {
+                    return {INF_PN, 0, eh, Move::none(), e.min_depth(), true, ST_DISPROVEN};
                 }
-            } else if (e.status == ST_WORKING && e.hand == black_hand) {
-                exact_working = {e.pn, e.dn, e.hand, e.best_move, e.min_depth, true, ST_WORKING};
+            } else if (st == ST_WORKING && eh == black_hand) {
+                exact_working = {e.pn(), e.dn(), eh, e.best_move(), e.min_depth(), true, ST_WORKING};
             }
         }
         return exact_working;
@@ -1269,37 +1303,35 @@ public:
 
     void store(uint64_t bhash, Hand h, uint32_t pn, uint32_t dn, Move best_move,
                EntryStatus st, uint16_t depth) {
+        const uint16_t d13 = std::min<uint16_t>(depth, 0x1FFFu);
         const size_t idx = bhash & mask_;
         std::unique_lock<std::mutex> lk;
         if (thread_safe_) lk = std::unique_lock<std::mutex>(locks_[idx & (NUM_LOCKS - 1)]);
         auto& cl = clusters_[idx];
 
         for (auto& e : cl) {
-            if (e.status == ST_EMPTY || e.board_hash != bhash) continue;
-            if (st == ST_PROVEN && e.status == ST_PROVEN) {
-                if (hand_ge(e.hand, h)) {
-                    e.hand = h;
-                    e.best_move = best_move;
-                    e.age = generation_;
-                    e.min_depth = std::min(e.min_depth, depth);
+            const EntryStatus est = e.status();
+            if (est == ST_EMPTY || e.board_hash != bhash) continue;
+            const Hand eh = e.hand();
+            const uint16_t md = std::min(e.min_depth(), d13);
+            if (st == ST_PROVEN && est == ST_PROVEN) {
+                if (hand_ge(eh, h)) {
+                    e.set_lo(h, ST_PROVEN, 0, generation_);
+                    e.set_hi(INF_PN, best_move, md);
                     return;
                 }
-                if (hand_ge(h, e.hand)) return;
-            } else if (st == ST_DISPROVEN && e.status == ST_DISPROVEN) {
-                if (hand_ge(h, e.hand)) {
-                    e.hand = h;
-                    e.age = generation_;
-                    e.min_depth = std::min(e.min_depth, depth);
+                if (hand_ge(h, eh)) return;
+            } else if (st == ST_DISPROVEN && est == ST_DISPROVEN) {
+                if (hand_ge(h, eh)) {
+                    e.set_lo(h, ST_DISPROVEN, INF_PN, generation_);
+                    e.set_hi(0, Move::none(), md);
                     return;
                 }
-                if (hand_ge(e.hand, h)) return;
-            } else if (e.hand == h && (e.status == ST_WORKING || st != ST_WORKING)) {
-                e.pn = pn;
-                e.dn = dn;
-                if (!best_move.is_none()) e.best_move = best_move;
-                e.status = st;
-                e.age = generation_;
-                e.min_depth = std::min(e.min_depth, depth);
+                if (hand_ge(eh, h)) return;
+            } else if (eh == h && (est == ST_WORKING || st != ST_WORKING)) {
+                Move bm = best_move.is_none() ? e.best_move() : best_move;
+                e.set_lo(h, st, pn, generation_);
+                e.set_hi(dn, bm, md);
                 return;
             }
         }
@@ -1307,33 +1339,28 @@ public:
         size_t victim = 0;
         int best_score = std::numeric_limits<int>::max();
         for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
-            if (cl[i].status == ST_EMPTY) {
+            const EntryStatus ist = cl[i].status();
+            if (ist == ST_EMPTY) {
                 victim = i;
                 break;
             }
             int score = 0;
-            if (cl[i].status == ST_PROVEN || cl[i].status == ST_DISPROVEN) score += 10000;
-            if (cl[i].age == generation_) score += 1000;
-            score += static_cast<int>(cl[i].pn + cl[i].dn > 500 ? 500 : cl[i].pn + cl[i].dn);
+            if (ist == ST_PROVEN || ist == ST_DISPROVEN) score += 10000;
+            if (cl[i].age() == generation_) score += 1000;
+            uint32_t sum = cl[i].pn() + cl[i].dn();
+            score += static_cast<int>(sum > 500 ? 500 : sum);
             if (score < best_score) {
                 best_score = score;
                 victim = i;
             }
         }
 
-        TTEntry& dst = cl[victim];
-        dst.board_hash = bhash;
-        dst.hand = h;
-        dst.pn = pn;
-        dst.dn = dn;
-        dst.best_move = best_move;
-        dst.status = st;
-        dst.age = generation_;
-        dst.min_depth = depth;
+        cl[victim].set(bhash, h, st, pn, dn, best_move, generation_, d13);
     }
 
     struct alignas(128) TTCluster {
         TTEntry entries[CLUSTER_SIZE];
+        uint64_t pad = 0;
         TTEntry* begin() { return entries; }
         TTEntry* end() { return entries + CLUSTER_SIZE; }
         const TTEntry* begin() const { return entries; }
@@ -1485,10 +1512,26 @@ public:
         std::vector<Move> pv;
     };
 
+    struct VerifyMemoEntry {
+        int plies = 0;
+        Move best_move = Move::none();
+    };
+
     VerifyResult verify_from_tt(Position root_pos) const {
-        std::unordered_map<uint64_t, std::pair<int, std::vector<Move>>> memo;
+        std::unordered_map<uint64_t, VerifyMemoEntry> memo;
         std::vector<uint64_t> active;
-        return verify_rec(root_pos, 0, 200, memo, active);
+        auto vr = verify_rec(root_pos, 0, 200, memo, active);
+        if (!vr.ok) return vr;
+        Position cur = root_pos;
+        vr.pv.reserve(static_cast<size_t>(vr.plies));
+        for (int p = 0; p < vr.plies; ++p) {
+            auto it = memo.find(full_state_key(cur));
+            if (it == memo.end() || it->second.best_move.is_none()) break;
+            Move m = it->second.best_move;
+            vr.pv.push_back(m);
+            cur.do_move(m);
+        }
+        return vr;
     }
 
     // Check all root checking moves to detect alternative first moves (余詰 / Yozume)
@@ -1829,14 +1872,21 @@ private:
         uint8_t c_path_dep[MoveList::CAP];
         bool has_old_child = false;
 
+        uint64_t c_hash[MoveList::CAP];
+        Hand c_hand[MoveList::CAP];
+        for (size_t i = 0; i < n; ++i) {
+            c_hash[i] = pos.child_board_hash(moves[i]);
+            c_hand[i] = pos.child_black_hand(moves[i]);
+            tt_.prefetch(c_hash[i]);
+        }
+        const Color child_side = opp(pos.side);
         for (size_t i = 0; i < n; ++i) {
             c_ph[i] = HAND_EMPTY;
             c_path_dep[i] = 0;
-            pos.do_move(moves[i]);
             bool looped = false;
             for (const auto& anc : lpath) {
-                if (anc.board_hash == pos.board_hash && anc.side == pos.side &&
-                    hand_ge(anc.black_hand, pos.hand[BLACK])) {
+                if (anc.board_hash == c_hash[i] && anc.side == child_side &&
+                    hand_ge(anc.black_hand, c_hand[i])) {
                     looped = true;
                     break;
                 }
@@ -1847,7 +1897,7 @@ private:
                 c_path_dep[i] = 1;
                 lst.loop_cuts++;
             } else {
-                auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                auto lr = tt_.probe(c_hash[i], c_hand[i]);
                 if (lr.found) {
                     lst.tt_hits++;
                     c_pn[i] = lr.pn;
@@ -1860,7 +1910,6 @@ private:
                     c_dn[i] = init.second;
                 }
             }
-            pos.undo_move(moves[i]);
         }
 
         Move best_move = moves[0];
@@ -2030,9 +2079,9 @@ private:
             if (dist <= 1 || m.captured_pt() != PT_NONE || m.is_promo()) {
                 pn = 1;
             } else if (m.is_drop()) {
-                pn = static_cast<uint32_t>(1 + dist);
+                pn = (dist <= 2) ? 1u : 2u;
             } else {
-                pn = 2;
+                pn = 1;
             }
             return {pn, 1};
         } else {
@@ -2172,12 +2221,19 @@ private:
         }
         bool has_old_child = false;
 
+        uint64_t c_hash[MoveList::CAP];
+        Hand c_hand[MoveList::CAP];
         for (size_t i = 0; i < n; ++i) {
-            pos.do_move(moves[i]);
+            c_hash[i] = pos.child_board_hash(moves[i]);
+            c_hand[i] = pos.child_black_hand(moves[i]);
+            tt_.prefetch(c_hash[i]);
+        }
+        const Color child_side = opp(pos.side);
+        for (size_t i = 0; i < n; ++i) {
             bool looped = false;
             for (const auto& anc : path_) {
-                if (anc.board_hash == pos.board_hash && anc.side == pos.side &&
-                    hand_ge(anc.black_hand, pos.hand[BLACK])) {
+                if (anc.board_hash == c_hash[i] && anc.side == child_side &&
+                    hand_ge(anc.black_hand, c_hand[i])) {
                     looped = true;
                     break;
                 }
@@ -2187,7 +2243,7 @@ private:
                 c_dn[i] = 0;
                 c_path_dep[i] = true;
             } else {
-                auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                auto lr = tt_.probe(c_hash[i], c_hand[i]);
                 if (lr.found) {
                     stats_.tt_hits++;
                     c_pn[i] = lr.pn;
@@ -2202,7 +2258,6 @@ private:
                     c_dn[i] = init.second;
                 }
             }
-            pos.undo_move(moves[i]);
         }
 
         Move best_move = moves[0];
@@ -2361,15 +2416,15 @@ private:
     // ------------------------------------------------------------------------
     // Independent Proof Verifier & PV Extractor (Never skips any legal evasion)
     // ------------------------------------------------------------------------
-    static uint64_t full_state_key(const Position& pos) {
-        uint64_t k = pos.board_hash;
-        k ^= static_cast<uint64_t>(pos.hand[BLACK]) * 0x9E3779B97F4A7C15ULL;
-        k ^= static_cast<uint64_t>(pos.hand[WHITE]) * 0xBF58476D1CE4E5B9ULL;
-        return k;
+    static inline uint64_t full_state_key(uint64_t bhash, Hand bhand) {
+        return bhash ^ (static_cast<uint64_t>(bhand) * 0x9E3779B97F4A7C15ULL);
+    }
+    static inline uint64_t full_state_key(const Position& pos) {
+        return full_state_key(pos.board_hash, pos.hand[BLACK]);
     }
 
     VerifyResult verify_rec(Position& pos, int depth, int max_plies,
-                            std::unordered_map<uint64_t, std::pair<int, std::vector<Move>>>& memo,
+                            std::unordered_map<uint64_t, VerifyMemoEntry>& memo,
                             std::vector<uint64_t>& active) const {
         if (depth > max_plies) return {false, 0, {}};
         uint64_t key = full_state_key(pos);
@@ -2378,13 +2433,13 @@ private:
         }
         auto it = memo.find(key);
         if (it != memo.end()) {
-            return {true, it->second.first, it->second.second};
+            return {true, it->second.plies, {}};
         }
 
         active.push_back(key);
 
         if (pos.side == BLACK) {
-            std::vector<Move> checks;
+            MoveList checks;
             pos.generate_checks(checks);
             if (checks.empty()) {
                 active.pop_back();
@@ -2392,39 +2447,43 @@ private:
             }
 
             auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
-            std::vector<Move> ordered;
-            ordered.reserve(checks.size());
+            Move hinted = Move::none();
             if (lr.found && !lr.best_move.is_none()) {
                 for (Move m : checks) {
-                    if (m == lr.best_move) { ordered.push_back(m); break; }
+                    if (m == lr.best_move) {
+                        hinted = m;
+                        pos.do_move(m);
+                        VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, active);
+                        pos.undo_move(m);
+                        if (ch.ok) {
+                            int plies = ch.plies + 1;
+                            active.pop_back();
+                            memo[key] = {plies, m};
+                            return {true, plies, {}};
+                        }
+                        break;
+                    }
                 }
             }
             for (Move m : checks) {
-                if (!ordered.empty() && m == ordered[0]) continue;
+                if (m == hinted) continue;
+                uint64_t chash = pos.child_board_hash(m);
+                Hand chand = pos.child_black_hand(m);
+                auto clr = tt_.probe(chash, chand);
+                bool try_m = (clr.found && clr.status == ST_PROVEN);
                 pos.do_move(m);
-                bool child_proven = !pos.has_any_evasion(WHITE);
-                if (!child_proven) {
-                    auto clr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
-                    if (clr.found && clr.status == ST_PROVEN) child_proven = true;
+                if (!try_m) try_m = !pos.has_any_evasion(WHITE);
+                if (try_m) {
+                    VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, active);
+                    if (ch.ok) {
+                        pos.undo_move(m);
+                        int plies = ch.plies + 1;
+                        active.pop_back();
+                        memo[key] = {plies, m};
+                        return {true, plies, {}};
+                    }
                 }
                 pos.undo_move(m);
-                if (child_proven) ordered.push_back(m);
-            }
-
-            for (Move m : ordered) {
-                pos.do_move(m);
-                VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, active);
-                pos.undo_move(m);
-                if (ch.ok) {
-                    std::vector<Move> pv;
-                    pv.reserve(ch.pv.size() + 1);
-                    pv.push_back(m);
-                    pv.insert(pv.end(), ch.pv.begin(), ch.pv.end());
-                    int plies = ch.plies + 1;
-                    active.pop_back();
-                    memo[key] = {plies, pv};
-                    return {true, plies, pv};
-                }
             }
             active.pop_back();
             return {false, 0, {}};
@@ -2433,16 +2492,16 @@ private:
                 active.pop_back();
                 return {false, 0, {}};
             }
-            std::vector<Move> evasions;
+            MoveList evasions;
             pos.generate_evasions(evasions);
             if (evasions.empty()) {
                 active.pop_back();
-                memo[key] = {0, {}};
+                memo[key] = {0, Move::none()};
                 return {true, 0, {}};
             }
 
             int worst_plies = -1;
-            std::vector<Move> worst_pv;
+            Move worst_move = Move::none();
             for (Move m : evasions) {
                 pos.do_move(m);
                 VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, active);
@@ -2453,14 +2512,12 @@ private:
                 }
                 if (ch.plies + 1 > worst_plies) {
                     worst_plies = ch.plies + 1;
-                    worst_pv.clear();
-                    worst_pv.push_back(m);
-                    worst_pv.insert(worst_pv.end(), ch.pv.begin(), ch.pv.end());
+                    worst_move = m;
                 }
             }
             active.pop_back();
-            memo[key] = {worst_plies, worst_pv};
-            return {true, worst_plies, worst_pv};
+            memo[key] = {worst_plies, worst_move};
+            return {true, worst_plies, {}};
         }
     }
 
@@ -2545,16 +2602,26 @@ private:
         uint32_t c_pn[MoveList::CAP];
         uint32_t c_dn[MoveList::CAP];
         const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
+        const Color child_side = opp(pos.side);
+        const uint64_t side_xor = (child_side == WHITE) ? 0xD6E8FEB86659FD93ULL : 0ULL;
+
+        uint64_t c_hash[MoveList::CAP];
+        Hand c_hand[MoveList::CAP];
+        uint64_t c_fkey[MoveList::CAP];
+        for (size_t i = 0; i < n; ++i) {
+            c_hash[i] = pos.child_board_hash(moves[i]);
+            c_hand[i] = pos.child_black_hand(moves[i]);
+            c_fkey[i] = full_state_key(c_hash[i], c_hand[i]) ^ side_xor;
+            __builtin_prefetch(&btt_[c_fkey[i] & BTT_MASK], 0, 1);
+        }
 
         for (size_t i = 0; i < n; ++i) {
-            pos.do_move(moves[i]);
             BoundedOutcome co;
-            uint64_t cfkey = bounded_key(pos);
-            if (btt_probe(cfkey, child_pl, co)) {
+            if (btt_probe(c_fkey[i], child_pl, co)) {
                 c_pn[i] = co.pn;
                 c_dn[i] = co.dn;
             } else {
-                auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                auto lr = tt_.probe(c_hash[i], c_hand[i]);
                 if (lr.found && lr.status == ST_DISPROVEN) {
                     c_pn[i] = INF_PN;
                     c_dn[i] = 0;
@@ -2570,9 +2637,9 @@ private:
                     }
                 }
             }
-            pos.undo_move(moves[i]);
         }
 
+        const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
         Move best_move = moves[0];
         while (!aborted_) {
             uint32_t cur_pn = 0, cur_dn = 0;
@@ -2638,6 +2705,43 @@ private:
 
             c_pn[best_idx] = ch.pn;
             c_dn[best_idx] = ch.dn;
+
+            // Sound 2-ply Muda-ai dominance skipping at WHITE drop-interposition nodes
+            if (!is_or && single_king && ch.pn == 0 && moves[best_idx].is_drop() &&
+                !ch.best_move.is_none() && !ch.best_move.is_drop() &&
+                ch.best_move.to() == moves[best_idx].to() && plies_left >= 2) {
+                Square drop_sq = moves[best_idx].to();
+                pos.do_move(moves[best_idx]);
+                pos.do_move(ch.best_move);
+                bool immediate_mate = !pos.has_any_evasion(WHITE);
+                bool dom_proven = immediate_mate;
+                if (!dom_proven && plies_left >= 3) {
+                    uint64_t bhash_after = pos.board_hash;
+                    uint64_t parent_hand_key = full_state_key(bhash_after, c_hand[best_idx]) ^ 0xD6E8FEB86659FD93ULL;
+                    BoundedOutcome after_co;
+                    if (btt_probe(parent_hand_key, static_cast<uint16_t>(plies_left - 2), after_co) &&
+                        after_co.pn == 0) {
+                        dom_proven = true;
+                    }
+                }
+                pos.undo_move(ch.best_move);
+                pos.undo_move(moves[best_idx]);
+                if (dom_proven) {
+                    for (size_t j = 0; j < n; ++j) {
+                        if (j == best_idx || c_pn[j] == 0) continue;
+                        if (moves[j].is_drop() && moves[j].to() == drop_sq) {
+                            c_pn[j] = 0;
+                            c_dn[j] = INF_PN;
+                            stats_.mudaai_skips++;
+                            Move adapted_cap = Move::make_move(
+                                ch.best_move.from(), ch.best_move.to(),
+                                ch.best_move.moved_pt(), moves[j].drop_pt(),
+                                ch.best_move.is_promo());
+                            btt_store(c_fkey[j], child_pl, 0, INF_PN, adapted_cap, ST_PROVEN);
+                        }
+                    }
+                }
+            }
         }
         return {1, 1, Move::none()};
     }
@@ -2839,7 +2943,7 @@ inline int run_self_test(bool verbose_stats = false) {
 }
 
 inline void run_usi() {
-    DfPnSolver solver(1u << 18);
+    DfPnSolver solver(1u << 19);
     Position cur_pos;
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -2909,7 +3013,7 @@ int main(int argc, char** argv) {
             std::cerr << "Error: Invalid SFEN\n";
             return 1;
         }
-        DfPnSolver solver(1u << 18);
+        DfPnSolver solver(1u << 19);
         DfPnSolver::Config cfg;
         cfg.max_nodes = max_nodes;
         cfg.num_threads = threads;

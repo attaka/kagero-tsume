@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <pthread.h>
 #include <thread>
 #include <chrono>
 #include <cstdint>
@@ -321,7 +322,7 @@ inline Square first_blocker(int d, BB blockers) {
 }
 
 struct MoveList {
-    static constexpr int CAP = 512;
+    static constexpr int CAP = 256;
     Move buf[CAP];
     int n = 0;
 
@@ -1665,42 +1666,58 @@ private:
         NodeOutcome final_out{1, 1, HAND_EMPTY, Move::none(), false};
         bool solved = false;
 
-        struct WorkerCtx {
-            DfPnSolver* parent;
-            Position pos;
+        struct WorkerArg {
+            DfPnSolver* self;
+            const Position* root_pos;
             int tid;
-            SolveStats st;
-            std::vector<PathNode> path;
-            NodeOutcome out;
+            SolveStats* out_stats;
+            std::mutex* res_mtx;
+            NodeOutcome* final_out;
+            bool* solved;
+            std::atomic<bool>* stop_flag;
+            std::atomic<uint64_t>* total_nodes;
         };
 
-        std::vector<std::thread> threads;
+        auto worker_entry = [](void* raw) -> void* {
+            auto* a = static_cast<WorkerArg*>(raw);
+            Position lpos = *(a->root_pos);
+            std::vector<PathNode> lpath;
+            lpath.reserve(256);
+            SolveStats lst{};
+            bool labort = false;
+            NodeOutcome out = a->self->mid_worker(
+                lpos, INF_PN - 1, INF_PN - 1, 0,
+                a->tid, lpath, lst, labort, *(a->stop_flag), *(a->total_nodes));
+            *(a->out_stats) = lst;
+            if (out.pn == 0 || (out.dn == 0 && !labort && !out.path_dependent)) {
+                std::lock_guard<std::mutex> lk(*(a->res_mtx));
+                if (!*(a->solved)) {
+                    *(a->solved) = true;
+                    *(a->final_out) = out;
+                    a->stop_flag->store(true, std::memory_order_relaxed);
+                }
+            }
+            return nullptr;
+        };
+
         std::vector<SolveStats> worker_stats(static_cast<size_t>(num_threads));
-        threads.reserve(static_cast<size_t>(num_threads));
+        std::vector<WorkerArg> args(static_cast<size_t>(num_threads));
+        std::vector<pthread_t> pthreads(static_cast<size_t>(num_threads));
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 16u * 1024u * 1024u); // 16 MiB stack per worker on macOS
 
         for (int t = 0; t < num_threads; ++t) {
-            threads.emplace_back([&, t]() {
-                DfPnSolver worker(1); // dummy tiny local TT; uses parent's shared tt_ via helper
-                (void)worker;
-                Position lpos = root_pos;
-                std::vector<PathNode> lpath;
-                lpath.reserve(256);
-                SolveStats lst{};
-                bool labort = false;
-                NodeOutcome out = mid_worker(lpos, INF_PN - 1, INF_PN - 1, 0,
-                                             t, lpath, lst, labort, stop_flag, total_nodes);
-                worker_stats[static_cast<size_t>(t)] = lst;
-                if (out.pn == 0 || (out.dn == 0 && !labort && !out.path_dependent)) {
-                    std::lock_guard<std::mutex> lk(res_mtx);
-                    if (!solved) {
-                        solved = true;
-                        final_out = out;
-                        stop_flag.store(true, std::memory_order_relaxed);
-                    }
-                }
-            });
+            args[static_cast<size_t>(t)] = WorkerArg{
+                this, &root_pos, t, &worker_stats[static_cast<size_t>(t)],
+                &res_mtx, &final_out, &solved, &stop_flag, &total_nodes
+            };
+            pthread_create(&pthreads[static_cast<size_t>(t)], &attr, worker_entry, &args[static_cast<size_t>(t)]);
         }
-        for (auto& th : threads) th.join();
+        pthread_attr_destroy(&attr);
+        for (int t = 0; t < num_threads; ++t) {
+            pthread_join(pthreads[static_cast<size_t>(t)], nullptr);
+        }
         tt_.set_thread_safe(false);
 
         for (const auto& ws : worker_stats) {

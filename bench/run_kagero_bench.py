@@ -10,7 +10,7 @@ import time
 BIN = "/tmp/kagero-bench/kagero_tsume"
 MANIFEST = "/tmp/kagero-bench/rt_bench_manifest.json"
 
-RE_VERDICT_MATE = re.compile(r"Verdict\s*:\s*MATE\s*\(verified=(YES|NO),\s*plies=(\d+)\)")
+RE_VERDICT_MATE = re.compile(r"Verdict\s*:\s*MATE\s*\(verified=(YES|NO),\s*plies=(\d+)(?:,\s*shortest=(?:YES|NO))?\)")
 RE_VERDICT_OTHER = re.compile(r"Verdict\s*:\s*(NO_MATE|UNKNOWN)")
 RE_PV_USI = re.compile(r"PV \(USI\):\s*(.*)")
 RE_STATS = re.compile(

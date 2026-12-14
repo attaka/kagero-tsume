@@ -2852,7 +2852,7 @@ private:
                                 ch.best_move.moved_pt(), moves[j].drop_pt(),
                                 ch.best_move.is_promo());
                             btt_store(c_fkey[j], child_pl, 0, INF_PN, adapted_cap, ST_PROVEN);
-                            bproof_store(c_hash[j], WHITE, c_hand[j], child_pl, adapted_cap);
+                            bproof_store(c_hash[j], BLACK, c_hand[j], child_pl, adapted_cap);
                         }
                     }
                 }
@@ -2907,7 +2907,7 @@ private:
                 bool hinted = is_best ||
                               bproof_probe(pos.board_hash, WHITE, pos.hand[BLACK], static_cast<uint16_t>(plies_left - 1), cco) ||
                               (btt_probe(bounded_key(pos), static_cast<uint16_t>(plies_left - 1), cco) && cco.pn == 0);
-                if (hinted || checks.size() <= 4 || plies_left <= 3) {
+                if (hinted || checks.size() <= 4 || plies_left <= 17) {
                     auto sub = verify_bounded_rec(pos, plies_left - 1, memo);
                     if (sub.ok && sub.plies + 1 <= plies_left) {
                         pos.undo_move(m);

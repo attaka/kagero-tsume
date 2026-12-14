@@ -1,4 +1,4 @@
-// Kagero-Tsume (陽炎詰) v0.6.1 - Standalone Zero-Dependency C++20 Tsume-Shogi Solver
+// Kagero-Tsume (陽炎詰) v0.6.2 (M2 NEON + #222 Nominal) - Standalone Zero-Dependency C++20 Tsume-Shogi Solver
 // Architecture:
 //   - Bit-packed 28-bit Hand with O(1) dominance check (superiority/inferiority)
 //   - Exact Tsume-Shogi rule engine (uchifuzume, nifu, pins, double-check, white remaining hand)
@@ -31,6 +31,9 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace kagero {
 
@@ -320,6 +323,24 @@ inline Square pop_lsb128(BB& b) {
 inline Square first_blocker(int d, BB blockers) {
     return ((0x3Cu >> d) & 1u) ? lsb128(blockers) : msb128(blockers);
 }
+
+#if defined(__ARM_NEON)
+inline uint64x2_t bb_to_u64x2(BB x) {
+    uint64x2_t v;
+    std::memcpy(&v, &x, sizeof(v));
+    return v;
+}
+
+inline BB u64x2_to_bb(uint64x2_t v) {
+    BB x;
+    std::memcpy(&x, &v, sizeof(x));
+    return x;
+}
+
+inline bool neon_u64x2_nonzero(uint64x2_t v) {
+    return vmaxvq_u32(vreinterpretq_u32_u64(v)) != 0;
+}
+#endif
 
 struct MoveList {
     static constexpr int CAP = 256;
@@ -696,6 +717,34 @@ struct Position {
         const auto& g = geom();
         const BB mask_ign = (ignore_sq == SQ_NONE) ? ~BB(0) : ~g.sq_bb[ignore_sq];
 
+#if defined(__ARM_NEON)
+        const uint64x2_t vmask = bb_to_u64x2(mask_ign);
+        uint64x2_t vstep = vorrq_u64(
+            vorrq_u64(
+                vandq_u64(bb_to_u64x2(g.att_knight[attacker][sq]), bb_to_u64x2(knight_bb[attacker])),
+                vandq_u64(bb_to_u64x2(g.att_pawn[attacker][sq]),   bb_to_u64x2(pawn_bb[attacker]))),
+            vorrq_u64(
+                vandq_u64(bb_to_u64x2(g.att_gold[attacker][sq]),   bb_to_u64x2(gold_bb[attacker])),
+                vandq_u64(bb_to_u64x2(g.att_silver[attacker][sq]), bb_to_u64x2(silver_bb[attacker]))));
+        vstep = vorrq_u64(vstep,
+            vorrq_u64(
+                vandq_u64(bb_to_u64x2(g.att_king[sq]),  bb_to_u64x2(king_bb[attacker])),
+                vorrq_u64(
+                    vandq_u64(bb_to_u64x2(g.att_diag1[sq]), bb_to_u64x2(dragon_bb[attacker])),
+                    vandq_u64(bb_to_u64x2(g.att_orth1[sq]), bb_to_u64x2(horse_bb[attacker])))));
+        if (neon_u64x2_nonzero(vandq_u64(vstep, vmask))) {
+            return true;
+        }
+
+        const BB occ_m = occ_all & mask_ign;
+        const int lance_dir = (attacker == BLACK) ? 4 : 0;
+        uint64x2_t vcand = vorrq_u64(
+            vandq_u64(bb_to_u64x2(orth_sliders[attacker]), bb_to_u64x2(g.orth_rays[sq])),
+            vorrq_u64(
+                vandq_u64(bb_to_u64x2(lance_bb[attacker]),     bb_to_u64x2(g.ray_bb[lance_dir][sq])),
+                vandq_u64(bb_to_u64x2(diag_sliders[attacker]), bb_to_u64x2(g.diag_rays[sq]))));
+        BB cand_sliders = u64x2_to_bb(vandq_u64(vcand, vmask));
+#else
         if (((g.att_knight[attacker][sq] & knight_bb[attacker]) |
              (g.att_pawn[attacker][sq]   & pawn_bb[attacker])   |
              (g.att_gold[attacker][sq]   & gold_bb[attacker])   |
@@ -711,6 +760,7 @@ struct Position {
         BB cand_sliders = ((orth_sliders[attacker] & g.orth_rays[sq]) |
                            (lance_bb[attacker] & g.ray_bb[lance_dir][sq]) |
                            (diag_sliders[attacker] & g.diag_rays[sq])) & mask_ign;
+#endif
         while (cand_sliders) {
             Square s = pop_lsb128(cand_sliders);
             if ((g.between_bb[sq][s] & occ_m) == 0) return true;
@@ -730,6 +780,22 @@ struct Position {
         const auto& g = geom();
         int cnt = 0;
 
+#if defined(__ARM_NEON)
+        uint64x2_t vstep = vorrq_u64(
+            vorrq_u64(
+                vandq_u64(bb_to_u64x2(g.att_knight[attacker][ksq]), bb_to_u64x2(knight_bb[attacker])),
+                vandq_u64(bb_to_u64x2(g.att_pawn[attacker][ksq]),   bb_to_u64x2(pawn_bb[attacker]))),
+            vorrq_u64(
+                vandq_u64(bb_to_u64x2(g.att_gold[attacker][ksq]),   bb_to_u64x2(gold_bb[attacker])),
+                vandq_u64(bb_to_u64x2(g.att_silver[attacker][ksq]), bb_to_u64x2(silver_bb[attacker]))));
+        vstep = vorrq_u64(vstep,
+            vorrq_u64(
+                vandq_u64(bb_to_u64x2(g.att_king[ksq]),  bb_to_u64x2(king_bb[attacker])),
+                vorrq_u64(
+                    vandq_u64(bb_to_u64x2(g.att_diag1[ksq]), bb_to_u64x2(dragon_bb[attacker])),
+                    vandq_u64(bb_to_u64x2(g.att_orth1[ksq]), bb_to_u64x2(horse_bb[attacker])))));
+        BB step_hits = u64x2_to_bb(vstep);
+#else
         BB step_hits = (g.att_knight[attacker][ksq] & knight_bb[attacker]) |
                        (g.att_pawn[attacker][ksq]   & pawn_bb[attacker])   |
                        (g.att_gold[attacker][ksq]   & gold_bb[attacker])   |
@@ -737,15 +803,25 @@ struct Position {
                        (g.att_king[ksq]             & king_bb[attacker])   |
                        (g.att_diag1[ksq]            & dragon_bb[attacker]) |
                        (g.att_orth1[ksq]            & horse_bb[attacker]);
+#endif
         while (step_hits) {
             checkers[cnt++] = pop_lsb128(step_hits);
             if (cnt == 2) return 2;
         }
 
         const int lance_dir = (attacker == BLACK) ? 4 : 0;
+#if defined(__ARM_NEON)
+        uint64x2_t vcand = vorrq_u64(
+            vandq_u64(bb_to_u64x2(orth_sliders[attacker]), bb_to_u64x2(g.orth_rays[ksq])),
+            vorrq_u64(
+                vandq_u64(bb_to_u64x2(lance_bb[attacker]),     bb_to_u64x2(g.ray_bb[lance_dir][ksq])),
+                vandq_u64(bb_to_u64x2(diag_sliders[attacker]), bb_to_u64x2(g.diag_rays[ksq]))));
+        BB cand_sliders = u64x2_to_bb(vcand);
+#else
         BB cand_sliders = (orth_sliders[attacker] & g.orth_rays[ksq]) |
                           (lance_bb[attacker] & g.ray_bb[lance_dir][ksq]) |
                           (diag_sliders[attacker] & g.diag_rays[ksq]);
+#endif
         while (cand_sliders) {
             Square s = pop_lsb128(cand_sliders);
             if ((g.between_bb[ksq][s] & occ_all) == 0) {
@@ -1461,6 +1537,10 @@ struct SolveResult {
     bool verified = false;
     bool shortest_proven = false;
     bool surplus = false;
+    bool mudaai_excluded_surplus = false;
+    std::string mudaai_method = "same_as_strict";
+    bool mudaai_certified = false;
+    uint64_t nominal_nodes = 0;
     int verified_max_plies = 0;
     int mudaai_excluded_plies = 0;
     int mudaai_removed_pairs = 0;
@@ -1474,6 +1554,9 @@ struct SolverConfig {
     int num_threads = 1;
     bool find_shortest = false;
     bool verify_proof = true;
+    bool find_nominal = false;
+    uint64_t nominal_max_nodes = 1000000;
+    double nominal_time_ms = 3000.0;
 };
 
 class DfPnSolver {
@@ -1529,7 +1612,10 @@ public:
                 if (res.verified) {
                     res.mudaai_excluded_pv = res.pv;
                     res.mudaai_excluded_plies = res.verified_max_plies;
+                    res.mudaai_excluded_surplus = res.surplus;
+                    res.mudaai_method = "same_as_strict";
                     if (cfg.find_shortest) res.shortest_proven = true;
+                    res.mudaai_certified = res.shortest_proven;
                 }
             }
             res.stats = stats_;
@@ -1590,12 +1676,33 @@ public:
                 if (res.verified_max_plies <= 1) {
                     res.mudaai_excluded_pv = res.pv;
                     res.mudaai_excluded_plies = res.verified_max_plies;
+                    res.mudaai_excluded_surplus = res.surplus;
+                    res.mudaai_method = "same_as_strict";
+                    res.mudaai_certified = res.shortest_proven;
                 } else {
                     auto mf = filter_and_truncate_pv(pos, res.pv);
-                    res.mudaai_excluded_pv = std::move(mf.pv);
-                    res.mudaai_excluded_plies = static_cast<int>(res.mudaai_excluded_pv.size());
+                    res.mudaai_excluded_pv = mf.pv;
                     res.mudaai_removed_pairs = mf.removed_pairs;
                     res.mudaai_cut_plies = mf.cut_plies;
+                    res.mudaai_method = (res.mudaai_excluded_pv != res.pv) ? "post_filter" : "same_as_strict";
+                    if (cfg.find_nominal) {
+                        auto nom = NominalExclusionSolver::select_nominal_pv(
+                            pos, res.mudaai_excluded_pv, cfg.nominal_max_nodes, cfg.nominal_time_ms);
+                        res.nominal_nodes = nom.nodes;
+                        if (nom.found && !nom.pv.empty()) {
+                            if (nom.pv != res.mudaai_excluded_pv) {
+                                res.mudaai_excluded_pv = std::move(nom.pv);
+                                res.mudaai_removed_pairs = 0;
+                                res.mudaai_cut_plies = 0;
+                                res.mudaai_method = (res.mudaai_excluded_pv == res.pv) ? "same_as_strict" : "nominal_search";
+                            } else if (res.mudaai_excluded_pv != res.pv) {
+                                res.mudaai_method = "nominal_search";
+                            }
+                        }
+                    }
+                    res.mudaai_excluded_plies = static_cast<int>(res.mudaai_excluded_pv.size());
+                    res.mudaai_excluded_surplus = compute_pv_surplus(pos, res.mudaai_excluded_pv);
+                    res.mudaai_certified = (res.mudaai_excluded_pv == res.pv && res.shortest_proven);
                 }
             }
         } else if (root.dn == 0 && !aborted_) {
@@ -2077,29 +2184,13 @@ private:
             uint32_t min1 = INF_PN, min2 = INF_PN;
 
             if (is_or) {
-                cur_dn = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    if (c_pn[i] < min1) {
-                        min2 = min1; second_idx = best_idx;
-                        min1 = c_pn[i]; best_idx = i;
-                    } else if (c_pn[i] < min2) {
-                        min2 = c_pn[i]; second_idx = i;
-                    }
-                    cur_dn = sat_add(cur_dn, c_dn[i]);
-                }
-                cur_pn = min1;
+                auto sc = scan_min2_and_sum(c_pn, c_dn, n);
+                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx; second_idx = sc.second_idx;
+                cur_pn = min1; cur_dn = sc.sum;
             } else {
-                cur_pn = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    if (c_dn[i] < min1) {
-                        min2 = min1; second_idx = best_idx;
-                        min1 = c_dn[i]; best_idx = i;
-                    } else if (c_dn[i] < min2) {
-                        min2 = c_dn[i]; second_idx = i;
-                    }
-                    cur_pn = sat_add(cur_pn, c_pn[i]);
-                }
-                cur_dn = min1;
+                auto sc = scan_min2_and_sum(c_dn, c_pn, n);
+                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx; second_idx = sc.second_idx;
+                cur_dn = min1; cur_pn = sc.sum;
             }
 
             best_move = moves[best_idx];
@@ -2220,6 +2311,53 @@ private:
         if (a >= INF_PN || b >= INF_PN) return INF_PN;
         uint64_t s = static_cast<uint64_t>(a) + b;
         return s >= INF_PN ? INF_PN : static_cast<uint32_t>(s);
+    }
+
+    struct Min2SumScan {
+        uint32_t min1 = INF_PN;
+        uint32_t min2 = INF_PN;
+        size_t best_idx = 0;
+        size_t second_idx = 0;
+        uint32_t sum = 0;
+    };
+
+    static inline Min2SumScan scan_min2_and_sum(const uint32_t* min_arr, const uint32_t* sum_arr, size_t n) {
+        Min2SumScan r;
+        size_t i = 0;
+#if defined(__ARM_NEON)
+        const uint32x4_t vinf = vdupq_n_u32(INF_PN);
+        uint32x4_t vsum = vdupq_n_u32(0u);
+        for (; i + 4 <= n; i += 4) {
+            uint32x4_t vs = vld1q_u32(sum_arr + i);
+            vsum = vminq_u32(vqaddq_u32(vsum, vs), vinf);
+            uint32x4_t vm = vld1q_u32(min_arr + i);
+            if (vminvq_u32(vm) < r.min2) {
+                for (size_t k = 0; k < 4; ++k) {
+                    uint32_t val = min_arr[i + k];
+                    if (val < r.min1) {
+                        r.min2 = r.min1; r.second_idx = r.best_idx;
+                        r.min1 = val; r.best_idx = i + k;
+                    } else if (val < r.min2) {
+                        r.min2 = val; r.second_idx = i + k;
+                    }
+                }
+            }
+        }
+        uint32_t lanes[4];
+        vst1q_u32(lanes, vsum);
+        r.sum = sat_add(sat_add(lanes[0], lanes[1]), sat_add(lanes[2], lanes[3]));
+#endif
+        for (; i < n; ++i) {
+            uint32_t val = min_arr[i];
+            if (val < r.min1) {
+                r.min2 = r.min1; r.second_idx = r.best_idx;
+                r.min1 = val; r.best_idx = i;
+            } else if (val < r.min2) {
+                r.min2 = val; r.second_idx = i;
+            }
+            r.sum = sat_add(r.sum, sum_arr[i]);
+        }
+        return r;
     }
 
     std::pair<uint32_t, uint32_t> initial_pndn(const Position& pos, Move m) const {
@@ -2425,33 +2563,13 @@ private:
             uint32_t min1 = INF_PN, min2 = INF_PN;
 
             if (is_or) {
-                cur_pn = INF_PN;
-                cur_dn = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    if (c_pn[i] < min1) {
-                        min2 = min1;
-                        min1 = c_pn[i];
-                        best_idx = i;
-                    } else if (c_pn[i] < min2) {
-                        min2 = c_pn[i];
-                    }
-                    cur_dn = sat_add(cur_dn, c_dn[i]);
-                }
-                cur_pn = min1;
+                auto sc = scan_min2_and_sum(c_pn, c_dn, n);
+                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
+                cur_pn = min1; cur_dn = sc.sum;
             } else {
-                cur_pn = 0;
-                cur_dn = INF_PN;
-                for (size_t i = 0; i < n; ++i) {
-                    if (c_dn[i] < min1) {
-                        min2 = min1;
-                        min1 = c_dn[i];
-                        best_idx = i;
-                    } else if (c_dn[i] < min2) {
-                        min2 = c_dn[i];
-                    }
-                    cur_pn = sat_add(cur_pn, c_pn[i]);
-                }
-                cur_dn = min1;
+                auto sc = scan_min2_and_sum(c_dn, c_pn, n);
+                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
+                cur_dn = min1; cur_pn = sc.sum;
             }
 
             best_move = moves[best_idx];
@@ -2829,31 +2947,13 @@ private:
             uint32_t min1 = INF_PN, min2 = INF_PN;
 
             if (is_or) {
-                cur_dn = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    if (c_pn[i] < min1) {
-                        min2 = min1;
-                        min1 = c_pn[i];
-                        best_idx = i;
-                    } else if (c_pn[i] < min2) {
-                        min2 = c_pn[i];
-                    }
-                    cur_dn = sat_add(cur_dn, c_dn[i]);
-                }
-                cur_pn = min1;
+                auto sc = scan_min2_and_sum(c_pn, c_dn, n);
+                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
+                cur_pn = min1; cur_dn = sc.sum;
             } else {
-                cur_pn = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    if (c_dn[i] < min1) {
-                        min2 = min1;
-                        min1 = c_dn[i];
-                        best_idx = i;
-                    } else if (c_dn[i] < min2) {
-                        min2 = c_dn[i];
-                    }
-                    cur_pn = sat_add(cur_pn, c_pn[i]);
-                }
-                cur_dn = min1;
+                auto sc = scan_min2_and_sum(c_dn, c_pn, n);
+                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
+                cur_dn = min1; cur_pn = sc.sum;
             }
 
             best_move = moves[best_idx];
@@ -3240,6 +3340,499 @@ private:
         auto [p3, cut2] = truncate_pv(root, p2);
         return {std::move(p3), rem, cut1 + cut2};
     }
+
+    static bool compute_pv_surplus(Position cur, const std::vector<Move>& pv) {
+        MoveList legal;
+        for (Move m : pv) {
+            if (cur.side == BLACK) cur.generate_checks(legal);
+            else cur.generate_evasions(legal);
+            bool ok = false;
+            for (Move lm : legal) {
+                if (lm == m) { ok = true; break; }
+            }
+            if (!ok) return cur.hand[BLACK] != HAND_EMPTY;
+            cur.do_move(m);
+        }
+        return cur.hand[BLACK] != HAND_EMPTY;
+    }
+
+    // rust-tsume #222 D_nominal (exclude_mudaai) search with S5 path-subset futile_cache
+    // and (plies, surplus) minimax tie-breaking.
+    class NominalExclusionSolver {
+    public:
+        static constexpr int SELECT_NOMINAL_EXTRA_PLIES = 24;
+
+        struct Result {
+            std::vector<Move> pv;
+            bool found = false;
+            uint64_t nodes = 0;
+        };
+
+        static Result select_nominal_pv(const Position& root,
+                                        const std::vector<Move>& incumbent,
+                                        uint64_t max_nodes,
+                                        double max_ms) {
+            NominalExclusionSolver s(max_nodes, max_ms);
+            int base_len = static_cast<int>(incumbent.size());
+            int max_depth = std::max(1, base_len + SELECT_NOMINAL_EXTRA_PLIES);
+            if ((max_depth & 1) == 0) ++max_depth;
+            for (int depth = 1; depth <= max_depth; depth += 2) {
+                if (s.check_abort()) break;
+                Position cur = root;
+                std::vector<uint64_t> path;
+                path.reserve(static_cast<size_t>(depth + 4));
+                Eval ev = s.search_excl_attacker(cur, depth, path);
+                if (s.aborted_) break;
+                if (ev.mated && !ev.pv.empty() && verify_line_modulo(root, ev.pv)) {
+                    return {std::move(ev.pv), true, s.nodes_};
+                }
+            }
+            return {{}, false, s.nodes_};
+        }
+
+    private:
+        struct Eval {
+            bool mated = false;
+            int plies = 0;
+            bool surplus = false;
+            std::vector<Move> pv;
+        };
+
+        struct MateEntry {
+            int plies = 0;
+            bool surplus = false;
+            std::vector<Move> pv;
+        };
+
+        struct FutileKey {
+            uint64_t pos_key = 0;
+            uint32_t move_v = 0;
+            bool operator==(const FutileKey& o) const {
+                return pos_key == o.pos_key && move_v == o.move_v;
+            }
+        };
+
+        struct FutileKeyHash {
+            size_t operator()(const FutileKey& k) const {
+                return static_cast<size_t>(k.pos_key ^ (static_cast<uint64_t>(k.move_v) * 0x9E3779B97F4A7C15ULL));
+            }
+        };
+
+        struct FutileEntry {
+            int bound = 0;
+            bool any_path = false;
+            std::vector<uint64_t> sorted_path;
+        };
+
+        enum class InterKind { FUTILE, MEANINGFUL, ESCAPE };
+
+        struct InterResult {
+            InterKind kind = InterKind::ESCAPE;
+            Eval eval;
+        };
+
+        uint64_t max_nodes_;
+        double max_ms_;
+        std::chrono::steady_clock::time_point t0_;
+        uint64_t nodes_ = 0;
+        uint64_t rep_events_ = 0;
+        uint64_t undecided_events_ = 0;
+        bool aborted_ = false;
+        std::unordered_map<uint64_t, int> fail_memo_;
+        std::unordered_map<uint64_t, MateEntry> mate_memo_;
+        std::unordered_map<FutileKey, FutileEntry, FutileKeyHash> futile_cache_;
+        std::unordered_map<StateKey, bool, StateKeyHash> modulo_memo_;
+
+        NominalExclusionSolver(uint64_t max_nodes, double max_ms)
+            : max_nodes_(max_nodes), max_ms_(max_ms), t0_(std::chrono::steady_clock::now()) {}
+
+        static inline uint64_t nominal_key(const Position& pos) {
+            return pos.board_hash ^
+                   (static_cast<uint64_t>(pos.hand[BLACK]) * 0x9E3779B97F4A7C15ULL) ^
+                   (pos.side == WHITE ? 0xD6E8FEB86659FD93ULL : 0ULL);
+        }
+
+        static bool path_contains(const std::vector<uint64_t>& path, uint64_t k) {
+            for (uint64_t x : path) {
+                if (x == k) return true;
+            }
+            return false;
+        }
+
+        static bool path_is_subset(const std::vector<uint64_t>& cur, const std::vector<uint64_t>& sorted_sup) {
+            for (uint64_t x : cur) {
+                if (!std::binary_search(sorted_sup.begin(), sorted_sup.end(), x)) return false;
+            }
+            return true;
+        }
+
+        static bool pv_path_safe(Position cur, const std::vector<Move>& pv, const std::vector<uint64_t>& path) {
+            for (Move m : pv) {
+                cur.do_move(m);
+                if (path_contains(path, nominal_key(cur))) return false;
+            }
+            return true;
+        }
+
+        bool check_abort() {
+            if (aborted_) return true;
+            if (++nodes_ >= max_nodes_) {
+                aborted_ = true;
+                return true;
+            }
+            if ((nodes_ & 2047u) == 0u) {
+                auto dt = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0_).count();
+                if (dt >= max_ms_) {
+                    aborted_ = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        int mate_modulo_verdict(Position& pos) {
+            if (check_abort()) return -1;
+            uint64_t remaining = (nodes_ < max_nodes_) ? (max_nodes_ - nodes_) : 0;
+            uint64_t budget = std::min<uint64_t>(50000ULL, remaining);
+            if (budget == 0) {
+                aborted_ = true;
+                return -1;
+            }
+            uint64_t used = 0;
+            int r = is_mate_modulo_rec(pos, 0, modulo_memo_, used, budget);
+            nodes_ += used;
+            if (nodes_ >= max_nodes_) aborted_ = true;
+            return r;
+        }
+
+        void note_fail(uint64_t key, int plies_left, uint64_t rep0, uint64_t und0) {
+            if (!aborted_ && plies_left > 0 && rep_events_ == rep0 && undecided_events_ == und0) {
+                auto it = fail_memo_.find(key);
+                if (it == fail_memo_.end() || it->second < plies_left) {
+                    fail_memo_[key] = plies_left;
+                }
+            }
+        }
+
+        void note_futile(uint64_t key0, Move d, int bound, const std::vector<uint64_t>& path,
+                         uint64_t rep0, uint64_t und0) {
+            if (aborted_ || undecided_events_ != und0) return;
+            FutileKey fk{key0, d.v};
+            FutileEntry fe;
+            fe.bound = bound;
+            if (rep_events_ == rep0) {
+                fe.any_path = true;
+            } else {
+                fe.any_path = false;
+                fe.sorted_path = path;
+                std::sort(fe.sorted_path.begin(), fe.sorted_path.end());
+                fe.sorted_path.erase(std::unique(fe.sorted_path.begin(), fe.sorted_path.end()),
+                                     fe.sorted_path.end());
+            }
+            auto it = futile_cache_.find(fk);
+            if (it == futile_cache_.end() || bound < it->second.bound ||
+                (bound == it->second.bound && fe.any_path && !it->second.any_path)) {
+                futile_cache_[fk] = std::move(fe);
+            }
+        }
+
+        Eval search_excl_attacker(Position& pos, int plies_left, std::vector<uint64_t>& path) {
+            if (check_abort() || plies_left <= 0) return {};
+            uint64_t key0 = nominal_key(pos);
+            {
+                auto it = fail_memo_.find(key0);
+                if (it != fail_memo_.end() && it->second >= plies_left) return {};
+            }
+            {
+                auto it = mate_memo_.find(key0);
+                if (it != mate_memo_.end() && it->second.plies <= plies_left &&
+                    (it->second.plies & 1) == 1 && pv_path_safe(pos, it->second.pv, path)) {
+                    return {true, it->second.plies, it->second.surplus, it->second.pv};
+                }
+            }
+
+            uint64_t rep0 = rep_events_;
+            uint64_t und0 = undecided_events_;
+            path.push_back(key0);
+
+            MoveList checks;
+            pos.generate_checks(checks);
+
+            Eval best;
+            for (Move m : checks) {
+                int child_budget = plies_left - 1;
+                if (best.mated) {
+                    int max_better = best.surplus ? (best.plies - 1) : (best.plies - 3);
+                    if (max_better < 0) break;
+                    child_budget = std::min(child_budget, max_better);
+                }
+                pos.do_move(m);
+                uint64_t ck = nominal_key(pos);
+                if (path_contains(path, ck)) {
+                    rep_events_++;
+                    pos.undo_move(m);
+                    continue;
+                }
+                Eval sub = search_excl_defender(pos, child_budget, path);
+                pos.undo_move(m);
+                if (aborted_) {
+                    path.pop_back();
+                    return {};
+                }
+                if (sub.mated) {
+                    int cand_plies = sub.plies + 1;
+                    if (!best.mated || cand_plies < best.plies ||
+                        (cand_plies == best.plies && !sub.surplus && best.surplus)) {
+                        best.mated = true;
+                        best.plies = cand_plies;
+                        best.surplus = sub.surplus;
+                        best.pv.clear();
+                        best.pv.reserve(sub.pv.size() + 1);
+                        best.pv.push_back(m);
+                        best.pv.insert(best.pv.end(), sub.pv.begin(), sub.pv.end());
+                        if (best.plies == 1 && !best.surplus) break;
+                    }
+                }
+            }
+
+            path.pop_back();
+            if (best.mated) {
+                if (!aborted_ && rep_events_ == rep0 && undecided_events_ == und0) {
+                    auto it = mate_memo_.find(key0);
+                    if (it == mate_memo_.end() || best.plies < it->second.plies ||
+                        (best.plies == it->second.plies && !best.surplus && it->second.surplus)) {
+                        mate_memo_[key0] = {best.plies, best.surplus, best.pv};
+                    }
+                }
+                return best;
+            }
+            note_fail(key0, plies_left, rep0, und0);
+            return {};
+        }
+
+        InterResult eval_interposition(Position& pos, uint64_t key0, Move d,
+                                       int plies_left, int l0, std::vector<uint64_t>& path) {
+            if (check_abort()) return {InterKind::ESCAPE, {}};
+
+            // 1. S5 path-subset futile_cache lookup
+            {
+                auto it = futile_cache_.find(FutileKey{key0, d.v});
+                if (it != futile_cache_.end() && it->second.bound <= l0 &&
+                    (it->second.any_path || path_is_subset(path, it->second.sorted_path))) {
+                    return {InterKind::FUTILE, {}};
+                }
+            }
+
+            uint64_t rep0 = rep_events_;
+            uint64_t und0 = undecided_events_;
+
+            pos.do_move(d);
+            uint64_t dk = nominal_key(pos);
+            if (path_contains(path, dk)) {
+                rep_events_++;
+                pos.undo_move(d);
+                return {InterKind::ESCAPE, {}};
+            }
+
+            MoveList checks;
+            pos.generate_checks(checks);
+
+            // 2. Collapsed test (0 plies): checking capture on d.to()
+            int cap_budget = std::min(l0, plies_left);
+            for (Move cap : checks) {
+                if (cap.is_drop() || cap.to() != d.to()) continue;
+                pos.do_move(cap);
+                uint64_t ck = nominal_key(pos);
+                if (path_contains(path, ck)) {
+                    rep_events_++;
+                    pos.undo_move(cap);
+                    continue;
+                }
+                Eval sub = search_excl_defender(pos, cap_budget, path);
+                pos.undo_move(cap);
+                if (aborted_) {
+                    pos.undo_move(d);
+                    return {InterKind::ESCAPE, {}};
+                }
+                if (sub.mated) {
+                    pos.undo_move(d);
+                    note_futile(key0, d, sub.plies, path, rep0, und0);
+                    return {InterKind::FUTILE, {}};
+                }
+            }
+
+            // 3. Futility probe (l0 >= 2): any checking response mating within min(l0 - 2, plies_left - 2)
+            if (l0 >= 2 && plies_left >= 2) {
+                int probe_budget = std::min(l0 - 2, plies_left - 2);
+                for (Move r : checks) {
+                    pos.do_move(r);
+                    uint64_t ck = nominal_key(pos);
+                    if (path_contains(path, ck)) {
+                        rep_events_++;
+                        pos.undo_move(r);
+                        continue;
+                    }
+                    Eval sub = search_excl_defender(pos, probe_budget, path);
+                    pos.undo_move(r);
+                    if (aborted_) {
+                        pos.undo_move(d);
+                        return {InterKind::ESCAPE, {}};
+                    }
+                    if (sub.mated) {
+                        pos.undo_move(d);
+                        note_futile(key0, d, sub.plies + 2, path, rep0, und0);
+                        return {InterKind::FUTILE, {}};
+                    }
+                }
+            }
+
+            // 4. Full branch (plies_left >= 2): best mating checking response (minimizing (plies, surplus))
+            if (plies_left < 2) {
+                pos.undo_move(d);
+                return {InterKind::ESCAPE, {}};
+            }
+
+            Eval best;
+            for (Move r : checks) {
+                int r_budget = plies_left - 2;
+                if (best.mated) {
+                    int max_better = best.surplus ? (best.plies - 2) : (best.plies - 4);
+                    if (max_better < 0) break;
+                    r_budget = std::min(r_budget, max_better);
+                }
+                pos.do_move(r);
+                uint64_t ck = nominal_key(pos);
+                if (path_contains(path, ck)) {
+                    rep_events_++;
+                    pos.undo_move(r);
+                    continue;
+                }
+                Eval sub = search_excl_defender(pos, r_budget, path);
+                pos.undo_move(r);
+                if (aborted_) {
+                    pos.undo_move(d);
+                    return {InterKind::ESCAPE, {}};
+                }
+                if (sub.mated) {
+                    int total_plies = sub.plies + 2;
+                    if (!best.mated || total_plies < best.plies ||
+                        (total_plies == best.plies && !sub.surplus && best.surplus)) {
+                        best.mated = true;
+                        best.plies = total_plies;
+                        best.surplus = sub.surplus;
+                        best.pv.clear();
+                        best.pv.reserve(sub.pv.size() + 2);
+                        best.pv.push_back(d);
+                        best.pv.push_back(r);
+                        best.pv.insert(best.pv.end(), sub.pv.begin(), sub.pv.end());
+                        if (best.plies <= l0) break;
+                    }
+                }
+            }
+            pos.undo_move(d);
+
+            if (!best.mated) return {InterKind::ESCAPE, {}};
+            if (best.plies <= l0) {
+                note_futile(key0, d, best.plies, path, rep0, und0);
+                return {InterKind::FUTILE, {}};
+            }
+            return {InterKind::MEANINGFUL, std::move(best)};
+        }
+
+        Eval search_excl_defender(Position& pos, int plies_left, std::vector<uint64_t>& path) {
+            if (check_abort()) return {};
+            if (!pos.in_check(WHITE)) return {};
+
+            MoveList evasions;
+            pos.generate_evasions(evasions);
+            if (evasions.empty()) {
+                return {true, 0, pos.hand[BLACK] != HAND_EMPTY, {}};
+            }
+
+            MoveList real, inters;
+            for (Move m : evasions) {
+                if (is_interposition(pos, m)) inters.push_back(m);
+                else real.push_back(m);
+            }
+
+            if (real.empty()) {
+                int mv = mate_modulo_verdict(pos);
+                if (mv == 1) {
+                    return {true, 0, pos.hand[BLACK] != HAND_EMPTY, {}};
+                }
+                if (mv < 0) {
+                    undecided_events_++;
+                    return {};
+                }
+            }
+
+            if (plies_left < 2) return {};
+
+            uint64_t key0 = nominal_key(pos);
+            path.push_back(key0);
+
+            bool has_best = false;
+            Eval best;
+
+            // Pass 1: real defences (king moves & captures of checking piece)
+            for (Move d : real) {
+                pos.do_move(d);
+                uint64_t dk = nominal_key(pos);
+                if (path_contains(path, dk)) {
+                    rep_events_++;
+                    pos.undo_move(d);
+                    path.pop_back();
+                    return {};
+                }
+                Eval sub = search_excl_attacker(pos, plies_left - 1, path);
+                pos.undo_move(d);
+                if (aborted_ || !sub.mated) {
+                    path.pop_back();
+                    return {};
+                }
+                int cand_plies = sub.plies + 1;
+                if (!has_best || cand_plies > best.plies ||
+                    (cand_plies == best.plies && sub.surplus && !best.surplus)) {
+                    has_best = true;
+                    best.mated = true;
+                    best.plies = cand_plies;
+                    best.surplus = sub.surplus;
+                    best.pv.clear();
+                    best.pv.reserve(sub.pv.size() + 1);
+                    best.pv.push_back(d);
+                    best.pv.insert(best.pv.end(), sub.pv.begin(), sub.pv.end());
+                }
+            }
+
+            int l0 = has_best ? best.plies : 0;
+
+            // Pass 2: interpositions
+            for (Move d : inters) {
+                InterResult ir = eval_interposition(pos, key0, d, plies_left, l0, path);
+                if (aborted_ || ir.kind == InterKind::ESCAPE) {
+                    path.pop_back();
+                    return {};
+                }
+                if (ir.kind == InterKind::FUTILE) continue;
+                if (!has_best || ir.eval.plies > best.plies ||
+                    (ir.eval.plies == best.plies && ir.eval.surplus && !best.surplus)) {
+                    has_best = true;
+                    best = std::move(ir.eval);
+                }
+            }
+
+            path.pop_back();
+
+            if (!has_best) {
+                int mv = mate_modulo_verdict(pos);
+                if (mv == 1) return {true, 0, pos.hand[BLACK] != HAND_EMPTY, {}};
+                if (mv < 0) undecided_events_++;
+                return {};
+            }
+            return best;
+        }
+    };
 };
 
 // ============================================================================
@@ -3305,7 +3898,7 @@ inline int run_self_test(bool verbose_stats = false) {
     uint64_t total_nodes = 0, total_tt = 0, total_mudaai = 0, total_tca = 0;
     double total_ms = 0.0;
 
-    std::cout << "=== Kagero-Tsume v0.6.1 (M2 Opt + ProofStore) Self-Test & Benchmark ===\n";
+    std::cout << "=== Kagero-Tsume v0.6.2 (M2 NEON + #222 Nominal) Self-Test & Benchmark ===\n";
     for (const auto& tc : suite) {
         Position pos;
         if (!pos.parse_sfen(tc.sfen)) {
@@ -3410,13 +4003,19 @@ int main(int argc, char** argv) {
         std::string sfen = argv[2];
         bool shortest = false;
         bool unique = false;
+        bool find_nominal = true;
         uint64_t max_nodes = 10000000;
+        uint64_t nominal_nodes = 1000000;
+        double nominal_ms = 3000.0;
         int threads = 1;
         size_t tt_mb = 64;
         for (int i = 3; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--shortest") shortest = true;
             else if (arg == "--unique") unique = true;
+            else if (arg == "--no-nominal") find_nominal = false;
+            else if (arg == "--nominal-nodes" && i + 1 < argc) nominal_nodes = std::stoull(argv[++i]);
+            else if (arg == "--nominal-ms" && i + 1 < argc) nominal_ms = std::stod(argv[++i]);
             else if (arg == "--nodes" && i + 1 < argc) max_nodes = std::stoull(argv[++i]);
             else if (arg == "--threads" && i + 1 < argc) threads = std::max(1, std::stoi(argv[++i]));
             else if (arg == "--tt-mb" && i + 1 < argc) tt_mb = std::max<size_t>(4, std::stoull(argv[++i]));
@@ -3436,6 +4035,9 @@ int main(int argc, char** argv) {
         cfg.num_threads = threads;
         cfg.find_shortest = shortest;
         cfg.verify_proof = true;
+        cfg.find_nominal = find_nominal;
+        cfg.nominal_max_nodes = nominal_nodes;
+        cfg.nominal_time_ms = nominal_ms;
         if (unique) {
             auto ures = solver.check_uniqueness(pos, cfg);
             std::cout << "Root-move uniqueness check: " << ures.solutions.size()
@@ -3457,9 +4059,13 @@ int main(int argc, char** argv) {
                       << "PV (USI): " << format_pv_usi(res.pv) << "\n";
             if (res.verified && !res.mudaai_excluded_pv.empty()) {
                 std::cout << "NoMudaai: plies=" << res.mudaai_excluded_plies
+                          << " status=" << (res.mudaai_certified ? "certified" : "operational")
+                          << " method=" << res.mudaai_method
+                          << " surplus=" << (res.mudaai_excluded_surplus ? "YES" : "NO")
                           << " (removed_pairs=" << res.mudaai_removed_pairs
-                          << ", cut_plies=" << res.mudaai_cut_plies << ")\n";
-                if (res.mudaai_excluded_plies != res.verified_max_plies) {
+                          << ", cut_plies=" << res.mudaai_cut_plies
+                          << ", nominal_nodes=" << res.nominal_nodes << ")\n";
+                if (res.mudaai_excluded_pv != res.pv) {
                     std::cout << "PV (NoMudaai JP) : " << format_pv_jp(res.mudaai_excluded_pv) << "\n"
                               << "PV (NoMudaai USI): " << format_pv_usi(res.mudaai_excluded_pv) << "\n";
                 }
@@ -3483,11 +4089,11 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "Kagero-Tsume (陽炎詰) v0.6.1 - C++20 Tsume-Shogi Solver\n"
+    std::cout << "Kagero-Tsume (陽炎詰) v0.6.2 (M2 NEON + #222 Nominal) - C++20 Tsume-Shogi Solver\n"
               << "Usage:\n"
               << "  kagero_tsume --self-test\n"
               << "  kagero_tsume --bench\n"
-              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--threads N] [--tt-mb MB] [--nodes N]\n"
+              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--no-nominal] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]\n"
               << "  kagero_tsume --usi\n";
     return 0;
 }

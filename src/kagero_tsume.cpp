@@ -1,0 +1,2410 @@
+// Kagero-Tsume (陽炎詰) v0.4 - Standalone Zero-Dependency C++20 Tsume-Shogi Solver
+// Architecture:
+//   - Bit-packed 28-bit Hand with O(1) dominance check (superiority/inferiority)
+//   - Exact Tsume-Shogi rule engine (uchifuzume, nifu, pins, double-check, white remaining hand)
+//   - Fast Mate-in-1 detector
+//   - Cluster-based Transposition Table with Proof Hand & Disproof Hand dominance + min_depth (TCA)
+//   - df-pn+ (distance-aware edge cost + TCA threshold control + 1+eps hysteresis)
+//   - Sound Proof-Hand-Based Futile Interposition (Muda-ai) Dominance Skipping
+//   - Path-stack loop/GHI guard (path-dependent disproofs never pollute TT)
+//   - Bounded Memoized Shortest-Mate Extractor
+//   - Independent Proof-DAG Verifier (strictly checks ALL legal evasions, guarantees zero false mates)
+//   - CLI (--self-test, --bench, --sfen) & USI protocol (--usi)
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace kagero {
+
+// ============================================================================
+// 1. Basic Types & Constants
+// ============================================================================
+
+enum Color : uint8_t { BLACK = 0, WHITE = 1 };
+
+inline constexpr Color opp(Color c) { return static_cast<Color>(c ^ 1); }
+
+enum PieceType : uint8_t {
+    PT_NONE = 0,
+    PAWN = 1,
+    LANCE = 2,
+    KNIGHT = 3,
+    SILVER = 4,
+    GOLD = 5,
+    BISHOP = 6,
+    ROOK = 7,
+    KING = 8,
+    PRO_PAWN = 9,
+    PRO_LANCE = 10,
+    PRO_KNIGHT = 11,
+    PRO_SILVER = 12,
+    HORSE = 13,
+    DRAGON = 14,
+    PT_NB = 15
+};
+
+// Piece encoding: 0 = empty, 1..14 = BLACK, 17..30 = WHITE (bit 4 = color)
+using Piece = uint8_t;
+inline constexpr Piece EMPTY = 0;
+inline constexpr Piece make_piece(Color c, PieceType pt) {
+    return static_cast<Piece>((static_cast<uint8_t>(c) << 4) | static_cast<uint8_t>(pt));
+}
+inline constexpr Color piece_color(Piece p) { return static_cast<Color>((p >> 4) & 1); }
+inline constexpr PieceType piece_type(Piece p) { return static_cast<PieceType>(p & 0x0F); }
+inline constexpr bool can_promote(PieceType pt) {
+    return pt == PAWN || pt == LANCE || pt == KNIGHT || pt == SILVER || pt == BISHOP || pt == ROOK;
+}
+inline constexpr PieceType promote_pt(PieceType pt) {
+    switch (pt) {
+        case PAWN:   return PRO_PAWN;
+        case LANCE:  return PRO_LANCE;
+        case KNIGHT: return PRO_KNIGHT;
+        case SILVER: return PRO_SILVER;
+        case BISHOP: return HORSE;
+        case ROOK:   return DRAGON;
+        default:     return pt;
+    }
+}
+inline constexpr PieceType unpromote_pt(PieceType pt) {
+    switch (pt) {
+        case PRO_PAWN:   return PAWN;
+        case PRO_LANCE:  return LANCE;
+        case PRO_KNIGHT: return KNIGHT;
+        case PRO_SILVER: return SILVER;
+        case HORSE:      return BISHOP;
+        case DRAGON:     return ROOK;
+        default:         return pt;
+    }
+}
+
+inline constexpr std::array<int, 9> TOTAL_PIECES = {0, 18, 4, 4, 4, 4, 2, 2, 2};
+
+// Square: sq = y * 9 + x, where x=0..8 (file 9..1), y=0..8 (rank 1..9)
+using Square = int8_t;
+inline constexpr Square SQ_NONE = -1;
+inline constexpr Square make_sq(int x, int y) { return static_cast<Square>(y * 9 + x); }
+inline constexpr int sq_x(Square sq) { return sq % 9; }
+inline constexpr int sq_y(Square sq) { return sq / 9; }
+inline constexpr int sq_file(Square sq) { return 9 - sq_x(sq); }
+inline constexpr int sq_rank(Square sq) { return sq_y(sq) + 1; }
+inline constexpr bool on_board(int x, int y) { return x >= 0 && x < 9 && y >= 0 && y < 9; }
+inline constexpr bool in_promo_zone(Color c, int y) { return c == BLACK ? (y <= 2) : (y >= 6); }
+
+// ============================================================================
+// 2. Bit-Packed 28-bit Hand with O(1) Dominance Check
+// ============================================================================
+using Hand = uint32_t;
+inline constexpr Hand HAND_EMPTY = 0;
+
+inline constexpr std::array<uint8_t, 8> HAND_SHIFT = {0, 0, 6, 10, 14, 18, 22, 25};
+inline constexpr std::array<uint32_t, 8> HAND_MASK = {0, 0x1F, 0x07, 0x07, 0x07, 0x07, 0x03, 0x03};
+inline constexpr std::array<uint32_t, 8> HAND_INC = {
+    0, 1u << 0, 1u << 6, 1u << 10, 1u << 14, 1u << 18, 1u << 22, 1u << 25
+};
+inline constexpr uint32_t HAND_BORROW_MASK =
+    (1u << 5) | (1u << 9) | (1u << 13) | (1u << 17) | (1u << 21) | (1u << 24) | (1u << 27);
+
+inline constexpr int hand_count(Hand h, PieceType pt) {
+    return static_cast<int>((h >> HAND_SHIFT[pt]) & HAND_MASK[pt]);
+}
+inline constexpr Hand hand_add(Hand h, PieceType pt, int n = 1) {
+    return h + static_cast<uint32_t>(n) * HAND_INC[pt];
+}
+inline constexpr Hand hand_sub(Hand h, PieceType pt, int n = 1) {
+    return h - static_cast<uint32_t>(n) * HAND_INC[pt];
+}
+inline constexpr Hand hand_sub_clamped(Hand h, PieceType pt) {
+    return hand_count(h, pt) > 0 ? hand_sub(h, pt) : h;
+}
+inline constexpr Hand hand_set(Hand h, PieceType pt, int n) {
+    return (h & ~(HAND_MASK[pt] << HAND_SHIFT[pt])) | (static_cast<uint32_t>(n) << HAND_SHIFT[pt]);
+}
+inline constexpr bool hand_ge(Hand a, Hand b) {
+    return ((a - b) & HAND_BORROW_MASK) == 0;
+}
+inline constexpr Hand hand_max(Hand a, Hand b) {
+    Hand res = 0;
+    for (int pt = PAWN; pt <= ROOK; ++pt) {
+        int ca = hand_count(a, static_cast<PieceType>(pt));
+        int cb = hand_count(b, static_cast<PieceType>(pt));
+        res |= static_cast<uint32_t>(ca > cb ? ca : cb) << HAND_SHIFT[pt];
+    }
+    return res;
+}
+inline constexpr Hand hand_min(Hand a, Hand b) {
+    Hand res = 0;
+    for (int pt = PAWN; pt <= ROOK; ++pt) {
+        int ca = hand_count(a, static_cast<PieceType>(pt));
+        int cb = hand_count(b, static_cast<PieceType>(pt));
+        res |= static_cast<uint32_t>(ca < cb ? ca : cb) << HAND_SHIFT[pt];
+    }
+    return res;
+}
+
+// ============================================================================
+// 3. Move Representation (32-bit)
+// ============================================================================
+struct Move {
+    uint32_t v = 0;
+
+    static constexpr Move none() { return Move{0}; }
+    static constexpr Move make_move(Square from, Square to, PieceType moved, PieceType cap, bool promo) {
+        return Move{
+            static_cast<uint32_t>(to) |
+            (static_cast<uint32_t>(from) << 7) |
+            (static_cast<uint32_t>(promo ? 1 : 0) << 15) |
+            (static_cast<uint32_t>(moved) << 16) |
+            (static_cast<uint32_t>(cap) << 21)
+        };
+    }
+    static constexpr Move make_drop(PieceType pt, Square to) {
+        return Move{
+            static_cast<uint32_t>(to) |
+            (static_cast<uint32_t>(pt) << 7) |
+            (1u << 14) |
+            (static_cast<uint32_t>(pt) << 16)
+        };
+    }
+
+    constexpr bool is_none() const { return v == 0; }
+    constexpr Square to() const { return static_cast<Square>(v & 0x7F); }
+    constexpr Square from() const { return static_cast<Square>((v >> 7) & 0x7F); }
+    constexpr PieceType drop_pt() const { return static_cast<PieceType>((v >> 7) & 0x7F); }
+    constexpr bool is_drop() const { return ((v >> 14) & 1) != 0; }
+    constexpr bool is_promo() const { return ((v >> 15) & 1) != 0; }
+    constexpr PieceType moved_pt() const { return static_cast<PieceType>((v >> 16) & 0x1F); }
+    constexpr PieceType captured_pt() const { return static_cast<PieceType>((v >> 21) & 0x1F); }
+    constexpr bool operator==(const Move& o) const { return v == o.v; }
+    constexpr bool operator!=(const Move& o) const { return v != o.v; }
+
+    std::string to_usi() const {
+        if (is_none()) return "none";
+        static constexpr char DROP_CH[8] = {' ', 'P', 'L', 'N', 'S', 'G', 'B', 'R'};
+        std::string s;
+        if (is_drop()) {
+            s += DROP_CH[drop_pt()];
+            s += '*';
+        } else {
+            s += static_cast<char>('0' + sq_file(from()));
+            s += static_cast<char>('a' + sq_y(from()));
+        }
+        s += static_cast<char>('0' + sq_file(to()));
+        s += static_cast<char>('a' + sq_y(to()));
+        if (is_promo()) s += '+';
+        return s;
+    }
+
+    std::string to_jp(Color side, Square prev_to = SQ_NONE) const {
+        if (is_none()) return "(なし)";
+        static const char* FILE_JP[10] = {"", "１", "２", "３", "４", "５", "６", "７", "８", "９"};
+        static const char* RANK_JP[10] = {"", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+        static const char* PT_JP[15] = {
+            "", "歩", "香", "桂", "銀", "金", "角", "飛", "玉",
+            "と", "成香", "成桂", "成銀", "馬", "龍"
+        };
+        std::string s = (side == BLACK) ? "▲" : "△";
+        if (prev_to == to()) {
+            s += "同";
+        } else {
+            s += FILE_JP[sq_file(to())];
+            s += RANK_JP[sq_rank(to())];
+        }
+        s += PT_JP[moved_pt()];
+        if (is_drop()) s += "打";
+        else if (is_promo()) s += "成";
+        return s;
+    }
+};
+
+// ============================================================================
+// 4. Zobrist Hashing & Attack Geometry Tables
+// ============================================================================
+
+struct Zobrist {
+    uint64_t psq[32][81]{};
+    uint64_t side = 0;
+
+    Zobrist() {
+        uint64_t seed = 0x9E3779B97F4A7C15ULL;
+        auto next = [&]() -> uint64_t {
+            seed += 0x9E3779B97F4A7C15ULL;
+            uint64_t z = seed;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+            return z ^ (z >> 31);
+        };
+        for (int p = 0; p < 32; ++p)
+            for (int sq = 0; sq < 81; ++sq)
+                psq[p][sq] = next();
+        side = next();
+    }
+};
+
+inline const Zobrist& zobrist() {
+    static const Zobrist z;
+    return z;
+}
+
+inline constexpr int DIR_DX[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+inline constexpr int DIR_DY[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+
+inline constexpr uint8_t STEP_MASK[2][15] = {
+    {0x00, 0x01, 0x00, 0x00, 0xAB, 0xD7, 0x00, 0x00, 0xFF, 0xD7, 0xD7, 0xD7, 0xD7, 0x55, 0xAA},
+    {0x00, 0x10, 0x00, 0x00, 0xBA, 0x7D, 0x00, 0x00, 0xFF, 0x7D, 0x7D, 0x7D, 0x7D, 0x55, 0xAA}
+};
+
+inline constexpr uint8_t SLIDE_MASK[2][15] = {
+    {0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xAA, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAA, 0x55},
+    {0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0xAA, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAA, 0x55}
+};
+
+inline constexpr int opp_dir(int d) { return (d + 4) & 7; }
+
+using BB = __uint128_t;
+
+inline constexpr BB bb_sq(Square sq) {
+    return static_cast<BB>(1) << sq;
+}
+
+inline Square lsb128(BB b) {
+    uint64_t lo = static_cast<uint64_t>(b);
+    if (lo) return static_cast<Square>(__builtin_ctzll(lo));
+    uint64_t hi = static_cast<uint64_t>(b >> 64);
+    return static_cast<Square>(64 + __builtin_ctzll(hi));
+}
+
+inline Square msb128(BB b) {
+    uint64_t hi = static_cast<uint64_t>(b >> 64);
+    if (hi) return static_cast<Square>(127 - __builtin_clzll(hi));
+    uint64_t lo = static_cast<uint64_t>(b);
+    return static_cast<Square>(63 - __builtin_clzll(lo));
+}
+
+inline Square pop_lsb128(BB& b) {
+    Square s = lsb128(b);
+    b &= (b - 1);
+    return s;
+}
+
+// Directions 2(E),3(SE),4(S),5(SW) increase square index -> lsb128; others decrease -> msb128.
+inline Square first_blocker(int d, BB blockers) {
+    return ((0x3Cu >> d) & 1u) ? lsb128(blockers) : msb128(blockers);
+}
+
+struct MoveList {
+    static constexpr int CAP = 512;
+    Move buf[CAP];
+    int n = 0;
+
+    void clear() { n = 0; }
+    void push_back(Move m) { if (n < CAP) buf[n++] = m; }
+    bool empty() const { return n == 0; }
+    size_t size() const { return static_cast<size_t>(n); }
+    Move& operator[](size_t i) { return buf[i]; }
+    const Move& operator[](size_t i) const { return buf[i]; }
+    Move* begin() { return buf; }
+    Move* end() { return buf + n; }
+    const Move* begin() const { return buf; }
+    const Move* end() const { return buf + n; }
+};
+
+struct Geometry {
+    int8_t dir_between[81][81]{};
+    int8_t knight_to[2][81][2]{};
+    uint8_t knight_cnt[2][81]{};
+    int8_t knight_from[2][81][2]{};
+    uint8_t knight_from_cnt[2][81]{};
+
+    BB ray_bb[8][81]{};
+    BB orth_rays[81]{};
+    BB diag_rays[81]{};
+    BB between_bb[81][81]{};
+    BB file_bb[9]{};
+
+    // Reverse step attack masks: squares from which `attacker`'s piece attacks `sq`
+    BB att_knight[2][81]{};
+    BB att_pawn[2][81]{};
+    BB att_gold[2][81]{};
+    BB att_silver[2][81]{};
+    BB att_king[81]{};
+    BB att_orth1[81]{};
+    BB att_diag1[81]{};
+
+    Geometry() {
+        for (int a = 0; a < 81; ++a)
+            for (int b = 0; b < 81; ++b)
+                dir_between[a][b] = -1;
+
+        for (int x = 0; x < 9; ++x) {
+            BB fb = 0;
+            for (int y = 0; y < 9; ++y) fb |= bb_sq(make_sq(x, y));
+            file_bb[x] = fb;
+        }
+
+        for (int a = 0; a < 81; ++a) {
+            int ax = sq_x(a), ay = sq_y(a);
+            for (int d = 0; d < 8; ++d) {
+                int x = ax + DIR_DX[d], y = ay + DIR_DY[d];
+                BB ray = 0;
+                BB cur_between = 0;
+                int dist = 1;
+                while (on_board(x, y)) {
+                    Square b = make_sq(x, y);
+                    dir_between[a][b] = static_cast<int8_t>(d);
+                    between_bb[a][b] = cur_between;
+                    BB bbit = bb_sq(b);
+                    ray |= bbit;
+                    cur_between |= bbit;
+                    if (dist == 1) {
+                        att_king[a] |= bbit;
+                        if ((d & 1) == 0) att_orth1[a] |= bbit;
+                        else att_diag1[a] |= bbit;
+                        uint8_t od_bit = static_cast<uint8_t>(1u << opp_dir(d));
+                        for (int c = 0; c < 2; ++c) {
+                            if (STEP_MASK[c][PAWN] & od_bit) att_pawn[c][a] |= bbit;
+                            if (STEP_MASK[c][GOLD] & od_bit) att_gold[c][a] |= bbit;
+                            if (STEP_MASK[c][SILVER] & od_bit) att_silver[c][a] |= bbit;
+                        }
+                    }
+                    x += DIR_DX[d];
+                    y += DIR_DY[d];
+                    dist++;
+                }
+                ray_bb[d][a] = ray;
+                if ((d & 1) == 0) orth_rays[a] |= ray;
+                else diag_rays[a] |= ray;
+            }
+            for (int c = 0; c < 2; ++c) {
+                int dy = (c == BLACK) ? -2 : 2;
+                int rdy = -dy;
+                for (int dx : {-1, 1}) {
+                    if (on_board(ax + dx, ay + dy)) {
+                        knight_to[c][a][knight_cnt[c][a]++] = make_sq(ax + dx, ay + dy);
+                    }
+                    if (on_board(ax + dx, ay + rdy)) {
+                        Square f = make_sq(ax + dx, ay + rdy);
+                        knight_from[c][a][knight_from_cnt[c][a]++] = f;
+                        att_knight[c][a] |= bb_sq(f);
+                    }
+                }
+            }
+        }
+    }
+};
+
+inline const Geometry& geom() {
+    static const Geometry g;
+    return g;
+}
+
+// ============================================================================
+// 5. Position State & Exact Rule Engine
+// ============================================================================
+
+struct Position {
+    std::array<Piece, 81> board{};
+    Hand hand[2] = {HAND_EMPTY, HAND_EMPTY};
+    Square king_sq[2] = {SQ_NONE, SQ_NONE};
+    Color side = BLACK;
+    uint64_t board_hash = 0;
+    std::array<int8_t, 9> board_pt_count{};
+
+    // 128-bit Bitboards (O(1) attack/pin/file queries)
+    BB occ[2]{};
+    BB occ_all = 0;
+    BB pawn_bb[2]{};
+    BB lance_bb[2]{};
+    BB knight_bb[2]{};
+    BB silver_bb[2]{};
+    BB gold_bb[2]{};      // G, +P, +L, +N, +S
+    BB orth_sliders[2]{}; // R, +R
+    BB diag_sliders[2]{}; // B, +B
+    BB dragon_bb[2]{};    // +R (for 1-step diag)
+    BB horse_bb[2]{};     // +B (for 1-step orth)
+    BB king_bb[2]{};
+
+    void clear() {
+        board.fill(EMPTY);
+        hand[0] = hand[1] = HAND_EMPTY;
+        king_sq[0] = king_sq[1] = SQ_NONE;
+        side = BLACK;
+        board_hash = 0;
+        board_pt_count.fill(0);
+        occ[0] = occ[1] = occ_all = 0;
+        for (int c = 0; c < 2; ++c) {
+            pawn_bb[c] = lance_bb[c] = knight_bb[c] = silver_bb[c] = 0;
+            gold_bb[c] = orth_sliders[c] = diag_sliders[c] = 0;
+            dragon_bb[c] = horse_bb[c] = king_bb[c] = 0;
+        }
+    }
+
+    inline void toggle_bb(Color c, PieceType pt, BB bit) {
+        occ[c] ^= bit;
+        occ_all ^= bit;
+        switch (pt) {
+            case PAWN: pawn_bb[c] ^= bit; break;
+            case LANCE: lance_bb[c] ^= bit; break;
+            case KNIGHT: knight_bb[c] ^= bit; break;
+            case SILVER: silver_bb[c] ^= bit; break;
+            case GOLD:
+            case PRO_PAWN:
+            case PRO_LANCE:
+            case PRO_KNIGHT:
+            case PRO_SILVER: gold_bb[c] ^= bit; break;
+            case BISHOP: diag_sliders[c] ^= bit; break;
+            case ROOK: orth_sliders[c] ^= bit; break;
+            case HORSE: diag_sliders[c] ^= bit; horse_bb[c] ^= bit; break;
+            case DRAGON: orth_sliders[c] ^= bit; dragon_bb[c] ^= bit; break;
+            case KING: king_bb[c] ^= bit; break;
+            default: break;
+        }
+    }
+
+    void put_piece(Square sq, Piece p) {
+        board[sq] = p;
+        board_hash ^= zobrist().psq[p][sq];
+        Color c = piece_color(p);
+        PieceType pt = piece_type(p);
+        toggle_bb(c, pt, bb_sq(sq));
+        if (pt == KING) {
+            king_sq[c] = sq;
+            board_pt_count[KING]++;
+        } else {
+            board_pt_count[unpromote_pt(pt)]++;
+        }
+    }
+
+    void remove_piece(Square sq) {
+        Piece p = board[sq];
+        board_hash ^= zobrist().psq[p][sq];
+        board[sq] = EMPTY;
+        Color c = piece_color(p);
+        PieceType pt = piece_type(p);
+        toggle_bb(c, pt, bb_sq(sq));
+        if (pt == KING) {
+            king_sq[c] = SQ_NONE;
+            board_pt_count[KING]--;
+        } else {
+            board_pt_count[unpromote_pt(pt)]--;
+        }
+    }
+
+    Hand compute_white_hand() const {
+        Hand wh = HAND_EMPTY;
+        for (int pt = PAWN; pt <= ROOK; ++pt) {
+            int rem = TOTAL_PIECES[pt] - board_pt_count[pt] - hand_count(hand[BLACK], static_cast<PieceType>(pt));
+            if (rem > 0) wh = hand_add(wh, static_cast<PieceType>(pt), rem);
+        }
+        return wh;
+    }
+
+    bool parse_sfen(const std::string& sfen) {
+        clear();
+        std::istringstream iss(sfen);
+        std::string board_str;
+        std::string side_str("b");
+        std::string hand_str("-");
+        if (!(iss >> board_str)) return false;
+        std::string tok;
+        if (iss >> tok) side_str = tok;
+        if (iss >> tok) hand_str = tok;
+
+        int x = 0, y = 0;
+        bool promo = false;
+        for (char ch : board_str) {
+            if (ch == '/') {
+                if (x != 9) return false;
+                x = 0;
+                y++;
+                promo = false;
+            } else if (ch >= '1' && ch <= '9') {
+                x += (ch - '0');
+                promo = false;
+            } else if (ch == '+') {
+                promo = true;
+            } else {
+                if (x >= 9 || y >= 9) return false;
+                Color c = (ch >= 'A' && ch <= 'Z') ? BLACK : WHITE;
+                char u = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                PieceType pt = PT_NONE;
+                switch (u) {
+                    case 'P': pt = PAWN; break;
+                    case 'L': pt = LANCE; break;
+                    case 'N': pt = KNIGHT; break;
+                    case 'S': pt = SILVER; break;
+                    case 'G': pt = GOLD; break;
+                    case 'B': pt = BISHOP; break;
+                    case 'R': pt = ROOK; break;
+                    case 'K': pt = KING; break;
+                    default: return false;
+                }
+                if (promo) pt = promote_pt(pt);
+                put_piece(make_sq(x, y), make_piece(c, pt));
+                x++;
+                promo = false;
+            }
+        }
+        if (y != 8 || x != 9) return false;
+
+        side = (side_str == "w" || side_str == "W") ? WHITE : BLACK;
+        if (side == WHITE) board_hash ^= zobrist().side;
+
+        if (hand_str != "-") {
+            int count = 0;
+            for (char ch : hand_str) {
+                if (ch >= '0' && ch <= '9') {
+                    count = count * 10 + (ch - '0');
+                } else {
+                    int n = (count == 0) ? 1 : count;
+                    count = 0;
+                    Color c = (ch >= 'A' && ch <= 'Z') ? BLACK : WHITE;
+                    char u = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                    PieceType pt = PT_NONE;
+                    switch (u) {
+                        case 'P': pt = PAWN; break;
+                        case 'L': pt = LANCE; break;
+                        case 'N': pt = KNIGHT; break;
+                        case 'S': pt = SILVER; break;
+                        case 'G': pt = GOLD; break;
+                        case 'B': pt = BISHOP; break;
+                        case 'R': pt = ROOK; break;
+                        default: return false;
+                    }
+                    if (c == BLACK) {
+                        hand[BLACK] = hand_add(hand[BLACK], pt, n);
+                    }
+                }
+            }
+        }
+        hand[WHITE] = compute_white_hand();
+        return king_sq[WHITE] != SQ_NONE;
+    }
+
+    void do_move(Move m) {
+        Color us = side;
+        if (m.is_drop()) {
+            PieceType pt = m.drop_pt();
+            hand[us] = hand_sub(hand[us], pt);
+            put_piece(m.to(), make_piece(us, pt));
+        } else {
+            Square from = m.from();
+            Square to = m.to();
+            Piece moved = board[from];
+            PieceType pt = piece_type(moved);
+            remove_piece(from);
+            if (board[to] != EMPTY) {
+                PieceType cap_pt = piece_type(board[to]);
+                remove_piece(to);
+                if (cap_pt != KING) {
+                    hand[us] = hand_add(hand[us], unpromote_pt(cap_pt));
+                }
+            }
+            if (m.is_promo()) pt = promote_pt(pt);
+            put_piece(to, make_piece(us, pt));
+        }
+        side = opp(us);
+        board_hash ^= zobrist().side;
+    }
+
+    void undo_move(Move m) {
+        side = opp(side);
+        board_hash ^= zobrist().side;
+        Color us = side;
+        if (m.is_drop()) {
+            PieceType pt = m.drop_pt();
+            remove_piece(m.to());
+            hand[us] = hand_add(hand[us], pt);
+        } else {
+            Square from = m.from();
+            Square to = m.to();
+            PieceType moved_pt = m.moved_pt();
+            remove_piece(to);
+            put_piece(from, make_piece(us, moved_pt));
+            PieceType cap_pt = m.captured_pt();
+            if (cap_pt != PT_NONE) {
+                put_piece(to, make_piece(opp(us), cap_pt));
+                if (cap_pt != KING) {
+                    hand[us] = hand_sub(hand[us], unpromote_pt(cap_pt));
+                }
+            }
+        }
+    }
+
+    bool is_attacked(Square sq, Color attacker, Square ignore_sq = SQ_NONE) const {
+        const auto& g = geom();
+        const BB mask_ign = (ignore_sq == SQ_NONE) ? ~BB(0) : ~bb_sq(ignore_sq);
+
+        if (((g.att_knight[attacker][sq] & knight_bb[attacker]) |
+             (g.att_pawn[attacker][sq]   & pawn_bb[attacker])   |
+             (g.att_gold[attacker][sq]   & gold_bb[attacker])   |
+             (g.att_silver[attacker][sq] & silver_bb[attacker]) |
+             (g.att_king[sq]             & king_bb[attacker])   |
+             (g.att_diag1[sq]            & dragon_bb[attacker]) |
+             (g.att_orth1[sq]            & horse_bb[attacker])) & mask_ign) {
+            return true;
+        }
+
+        const BB occ_m = occ_all & mask_ign;
+        const int lance_dir = (attacker == BLACK) ? 4 : 0;
+        BB cand_orth = ((orth_sliders[attacker] & g.orth_rays[sq]) |
+                        (lance_bb[attacker] & g.ray_bb[lance_dir][sq])) & mask_ign;
+        if (cand_orth) {
+            for (int d = 0; d < 8; d += 2) {
+                BB r = g.ray_bb[d][sq];
+                if (cand_orth & r) {
+                    Square blk = first_blocker(d, r & occ_m);
+                    if (cand_orth & bb_sq(blk)) return true;
+                }
+            }
+        }
+        BB cand_diag = (diag_sliders[attacker] & g.diag_rays[sq]) & mask_ign;
+        if (cand_diag) {
+            for (int d = 1; d < 8; d += 2) {
+                BB r = g.ray_bb[d][sq];
+                if (cand_diag & r) {
+                    Square blk = first_blocker(d, r & occ_m);
+                    if (cand_diag & bb_sq(blk)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool in_check(Color c) const {
+        Square ksq = king_sq[c];
+        return ksq != SQ_NONE && is_attacked(ksq, opp(c));
+    }
+
+    int find_checkers(Color defender, Square checkers[2]) const {
+        Square ksq = king_sq[defender];
+        if (ksq == SQ_NONE) return 0;
+        const Color attacker = opp(defender);
+        const auto& g = geom();
+        int cnt = 0;
+
+        BB step_hits = (g.att_knight[attacker][ksq] & knight_bb[attacker]) |
+                       (g.att_pawn[attacker][ksq]   & pawn_bb[attacker])   |
+                       (g.att_gold[attacker][ksq]   & gold_bb[attacker])   |
+                       (g.att_silver[attacker][ksq] & silver_bb[attacker]) |
+                       (g.att_king[ksq]             & king_bb[attacker])   |
+                       (g.att_diag1[ksq]            & dragon_bb[attacker]) |
+                       (g.att_orth1[ksq]            & horse_bb[attacker]);
+        while (step_hits) {
+            checkers[cnt++] = pop_lsb128(step_hits);
+            if (cnt == 2) return 2;
+        }
+
+        const int lance_dir = (attacker == BLACK) ? 4 : 0;
+        BB cand_orth = (orth_sliders[attacker] & g.orth_rays[ksq]) |
+                       (lance_bb[attacker] & g.ray_bb[lance_dir][ksq]);
+        if (cand_orth) {
+            for (int d = 0; d < 8; d += 2) {
+                BB r = g.ray_bb[d][ksq];
+                if (cand_orth & r) {
+                    Square blk = first_blocker(d, r & occ_all);
+                    if (cand_orth & bb_sq(blk)) {
+                        checkers[cnt++] = blk;
+                        if (cnt == 2) return 2;
+                    }
+                }
+            }
+        }
+        BB cand_diag = diag_sliders[attacker] & g.diag_rays[ksq];
+        if (cand_diag) {
+            for (int d = 1; d < 8; d += 2) {
+                BB r = g.ray_bb[d][ksq];
+                if (cand_diag & r) {
+                    Square blk = first_blocker(d, r & occ_all);
+                    if (cand_diag & bb_sq(blk)) {
+                        checkers[cnt++] = blk;
+                        if (cnt == 2) return 2;
+                    }
+                }
+            }
+        }
+        return cnt;
+    }
+
+    int pin_axis(Square sq, Color defender) const {
+        Square ksq = king_sq[defender];
+        if (ksq == SQ_NONE || sq == ksq) return -1;
+        const auto& g = geom();
+        int d = g.dir_between[ksq][sq];
+        if (d < 0) return -1;
+        if (g.between_bb[ksq][sq] & occ_all) return -1;
+
+        const Color attacker = opp(defender);
+        BB r = g.ray_bb[d][sq];
+        BB cand = ((d & 1) == 0)
+                      ? ((orth_sliders[attacker] |
+                          ((d == ((attacker == BLACK) ? 4 : 0)) ? lance_bb[attacker] : BB(0))) & r)
+                      : (diag_sliders[attacker] & r);
+        if (!cand) return -1;
+        Square blk = first_blocker(d, r & occ_all);
+        if (cand & bb_sq(blk)) return d & 3;
+        return -1;
+    }
+
+    inline bool has_unpromoted_pawn_on_file(Color c, int x) const {
+        return (pawn_bb[c] & geom().file_bb[x]) != 0;
+    }
+
+    bool is_dead_square(Color c, PieceType pt, int y) const {
+        if (c == BLACK) {
+            if ((pt == PAWN || pt == LANCE) && y == 0) return true;
+            if (pt == KNIGHT && y <= 1) return true;
+        } else {
+            if ((pt == PAWN || pt == LANCE) && y == 8) return true;
+            if (pt == KNIGHT && y >= 7) return true;
+        }
+        return false;
+    }
+
+    bool has_any_evasion(Color defender) const {
+        Square ksq = king_sq[defender];
+        if (ksq == SQ_NONE) return false;
+        Color attacker = opp(defender);
+        Square checkers[2];
+        int nchk = find_checkers(defender, checkers);
+        if (nchk == 0) return true;
+
+        int kx = sq_x(ksq), ky = sq_y(ksq);
+        for (int d = 0; d < 8; ++d) {
+            int nx = kx + DIR_DX[d], ny = ky + DIR_DY[d];
+            if (!on_board(nx, ny)) continue;
+            Square to = make_sq(nx, ny);
+            Piece tp = board[to];
+            if (tp != EMPTY && piece_color(tp) == defender) continue;
+            if (!is_attacked(to, attacker, ksq)) return true;
+        }
+        if (nchk >= 2) return false;
+
+        Square csq = checkers[0];
+        const auto& g = geom();
+        for (int i = 0; i < g.knight_from_cnt[defender][csq]; ++i) {
+            Square f = g.knight_from[defender][csq][i];
+            Piece p = board[f];
+            if (p != EMPTY && piece_color(p) == defender && piece_type(p) == KNIGHT) {
+                if (pin_axis(f, defender) < 0) return true;
+            }
+        }
+        int cx = sq_x(csq), cy = sq_y(csq);
+        for (int d = 0; d < 8; ++d) {
+            int x = cx + DIR_DX[d], y = cy + DIR_DY[d];
+            int dist = 1;
+            uint8_t od_bit = static_cast<uint8_t>(1u << opp_dir(d));
+            while (on_board(x, y)) {
+                Square f = make_sq(x, y);
+                Piece p = board[f];
+                if (p != EMPTY) {
+                    if (piece_color(p) == defender && piece_type(p) != KING) {
+                        PieceType pt = piece_type(p);
+                        if ((dist == 1 && (STEP_MASK[defender][pt] & od_bit)) ||
+                            (SLIDE_MASK[defender][pt] & od_bit)) {
+                            int pa = pin_axis(f, defender);
+                            if (pa < 0 || pa == (d & 3)) return true;
+                        }
+                    }
+                    break;
+                }
+                x += DIR_DX[d];
+                y += DIR_DY[d];
+                dist++;
+            }
+        }
+
+        int d = g.dir_between[ksq][csq];
+        if (d >= 0) {
+            int x = kx + DIR_DX[d], y = ky + DIR_DY[d];
+            while (make_sq(x, y) != csq) {
+                Square mid = make_sq(x, y);
+                for (int pt = PAWN; pt <= ROOK; ++pt) {
+                    PieceType ptype = static_cast<PieceType>(pt);
+                    if (hand_count(hand[defender], ptype) == 0) continue;
+                    if (is_dead_square(defender, ptype, y)) continue;
+                    if (ptype == PAWN && has_unpromoted_pawn_on_file(defender, x)) continue;
+                    return true;
+                }
+                for (int i = 0; i < g.knight_from_cnt[defender][mid]; ++i) {
+                    Square f = g.knight_from[defender][mid][i];
+                    Piece p = board[f];
+                    if (p != EMPTY && piece_color(p) == defender && piece_type(p) == KNIGHT) {
+                        if (pin_axis(f, defender) < 0) return true;
+                    }
+                }
+                for (int md = 0; md < 8; ++md) {
+                    int mx = x + DIR_DX[md], my = y + DIR_DY[md];
+                    int dist = 1;
+                    uint8_t od_bit = static_cast<uint8_t>(1u << opp_dir(md));
+                    while (on_board(mx, my)) {
+                        Square f = make_sq(mx, my);
+                        Piece p = board[f];
+                        if (p != EMPTY) {
+                            if (piece_color(p) == defender && piece_type(p) != KING) {
+                                PieceType pt = piece_type(p);
+                                if ((dist == 1 && (STEP_MASK[defender][pt] & od_bit)) ||
+                                    (SLIDE_MASK[defender][pt] & od_bit)) {
+                                    int pa = pin_axis(f, defender);
+                                    if (pa < 0 || pa == (md & 3)) return true;
+                                }
+                            }
+                            break;
+                        }
+                        mx += DIR_DX[md];
+                        my += DIR_DY[md];
+                        dist++;
+                    }
+                }
+                x += DIR_DX[d];
+                y += DIR_DY[d];
+            }
+        }
+        return false;
+    }
+
+    bool piece_attacks_sq(Color c, PieceType pt, Square sq, Square target, Square ignore_sq = SQ_NONE) const {
+        if (sq == target) return false;
+        const auto& g = geom();
+        if (pt == KNIGHT) {
+            return (g.att_knight[c][target] & bb_sq(sq)) != 0;
+        }
+        int d = g.dir_between[sq][target];
+        if (d < 0) return false;
+        uint8_t d_bit = static_cast<uint8_t>(1u << d);
+        BB between = g.between_bb[sq][target];
+        if (between == 0) {
+            return ((STEP_MASK[c][pt] | SLIDE_MASK[c][pt]) & d_bit) != 0;
+        }
+        if ((SLIDE_MASK[c][pt] & d_bit) == 0) return false;
+        BB occ_m = occ_all & ((ignore_sq == SQ_NONE) ? ~BB(0) : ~bb_sq(ignore_sq));
+        return (between & occ_m) == 0;
+    }
+
+    template <typename Vec>
+    void generate_checks(Vec& out) {
+        out.clear();
+        const Color us = side;
+        const Color them = opp(us);
+        const Square ksq = king_sq[them];
+        if (ksq == SQ_NONE) return;
+        const int kx = sq_x(ksq), ky = sq_y(ksq);
+
+        bool is_dc_blocker[81]{};
+        int8_t dc_axis[81];
+        std::memset(dc_axis, -1, sizeof(dc_axis));
+        for (int d = 0; d < 8; ++d) {
+            int x = kx + DIR_DX[d], y = ky + DIR_DY[d];
+            Square first = SQ_NONE;
+            while (on_board(x, y)) {
+                Square sq = make_sq(x, y);
+                Piece p = board[sq];
+                if (p != EMPTY) {
+                    if (first == SQ_NONE) {
+                        if (piece_color(p) == us) first = sq;
+                        else break;
+                    } else {
+                        if (piece_color(p) == us &&
+                            (SLIDE_MASK[us][piece_type(p)] & (1u << opp_dir(d)))) {
+                            is_dc_blocker[first] = true;
+                            dc_axis[first] = static_cast<int8_t>(d & 3);
+                        }
+                        break;
+                    }
+                }
+                x += DIR_DX[d];
+                y += DIR_DY[d];
+            }
+        }
+
+        const bool has_own_king = (king_sq[us] != SQ_NONE);
+
+        auto try_add_move = [&](Move m) {
+            if (has_own_king) {
+                do_move(m);
+                bool illegal = in_check(us);
+                undo_move(m);
+                if (illegal) return;
+            }
+            out.push_back(m);
+        };
+
+        BB ours_bb = occ[us];
+        while (ours_bb) {
+            Square from = pop_lsb128(ours_bb);
+            Piece p = board[from];
+            PieceType pt = piece_type(p);
+            int fx = sq_x(from), fy = sq_y(from);
+
+            auto consider_dest = [&](Square to) {
+                Piece tp = board[to];
+                if (tp != EMPTY && piece_color(tp) == us) return;
+                PieceType cap = (tp == EMPTY) ? PT_NONE : piece_type(tp);
+                int ty = sq_y(to);
+
+                bool discovered = false;
+                if (is_dc_blocker[from]) {
+                    int move_dir = geom().dir_between[from][to];
+                    if (move_dir < 0 || (move_dir & 3) != dc_axis[from]) discovered = true;
+                }
+
+                bool promo_ok = can_promote(pt) && (in_promo_zone(us, fy) || in_promo_zone(us, ty));
+                bool unpromo_ok = !is_dead_square(us, pt, ty);
+
+                if (promo_ok) {
+                    PieceType ppt = promote_pt(pt);
+                    if (discovered || piece_attacks_sq(us, ppt, to, ksq, from)) {
+                        try_add_move(Move::make_move(from, to, pt, cap, true));
+                    }
+                }
+                if (unpromo_ok) {
+                    if (discovered || piece_attacks_sq(us, pt, to, ksq, from)) {
+                        try_add_move(Move::make_move(from, to, pt, cap, false));
+                    }
+                }
+            };
+
+            if (pt == KNIGHT) {
+                const auto& g = geom();
+                for (int i = 0; i < g.knight_cnt[us][from]; ++i) {
+                    consider_dest(g.knight_to[us][from][i]);
+                }
+            } else {
+                uint8_t sm = STEP_MASK[us][pt];
+                uint8_t lm = SLIDE_MASK[us][pt];
+                for (int d = 0; d < 8; ++d) {
+                    uint8_t db = static_cast<uint8_t>(1u << d);
+                    if (lm & db) {
+                        int x = fx + DIR_DX[d], y = fy + DIR_DY[d];
+                        while (on_board(x, y)) {
+                            Square to = make_sq(x, y);
+                            consider_dest(to);
+                            if (board[to] != EMPTY) break;
+                            x += DIR_DX[d];
+                            y += DIR_DY[d];
+                        }
+                    } else if (sm & db) {
+                        int x = fx + DIR_DX[d], y = fy + DIR_DY[d];
+                        if (on_board(x, y)) consider_dest(make_sq(x, y));
+                    }
+                }
+            }
+        }
+
+        // Pawn drop (strict uchifuzume check)
+        if (hand_count(hand[us], PAWN) > 0) {
+            int py = (us == BLACK) ? ky + 1 : ky - 1;
+            if (on_board(kx, py)) {
+                Square to = make_sq(kx, py);
+                if (board[to] == EMPTY && !has_unpromoted_pawn_on_file(us, kx)) {
+                    Move m = Move::make_drop(PAWN, to);
+                    do_move(m);
+                    bool illegal = (has_own_king && in_check(us)) || !has_any_evasion(them);
+                    undo_move(m);
+                    if (!illegal) out.push_back(m);
+                }
+            }
+        }
+
+        // Knight drop
+        if (hand_count(hand[us], KNIGHT) > 0) {
+            const auto& g = geom();
+            for (int i = 0; i < g.knight_from_cnt[us][ksq]; ++i) {
+                Square to = g.knight_from[us][ksq][i];
+                if (board[to] == EMPTY) {
+                    try_add_move(Move::make_drop(KNIGHT, to));
+                }
+            }
+        }
+
+        // Other drops (distance 1 first for better move ordering)
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int d = 0; d < 8; ++d) {
+                int x = kx + DIR_DX[d], y = ky + DIR_DY[d];
+                int dist = 1;
+                uint8_t od_bit = static_cast<uint8_t>(1u << opp_dir(d));
+                while (on_board(x, y)) {
+                    Square to = make_sq(x, y);
+                    if (board[to] != EMPTY) break;
+                    if ((pass == 0 && dist == 1) || (pass == 1 && dist >= 2)) {
+                        for (PieceType pt : {GOLD, SILVER, ROOK, BISHOP, LANCE}) {
+                            if (hand_count(hand[us], pt) == 0) continue;
+                            if (is_dead_square(us, pt, y)) continue;
+                            bool hits = (dist == 1 && (STEP_MASK[us][pt] & od_bit)) ||
+                                        (SLIDE_MASK[us][pt] & od_bit);
+                            if (hits) {
+                                try_add_move(Move::make_drop(pt, to));
+                            }
+                        }
+                    }
+                    if (pass == 0) break;
+                    x += DIR_DX[d];
+                    y += DIR_DY[d];
+                    dist++;
+                }
+            }
+        }
+    }
+
+    template <typename Vec>
+    void generate_evasions(Vec& out) const {
+        out.clear();
+        const Color us = side;
+        const Color them = opp(us);
+        const Square ksq = king_sq[us];
+        if (ksq == SQ_NONE) return;
+        const int kx = sq_x(ksq), ky = sq_y(ksq);
+
+        Square checkers[2];
+        int nchk = find_checkers(us, checkers);
+        if (nchk == 0) return;
+
+        for (int d = 0; d < 8; ++d) {
+            int nx = kx + DIR_DX[d], ny = ky + DIR_DY[d];
+            if (!on_board(nx, ny)) continue;
+            Square to = make_sq(nx, ny);
+            Piece tp = board[to];
+            if (tp != EMPTY && piece_color(tp) == us) continue;
+            if (!is_attacked(to, them, ksq)) {
+                PieceType cap = (tp == EMPTY) ? PT_NONE : piece_type(tp);
+                out.push_back(Move::make_move(ksq, to, KING, cap, false));
+            }
+        }
+        if (nchk >= 2) return;
+
+        auto add_moves_to = [&](Square to) {
+            Piece tp = board[to];
+            PieceType cap = (tp == EMPTY) ? PT_NONE : piece_type(tp);
+            int tx = sq_x(to), ty = sq_y(to);
+            const auto& g = geom();
+
+            for (int i = 0; i < g.knight_from_cnt[us][to]; ++i) {
+                Square f = g.knight_from[us][to][i];
+                Piece p = board[f];
+                if (p != EMPTY && piece_color(p) == us && piece_type(p) == KNIGHT) {
+                    if (pin_axis(f, us) < 0) {
+                        bool promo_ok = in_promo_zone(us, sq_y(f)) || in_promo_zone(us, ty);
+                        if (promo_ok) out.push_back(Move::make_move(f, to, KNIGHT, cap, true));
+                        if (!is_dead_square(us, KNIGHT, ty))
+                            out.push_back(Move::make_move(f, to, KNIGHT, cap, false));
+                    }
+                }
+            }
+            for (int d = 0; d < 8; ++d) {
+                int x = tx + DIR_DX[d], y = ty + DIR_DY[d];
+                int dist = 1;
+                uint8_t od_bit = static_cast<uint8_t>(1u << opp_dir(d));
+                while (on_board(x, y)) {
+                    Square f = make_sq(x, y);
+                    Piece p = board[f];
+                    if (p != EMPTY) {
+                        if (piece_color(p) == us && piece_type(p) != KING) {
+                            PieceType pt = piece_type(p);
+                            if ((dist == 1 && (STEP_MASK[us][pt] & od_bit)) ||
+                                (SLIDE_MASK[us][pt] & od_bit)) {
+                                int pa = pin_axis(f, us);
+                                if (pa < 0 || pa == (d & 3)) {
+                                    bool promo_ok = can_promote(pt) &&
+                                                    (in_promo_zone(us, sq_y(f)) || in_promo_zone(us, ty));
+                                    if (promo_ok) out.push_back(Move::make_move(f, to, pt, cap, true));
+                                    if (!is_dead_square(us, pt, ty))
+                                        out.push_back(Move::make_move(f, to, pt, cap, false));
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    x += DIR_DX[d];
+                    y += DIR_DY[d];
+                    dist++;
+                }
+            }
+        };
+
+        Square csq = checkers[0];
+        add_moves_to(csq);
+
+        int d = geom().dir_between[ksq][csq];
+        if (d >= 0) {
+            int x = kx + DIR_DX[d], y = ky + DIR_DY[d];
+            while (make_sq(x, y) != csq) {
+                Square mid = make_sq(x, y);
+                add_moves_to(mid);
+                for (PieceType pt : {PAWN, LANCE, KNIGHT, SILVER, GOLD, BISHOP, ROOK}) {
+                    if (hand_count(hand[us], pt) == 0) continue;
+                    if (is_dead_square(us, pt, y)) continue;
+                    if (pt == PAWN && has_unpromoted_pawn_on_file(us, x)) continue;
+                    out.push_back(Move::make_drop(pt, mid));
+                }
+                x += DIR_DX[d];
+                y += DIR_DY[d];
+            }
+        }
+    }
+
+    Move find_mate_in_1() {
+        MoveList checks;
+        generate_checks(checks);
+        Color them = opp(side);
+        for (Move m : checks) {
+            do_move(m);
+            bool mated = !has_any_evasion(them);
+            undo_move(m);
+            if (mated) return m;
+        }
+        return Move::none();
+    }
+};
+
+// ============================================================================
+// 6. Cluster Transposition Table with Proof/Disproof Hand & TCA min_depth
+// ============================================================================
+
+inline constexpr uint32_t INF_PN = 100000000u;
+
+enum EntryStatus : uint8_t {
+    ST_EMPTY = 0,
+    ST_WORKING = 1,
+    ST_PROVEN = 2,
+    ST_DISPROVEN = 3
+};
+
+struct TTEntry {
+    uint64_t board_hash = 0;
+    Hand hand = 0;
+    uint32_t pn = 1;
+    uint32_t dn = 1;
+    Move best_move = Move::none();
+    uint16_t age = 0;
+    uint16_t min_depth = 0xFFFF;
+    EntryStatus status = ST_EMPTY;
+};
+
+class TranspositionTable {
+public:
+    static constexpr size_t CLUSTER_SIZE = 8;
+
+    explicit TranspositionTable(size_t num_clusters = (1u << 17)) {
+        size_t n = 1;
+        while (n < num_clusters) n <<= 1;
+        clusters_.resize(n);
+        mask_ = n - 1;
+    }
+
+    void clear() {
+        for (auto& c : clusters_)
+            for (auto& e : c) e = TTEntry{};
+        generation_ = 1;
+    }
+
+    void new_search() { generation_++; }
+
+    struct LookupResult {
+        uint32_t pn = 1;
+        uint32_t dn = 1;
+        Hand dom_hand = HAND_EMPTY;
+        Move best_move = Move::none();
+        uint16_t min_depth = 0xFFFF;
+        bool found = false;
+        EntryStatus status = ST_EMPTY;
+    };
+
+    LookupResult probe(uint64_t bhash, Hand black_hand) const {
+        const auto& cl = clusters_[bhash & mask_];
+        LookupResult exact_working;
+        for (const auto& e : cl) {
+            if (e.status == ST_EMPTY || e.board_hash != bhash) continue;
+            if (e.status == ST_PROVEN) {
+                if (hand_ge(black_hand, e.hand)) {
+                    return {0, INF_PN, e.hand, e.best_move, e.min_depth, true, ST_PROVEN};
+                }
+            } else if (e.status == ST_DISPROVEN) {
+                if (hand_ge(e.hand, black_hand)) {
+                    return {INF_PN, 0, e.hand, Move::none(), e.min_depth, true, ST_DISPROVEN};
+                }
+            } else if (e.status == ST_WORKING && e.hand == black_hand) {
+                exact_working = {e.pn, e.dn, e.hand, e.best_move, e.min_depth, true, ST_WORKING};
+            }
+        }
+        return exact_working;
+    }
+
+    inline void prefetch(uint64_t bhash) const {
+        __builtin_prefetch(&clusters_[bhash & mask_], 0, 1);
+    }
+
+    void store(uint64_t bhash, Hand h, uint32_t pn, uint32_t dn, Move best_move,
+               EntryStatus st, uint16_t depth) {
+        auto& cl = clusters_[bhash & mask_];
+
+        for (auto& e : cl) {
+            if (e.status == ST_EMPTY || e.board_hash != bhash) continue;
+            if (st == ST_PROVEN && e.status == ST_PROVEN) {
+                if (hand_ge(e.hand, h)) {
+                    e.hand = h;
+                    e.best_move = best_move;
+                    e.age = generation_;
+                    e.min_depth = std::min(e.min_depth, depth);
+                    return;
+                }
+                if (hand_ge(h, e.hand)) return;
+            } else if (st == ST_DISPROVEN && e.status == ST_DISPROVEN) {
+                if (hand_ge(h, e.hand)) {
+                    e.hand = h;
+                    e.age = generation_;
+                    e.min_depth = std::min(e.min_depth, depth);
+                    return;
+                }
+                if (hand_ge(e.hand, h)) return;
+            } else if (e.hand == h && (e.status == ST_WORKING || st != ST_WORKING)) {
+                e.pn = pn;
+                e.dn = dn;
+                if (!best_move.is_none()) e.best_move = best_move;
+                e.status = st;
+                e.age = generation_;
+                e.min_depth = std::min(e.min_depth, depth);
+                return;
+            }
+        }
+
+        size_t victim = 0;
+        int best_score = std::numeric_limits<int>::max();
+        for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
+            if (cl[i].status == ST_EMPTY) {
+                victim = i;
+                break;
+            }
+            int score = 0;
+            if (cl[i].status == ST_PROVEN || cl[i].status == ST_DISPROVEN) score += 10000;
+            if (cl[i].age == generation_) score += 1000;
+            score += static_cast<int>(cl[i].pn + cl[i].dn > 500 ? 500 : cl[i].pn + cl[i].dn);
+            if (score < best_score) {
+                best_score = score;
+                victim = i;
+            }
+        }
+
+        TTEntry& dst = cl[victim];
+        dst.board_hash = bhash;
+        dst.hand = h;
+        dst.pn = pn;
+        dst.dn = dn;
+        dst.best_move = best_move;
+        dst.status = st;
+        dst.age = generation_;
+        dst.min_depth = depth;
+    }
+
+    struct alignas(128) TTCluster {
+        TTEntry entries[CLUSTER_SIZE];
+        TTEntry* begin() { return entries; }
+        TTEntry* end() { return entries + CLUSTER_SIZE; }
+        const TTEntry* begin() const { return entries; }
+        const TTEntry* end() const { return entries + CLUSTER_SIZE; }
+        TTEntry& operator[](size_t i) { return entries[i]; }
+        const TTEntry& operator[](size_t i) const { return entries[i]; }
+    };
+
+private:
+    std::vector<TTCluster> clusters_;
+    size_t mask_ = 0;
+    uint16_t generation_ = 1;
+};
+
+// ============================================================================
+// 7. df-pn+ (with TCA & Sound Muda-ai Dominance) + Independent Verifier
+// ============================================================================
+
+enum class Verdict { MATE, NO_MATE, UNKNOWN };
+
+struct SolveStats {
+    uint64_t nodes = 0;
+    uint64_t tt_hits = 0;
+    uint64_t mate1_hits = 0;
+    uint64_t loop_cuts = 0;
+    uint64_t mudaai_skips = 0;
+    uint64_t tca_bumps = 0;
+    double elapsed_ms = 0.0;
+};
+
+struct SolveResult {
+    Verdict verdict = Verdict::UNKNOWN;
+    std::vector<Move> pv;
+    bool verified = false;
+    int verified_max_plies = 0;
+    SolveStats stats;
+};
+
+struct SolverConfig {
+    uint64_t max_nodes = 5000000;
+    int max_depth = 200;
+    bool find_shortest = false;
+    bool verify_proof = true;
+};
+
+class DfPnSolver {
+public:
+    using Config = SolverConfig;
+
+    explicit DfPnSolver(size_t tt_clusters = (1u << 17)) : tt_(tt_clusters) {}
+
+    SolveResult solve(Position pos, const Config& cfg = Config{}) {
+        auto t0 = std::chrono::steady_clock::now();
+        SolveResult res;
+        stats_ = SolveStats{};
+        max_nodes_ = cfg.max_nodes;
+        max_depth_ = cfg.max_depth;
+        aborted_ = false;
+        path_.clear();
+        tt_.new_search();
+
+        if (pos.side != BLACK || pos.king_sq[WHITE] == SQ_NONE) {
+            res.verdict = Verdict::UNKNOWN;
+            return res;
+        }
+
+        Move m1 = pos.find_mate_in_1();
+        if (!m1.is_none()) {
+            stats_.nodes++;
+            stats_.mate1_hits++;
+            res.verdict = Verdict::MATE;
+            res.pv = {m1};
+            if (cfg.verify_proof) {
+                auto vr = verify_mate_pv_or_tt(pos, res.pv, true);
+                res.verified = vr.ok;
+                res.verified_max_plies = vr.plies;
+            }
+            res.stats = stats_;
+            res.stats.elapsed_ms = elapsed_ms(t0);
+            return res;
+        }
+
+        NodeOutcome root = mid(pos, INF_PN - 1, INF_PN - 1, 0);
+
+        if (root.pn == 0) {
+            res.verdict = Verdict::MATE;
+            if (cfg.verify_proof) {
+                auto vr = verify_from_tt(pos);
+                res.verified = vr.ok;
+                res.pv = vr.pv;
+                res.verified_max_plies = vr.plies;
+            }
+            if (cfg.find_shortest && res.verified && res.verified_max_plies > 1) {
+                init_shortest_tt();
+                for (int limit = 3; limit < res.verified_max_plies; limit += 2) {
+                    if (aborted_) break;
+                    if (bounded_mate_exists(pos, limit)) {
+                        std::vector<Move> check_pv;
+                        if (extract_and_verify_shortest_pv(pos, limit, check_pv)) {
+                            res.pv = std::move(check_pv);
+                            res.verified_max_plies = static_cast<int>(res.pv.size());
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (root.dn == 0 && !aborted_) {
+            res.verdict = Verdict::NO_MATE;
+        } else {
+            res.verdict = Verdict::UNKNOWN;
+        }
+
+        res.stats = stats_;
+        res.stats.elapsed_ms = elapsed_ms(t0);
+        return res;
+    }
+
+    struct VerifyResult {
+        bool ok = false;
+        int plies = 0;
+        std::vector<Move> pv;
+    };
+
+    VerifyResult verify_from_tt(Position root_pos) const {
+        std::unordered_map<uint64_t, std::pair<int, std::vector<Move>>> memo;
+        std::vector<uint64_t> active;
+        return verify_rec(root_pos, 0, 200, memo, active);
+    }
+
+    // Check all root checking moves to detect alternative first moves (余詰 / Yozume)
+    struct UniqueResult {
+        std::vector<std::pair<Move, std::vector<Move>>> solutions; // (first_move, full_pv)
+        int unknown_branches = 0;
+        double elapsed_ms = 0.0;
+    };
+
+    UniqueResult check_uniqueness(Position root_pos, const Config& cfg = Config{}) {
+        auto t0 = std::chrono::steady_clock::now();
+        UniqueResult ures;
+        if (root_pos.side != BLACK || root_pos.king_sq[WHITE] == SQ_NONE) return ures;
+        std::vector<Move> checks;
+        root_pos.generate_checks(checks);
+
+        tt_.new_search();
+        for (Move m : checks) {
+            stats_ = SolveStats{};
+            max_nodes_ = cfg.max_nodes;
+            max_depth_ = cfg.max_depth;
+            aborted_ = false;
+            path_.clear();
+            path_.push_back({root_pos.board_hash, root_pos.hand[BLACK], BLACK});
+
+            root_pos.do_move(m);
+            if (!root_pos.has_any_evasion(WHITE)) {
+                ures.solutions.push_back({m, {m}});
+            } else {
+                NodeOutcome ch = mid(root_pos, INF_PN - 1, INF_PN - 1, 1);
+                if (ch.pn == 0) {
+                    auto vr = verify_from_tt(root_pos);
+                    if (vr.ok) {
+                        std::vector<Move> full_pv;
+                        full_pv.push_back(m);
+                        full_pv.insert(full_pv.end(), vr.pv.begin(), vr.pv.end());
+                        ures.solutions.push_back({m, std::move(full_pv)});
+                    }
+                } else if (ch.dn != 0 || aborted_) {
+                    ures.unknown_branches++;
+                }
+            }
+            root_pos.undo_move(m);
+        }
+        ures.elapsed_ms = elapsed_ms(t0);
+        return ures;
+    }
+
+private:
+    TranspositionTable tt_;
+    SolveStats stats_;
+    uint64_t max_nodes_ = 5000000;
+    int max_depth_ = 200;
+    bool aborted_ = false;
+
+    struct PathNode {
+        uint64_t board_hash;
+        Hand black_hand;
+        Color side;
+    };
+    std::vector<PathNode> path_;
+    struct ShortestTTEntry {
+        uint64_t key = 0;
+        Move best_move = Move::none();
+        uint16_t max_disproven = 0;
+        uint16_t min_proven = 0xFFFF;
+    };
+    static constexpr size_t SHORTEST_TT_SIZE = (1u << 20);
+    static constexpr size_t SHORTEST_TT_MASK = SHORTEST_TT_SIZE - 1;
+    std::vector<ShortestTTEntry> shortest_tt_;
+
+    void init_shortest_tt() {
+        if (shortest_tt_.empty()) {
+            shortest_tt_.resize(SHORTEST_TT_SIZE);
+        } else {
+            for (auto& e : shortest_tt_) e = ShortestTTEntry{};
+        }
+    }
+
+    struct NodeOutcome {
+        uint32_t pn = 1;
+        uint32_t dn = 1;
+        Hand dom_hand = HAND_EMPTY;
+        Move winning_move = Move::none();
+        bool path_dependent = false;
+    };
+
+    static double elapsed_ms(std::chrono::steady_clock::time_point t0) {
+        auto t1 = std::chrono::steady_clock::now();
+        return std::chrono::duration<double, std::milli>(t1 - t0).count();
+    }
+
+    static inline uint32_t sat_add(uint32_t a, uint32_t b) {
+        if (a >= INF_PN || b >= INF_PN) return INF_PN;
+        uint64_t s = static_cast<uint64_t>(a) + b;
+        return s >= INF_PN ? INF_PN : static_cast<uint32_t>(s);
+    }
+
+    std::pair<uint32_t, uint32_t> initial_pndn(const Position& pos, Move m) const {
+        if (pos.side == BLACK) {
+            int dx = std::abs(sq_x(m.to()) - sq_x(pos.king_sq[WHITE]));
+            int dy = std::abs(sq_y(m.to()) - sq_y(pos.king_sq[WHITE]));
+            int dist = std::max(dx, dy);
+            uint32_t pn = 1;
+            if (dist <= 1 || m.captured_pt() != PT_NONE || m.is_promo()) {
+                pn = 1;
+            } else if (m.is_drop()) {
+                pn = static_cast<uint32_t>(1 + dist);
+            } else {
+                pn = 2;
+            }
+            return {pn, 1};
+        } else {
+            uint32_t dn = 2;
+            if (m.moved_pt() == KING || m.captured_pt() != PT_NONE) {
+                dn = 1;
+            } else if (m.is_drop()) {
+                dn = pos.is_attacked(m.to(), WHITE) ? 2 : 4;
+            }
+            return {1, dn};
+        }
+    }
+
+    Hand backprop_proof_or(const Position& pos, Move m, Hand ch_ph) const {
+        Hand ph = ch_ph;
+        if (m.is_drop()) {
+            ph = hand_add(ph, m.drop_pt());
+        } else if (m.captured_pt() != PT_NONE && m.captured_pt() != KING) {
+            ph = hand_sub_clamped(ph, unpromote_pt(m.captured_pt()));
+        }
+        return hand_min(ph, pos.hand[BLACK]);
+    }
+
+    Hand backprop_proof_and(const Position& pos, Hand merged_child_ph, bool has_interpose_sq) const {
+        Hand ph = merged_child_ph;
+        if (has_interpose_sq) {
+            for (int pt = PAWN; pt <= ROOK; ++pt) {
+                PieceType ptype = static_cast<PieceType>(pt);
+                if (hand_count(pos.hand[WHITE], ptype) == 0) {
+                    int bc = hand_count(pos.hand[BLACK], ptype);
+                    if (bc > hand_count(ph, ptype)) {
+                        ph = hand_set(ph, ptype, bc);
+                    }
+                }
+            }
+        }
+        return hand_min(ph, pos.hand[BLACK]);
+    }
+
+    Hand safe_disproof_hand(const Position& pos) const {
+        return pos.hand[BLACK];
+    }
+
+    NodeOutcome mid(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth) {
+        stats_.nodes++;
+        if (stats_.nodes >= max_nodes_) {
+            aborted_ = true;
+            return {1, 1, HAND_EMPTY, Move::none(), true};
+        }
+        if (depth >= max_depth_) {
+            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
+        }
+
+        // 1. TT Probe
+        auto tt_res = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+        if (tt_res.found) {
+            if (tt_res.status == ST_PROVEN) {
+                stats_.tt_hits++;
+                return {0, INF_PN, tt_res.dom_hand, tt_res.best_move, false};
+            }
+            if (tt_res.status == ST_DISPROVEN) {
+                stats_.tt_hits++;
+                return {INF_PN, 0, tt_res.dom_hand, Move::none(), false};
+            }
+            if (tt_res.pn >= th_pn || tt_res.dn >= th_dn) {
+                stats_.tt_hits++;
+                return {tt_res.pn, tt_res.dn, pos.hand[BLACK], tt_res.best_move, false};
+            }
+        }
+
+        // 2. Path-stack repetition / inferior-cycle guard
+        for (const auto& anc : path_) {
+            if (anc.board_hash == pos.board_hash && anc.side == pos.side) {
+                if (hand_ge(anc.black_hand, pos.hand[BLACK])) {
+                    stats_.loop_cuts++;
+                    return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
+                }
+            }
+        }
+
+        const bool is_or = (pos.side == BLACK);
+        const uint16_t udepth = static_cast<uint16_t>(depth);
+
+        // 3 & 4. Single-pass Move Generation + Fast Mate-in-1 at OR nodes (zero heap allocs)
+        MoveList moves;
+        bool has_interpose_sq = false;
+        if (is_or) {
+            pos.generate_checks(moves);
+            for (Move m : moves) {
+                pos.do_move(m);
+                bool mated = !pos.has_any_evasion(WHITE);
+                pos.undo_move(m);
+                if (mated) {
+                    stats_.mate1_hits++;
+                    Hand ph = backprop_proof_or(pos, m, HAND_EMPTY);
+                    tt_.store(pos.board_hash, ph, 0, INF_PN, m, ST_PROVEN, udepth);
+                    return {0, INF_PN, ph, m, false};
+                }
+            }
+        } else {
+            pos.generate_evasions(moves);
+            Square checkers[2];
+            int nchk = pos.find_checkers(WHITE, checkers);
+            if (nchk == 1) {
+                int d = geom().dir_between[pos.king_sq[WHITE]][checkers[0]];
+                if (d >= 0) {
+                    int dist = std::max(std::abs(sq_x(pos.king_sq[WHITE]) - sq_x(checkers[0])),
+                                        std::abs(sq_y(pos.king_sq[WHITE]) - sq_y(checkers[0])));
+                    if (dist >= 2) has_interpose_sq = true;
+                }
+            }
+        }
+
+        if (moves.empty()) {
+            if (is_or) {
+                Hand dh = safe_disproof_hand(pos);
+                tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
+                return {INF_PN, 0, dh, Move::none(), false};
+            } else {
+                tt_.store(pos.board_hash, HAND_EMPTY, 0, INF_PN, Move::none(), ST_PROVEN, udepth);
+                return {0, INF_PN, HAND_EMPTY, Move::none(), false};
+            }
+        }
+
+        path_.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
+
+        const size_t n = moves.size();
+        uint32_t c_pn[MoveList::CAP];
+        uint32_t c_dn[MoveList::CAP];
+        Hand c_ph[MoveList::CAP];
+        uint8_t c_path_dep[MoveList::CAP];
+        for (size_t i = 0; i < n; ++i) {
+            c_pn[i] = 1;
+            c_dn[i] = 1;
+            c_ph[i] = HAND_EMPTY;
+            c_path_dep[i] = 0;
+        }
+        bool has_old_child = false;
+
+        for (size_t i = 0; i < n; ++i) {
+            pos.do_move(moves[i]);
+            bool looped = false;
+            for (const auto& anc : path_) {
+                if (anc.board_hash == pos.board_hash && anc.side == pos.side &&
+                    hand_ge(anc.black_hand, pos.hand[BLACK])) {
+                    looped = true;
+                    break;
+                }
+            }
+            if (looped) {
+                c_pn[i] = INF_PN;
+                c_dn[i] = 0;
+                c_path_dep[i] = true;
+            } else {
+                auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                if (lr.found) {
+                    stats_.tt_hits++;
+                    c_pn[i] = lr.pn;
+                    c_dn[i] = lr.dn;
+                    if (lr.status == ST_PROVEN) c_ph[i] = lr.dom_hand;
+                    if (lr.status == ST_WORKING && lr.min_depth <= udepth) {
+                        has_old_child = true;
+                    }
+                } else {
+                    auto init = initial_pndn(pos, moves[i]);
+                    c_pn[i] = init.first;
+                    c_dn[i] = init.second;
+                }
+            }
+            pos.undo_move(moves[i]);
+        }
+
+        Move best_move = moves[0];
+        bool any_path_dep = false;
+        const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
+
+        // TCA: if an old child exists in the DAG, slightly raise local thresholds to break thrashing
+        bool tca_applied = false;
+
+        while (!aborted_) {
+            uint32_t cur_pn = 0, cur_dn = 0;
+            size_t best_idx = 0;
+            uint32_t min1 = INF_PN, min2 = INF_PN;
+
+            if (is_or) {
+                cur_pn = INF_PN;
+                cur_dn = 0;
+                for (size_t i = 0; i < n; ++i) {
+                    if (c_pn[i] < min1) {
+                        min2 = min1;
+                        min1 = c_pn[i];
+                        best_idx = i;
+                    } else if (c_pn[i] < min2) {
+                        min2 = c_pn[i];
+                    }
+                    cur_dn = sat_add(cur_dn, c_dn[i]);
+                }
+                cur_pn = min1;
+            } else {
+                cur_pn = 0;
+                cur_dn = INF_PN;
+                for (size_t i = 0; i < n; ++i) {
+                    if (c_dn[i] < min1) {
+                        min2 = min1;
+                        min1 = c_dn[i];
+                        best_idx = i;
+                    } else if (c_dn[i] < min2) {
+                        min2 = c_dn[i];
+                    }
+                    cur_pn = sat_add(cur_pn, c_pn[i]);
+                }
+                cur_dn = min1;
+            }
+
+            best_move = moves[best_idx];
+
+            if (cur_pn == 0) {
+                Hand ph = HAND_EMPTY;
+                if (is_or) {
+                    ph = backprop_proof_or(pos, moves[best_idx], c_ph[best_idx]);
+                } else {
+                    Hand merged = HAND_EMPTY;
+                    for (size_t i = 0; i < n; ++i) merged = hand_max(merged, c_ph[i]);
+                    ph = backprop_proof_and(pos, merged, has_interpose_sq);
+                }
+                path_.pop_back();
+                tt_.store(pos.board_hash, ph, 0, INF_PN, is_or ? best_move : Move::none(), ST_PROVEN, udepth);
+                return {0, INF_PN, ph, is_or ? best_move : Move::none(), false};
+            }
+            if (cur_dn == 0) {
+                for (size_t i = 0; i < n; ++i) {
+                    if (c_path_dep[i]) any_path_dep = true;
+                }
+                Hand dh = safe_disproof_hand(pos);
+                path_.pop_back();
+                if (!any_path_dep) {
+                    tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
+                }
+                return {INF_PN, 0, dh, Move::none(), any_path_dep};
+            }
+            if (cur_pn >= th_pn || cur_dn >= th_dn) {
+                if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
+                    // TCA bump: allow one extra threshold expansion when DAG old-child is detected
+                    tca_applied = true;
+                    stats_.tca_bumps++;
+                    if (cur_pn >= th_pn) th_pn = sat_add(cur_pn, 1);
+                    if (cur_dn >= th_dn) th_dn = sat_add(cur_dn, 1);
+                } else {
+                    path_.pop_back();
+                    tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
+                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep};
+                }
+            }
+
+            uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 / 8u));
+            uint32_t child_th_pn, child_th_dn;
+            if (is_or) {
+                child_th_pn = std::min(th_pn, next_th);
+                child_th_dn = (th_dn >= INF_PN) ? INF_PN : sat_add(th_dn - cur_dn, c_dn[best_idx]);
+            } else {
+                child_th_pn = (th_pn >= INF_PN) ? INF_PN : sat_add(th_pn - cur_pn, c_pn[best_idx]);
+                child_th_dn = std::min(th_dn, next_th);
+            }
+
+            pos.do_move(moves[best_idx]);
+            NodeOutcome ch = mid(pos, child_th_pn, child_th_dn, depth + 1);
+            pos.undo_move(moves[best_idx]);
+
+            c_pn[best_idx] = ch.pn;
+            c_dn[best_idx] = ch.dn;
+            if (ch.pn == 0) c_ph[best_idx] = ch.dom_hand;
+            c_path_dep[best_idx] = ch.path_dependent;
+            if (ch.path_dependent) any_path_dep = true;
+
+            // Sound Proof-Hand-Based Muda-ai (Futile Interposition) Dominance Skip:
+            // At an AND (WHITE) node in single-king Tsume-Shogi:
+            // If a drop interposition `m` at square `sq` was PROVEN (ch.pn == 0) by an immediate
+            // capture on `sq` (ch.winning_move.to() == sq) whose proof hand does NOT require
+            // the captured piece type (ch.dom_hand has <= current black hand without using m.drop_pt()),
+            // then ANY OTHER drop interposition `m2` on the exact same square `sq` is ALSO mathematically
+            // guaranteed to be mated by the exact same capture move!
+            if (!is_or && single_king && ch.pn == 0 && moves[best_idx].is_drop() &&
+                !ch.winning_move.is_none() && !ch.winning_move.is_drop() &&
+                ch.winning_move.to() == moves[best_idx].to()) {
+                Square drop_sq = moves[best_idx].to();
+                // Verify that the post-capture proof hand doesn't depend on the dropped piece type:
+                // Since `ch.winning_move` captures `moves[best_idx].drop_pt()`, if the winning child's
+                // proof hand `ch.dom_hand` is already <= `pos.hand[BLACK]` AND after capture the
+                // sub-proof did not need the extra captured piece, check via child TT:
+                pos.do_move(moves[best_idx]);
+                pos.do_move(ch.winning_move);
+                auto after_cap = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                pos.undo_move(ch.winning_move);
+                pos.undo_move(moves[best_idx]);
+
+                if (after_cap.found && after_cap.status == ST_PROVEN &&
+                    hand_ge(pos.hand[BLACK], after_cap.dom_hand)) {
+                    // The proof after capturing at `drop_sq` did NOT use the dropped piece at all!
+                    // Therefore every other drop on `drop_sq` is strictly dominated (futile interposition).
+                    for (size_t j = 0; j < n; ++j) {
+                        if (j == best_idx || c_pn[j] == 0) continue;
+                        if (moves[j].is_drop() && moves[j].to() == drop_sq) {
+                            c_pn[j] = 0;
+                            c_dn[j] = INF_PN;
+                            c_ph[j] = after_cap.dom_hand;
+                            stats_.mudaai_skips++;
+                            // Record proven move in TT so independent verifier can also follow fast
+                            pos.do_move(moves[j]);
+                            Move adapted_cap = Move::make_move(
+                                ch.winning_move.from(), ch.winning_move.to(),
+                                ch.winning_move.moved_pt(), moves[j].drop_pt(),
+                                ch.winning_move.is_promo());
+                            tt_.store(pos.board_hash, after_cap.dom_hand, 0, INF_PN,
+                                      adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
+                            pos.undo_move(moves[j]);
+                        }
+                    }
+                }
+            }
+        }
+
+        path_.pop_back();
+        return {1, 1, HAND_EMPTY, Move::none(), true};
+    }
+
+    // ------------------------------------------------------------------------
+    // Independent Proof Verifier & PV Extractor (Never skips any legal evasion)
+    // ------------------------------------------------------------------------
+    static uint64_t full_state_key(const Position& pos) {
+        uint64_t k = pos.board_hash;
+        k ^= static_cast<uint64_t>(pos.hand[BLACK]) * 0x9E3779B97F4A7C15ULL;
+        k ^= static_cast<uint64_t>(pos.hand[WHITE]) * 0xBF58476D1CE4E5B9ULL;
+        return k;
+    }
+
+    VerifyResult verify_rec(Position& pos, int depth, int max_plies,
+                            std::unordered_map<uint64_t, std::pair<int, std::vector<Move>>>& memo,
+                            std::vector<uint64_t>& active) const {
+        if (depth > max_plies) return {false, 0, {}};
+        uint64_t key = full_state_key(pos);
+        for (uint64_t a : active) {
+            if (a == key) return {false, 0, {}};
+        }
+        auto it = memo.find(key);
+        if (it != memo.end()) {
+            return {true, it->second.first, it->second.second};
+        }
+
+        active.push_back(key);
+
+        if (pos.side == BLACK) {
+            std::vector<Move> checks;
+            pos.generate_checks(checks);
+            if (checks.empty()) {
+                active.pop_back();
+                return {false, 0, {}};
+            }
+
+            auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+            std::vector<Move> ordered;
+            ordered.reserve(checks.size());
+            if (lr.found && !lr.best_move.is_none()) {
+                for (Move m : checks) {
+                    if (m == lr.best_move) { ordered.push_back(m); break; }
+                }
+            }
+            for (Move m : checks) {
+                if (!ordered.empty() && m == ordered[0]) continue;
+                pos.do_move(m);
+                bool child_proven = !pos.has_any_evasion(WHITE);
+                if (!child_proven) {
+                    auto clr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                    if (clr.found && clr.status == ST_PROVEN) child_proven = true;
+                }
+                pos.undo_move(m);
+                if (child_proven) ordered.push_back(m);
+            }
+
+            for (Move m : ordered) {
+                pos.do_move(m);
+                VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, active);
+                pos.undo_move(m);
+                if (ch.ok) {
+                    std::vector<Move> pv;
+                    pv.reserve(ch.pv.size() + 1);
+                    pv.push_back(m);
+                    pv.insert(pv.end(), ch.pv.begin(), ch.pv.end());
+                    int plies = ch.plies + 1;
+                    active.pop_back();
+                    memo[key] = {plies, pv};
+                    return {true, plies, pv};
+                }
+            }
+            active.pop_back();
+            return {false, 0, {}};
+        } else {
+            if (!pos.in_check(WHITE)) {
+                active.pop_back();
+                return {false, 0, {}};
+            }
+            std::vector<Move> evasions;
+            pos.generate_evasions(evasions);
+            if (evasions.empty()) {
+                active.pop_back();
+                memo[key] = {0, {}};
+                return {true, 0, {}};
+            }
+
+            int worst_plies = -1;
+            std::vector<Move> worst_pv;
+            for (Move m : evasions) {
+                pos.do_move(m);
+                VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, active);
+                pos.undo_move(m);
+                if (!ch.ok) {
+                    active.pop_back();
+                    return {false, 0, {}};
+                }
+                if (ch.plies + 1 > worst_plies) {
+                    worst_plies = ch.plies + 1;
+                    worst_pv.clear();
+                    worst_pv.push_back(m);
+                    worst_pv.insert(worst_pv.end(), ch.pv.begin(), ch.pv.end());
+                }
+            }
+            active.pop_back();
+            memo[key] = {worst_plies, worst_pv};
+            return {true, worst_plies, worst_pv};
+        }
+    }
+
+    VerifyResult verify_mate_pv_or_tt(Position pos, const std::vector<Move>& pv, bool single_ply) const {
+        if (single_ply && pv.size() == 1) {
+            std::vector<Move> checks;
+            pos.generate_checks(checks);
+            bool legal = std::find(checks.begin(), checks.end(), pv[0]) != checks.end();
+            if (!legal) return {false, 0, {}};
+            pos.do_move(pv[0]);
+            bool mated = !pos.has_any_evasion(WHITE);
+            pos.undo_move(pv[0]);
+            return {mated, 1, pv};
+        }
+        return verify_from_tt(pos);
+    }
+
+    bool bounded_mate_exists(Position& pos, int plies_left) {
+        if (plies_left <= 0 || aborted_) return false;
+        if ((++stats_.nodes & 4095u) == 0 && stats_.nodes >= max_nodes_) {
+            aborted_ = true;
+            return false;
+        }
+
+        const uint64_t fkey = full_state_key(pos) ^ (pos.side == WHITE ? 0xD6E8FEB86659FD93ULL : 0ULL);
+        ShortestTTEntry& ste = shortest_tt_[fkey & SHORTEST_TT_MASK];
+        Move hint = Move::none();
+        if (ste.key == fkey) {
+            if (plies_left <= static_cast<int>(ste.max_disproven)) return false;
+            if (ste.min_proven <= static_cast<uint16_t>(plies_left)) return true;
+            hint = ste.best_move;
+        }
+
+        // Consult main df-pn TT for instant disproof pruning and OR-node move ordering
+        auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+        if (lr.found) {
+            if (lr.status == ST_DISPROVEN) {
+                ste.key = fkey;
+                ste.max_disproven = 10000;
+                ste.min_proven = 0xFFFF;
+                ste.best_move = Move::none();
+                return false;
+            }
+            if (pos.side == BLACK && hint.is_none() && !lr.best_move.is_none()) {
+                hint = lr.best_move;
+            }
+        }
+
+        if (pos.side == BLACK) {
+            MoveList checks;
+            pos.generate_checks(checks);
+            if (checks.empty()) {
+                if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
+                ste.max_disproven = 10000;
+                return false;
+            }
+            // Move TT/ShortestTT hint to front
+            if (!hint.is_none()) {
+                for (size_t i = 1; i < checks.size(); ++i) {
+                    if (checks[i] == hint) {
+                        std::swap(checks[0], checks[i]);
+                        break;
+                    }
+                }
+            }
+            // Instant Mate-in-1 scan
+            for (Move m : checks) {
+                pos.do_move(m);
+                bool mated = !pos.has_any_evasion(WHITE);
+                pos.undo_move(m);
+                if (mated) {
+                    if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
+                    ste.min_proven = 1;
+                    ste.best_move = m;
+                    return true;
+                }
+            }
+            if (plies_left <= 1) {
+                if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
+                if (ste.max_disproven < 1) ste.max_disproven = 1;
+                return false;
+            }
+            for (Move m : checks) {
+                pos.do_move(m);
+                bool ok = bounded_mate_exists(pos, plies_left - 1);
+                pos.undo_move(m);
+                if (ok) {
+                    if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
+                    if (static_cast<uint16_t>(plies_left) < ste.min_proven) {
+                        ste.min_proven = static_cast<uint16_t>(plies_left);
+                    }
+                    ste.best_move = m;
+                    return true;
+                }
+                if (aborted_) return false;
+            }
+            if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
+            if (ste.max_disproven < static_cast<uint16_t>(plies_left)) {
+                ste.max_disproven = static_cast<uint16_t>(plies_left);
+            }
+            return false;
+        } else {
+            MoveList evasions;
+            pos.generate_evasions(evasions);
+            if (evasions.empty()) {
+                if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
+                ste.min_proven = 0;
+                return true;
+            }
+            // Refutation-first move ordering at AND nodes
+            if (!hint.is_none()) {
+                for (size_t i = 1; i < evasions.size(); ++i) {
+                    if (evasions[i] == hint) {
+                        std::swap(evasions[0], evasions[i]);
+                        break;
+                    }
+                }
+            }
+            for (Move m : evasions) {
+                pos.do_move(m);
+                bool ok = bounded_mate_exists(pos, plies_left - 1);
+                pos.undo_move(m);
+                if (!ok) {
+                    if (!aborted_) {
+                        if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
+                        if (ste.max_disproven < static_cast<uint16_t>(plies_left)) {
+                            ste.max_disproven = static_cast<uint16_t>(plies_left);
+                        }
+                        ste.best_move = m;
+                    }
+                    return false;
+                }
+            }
+            if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
+            if (static_cast<uint16_t>(plies_left) < ste.min_proven) {
+                ste.min_proven = static_cast<uint16_t>(plies_left);
+            }
+            return true;
+        }
+    }
+
+    bool extract_and_verify_shortest_pv(Position& pos, int plies_left, std::vector<Move>& out_pv) {
+        out_pv.clear();
+        if (plies_left < 0) return false;
+        if (pos.side == BLACK) {
+            if (plies_left <= 0) return false;
+            const uint64_t fkey = full_state_key(pos);
+            ShortestTTEntry& ste = shortest_tt_[fkey & SHORTEST_TT_MASK];
+            MoveList checks;
+            pos.generate_checks(checks);
+            if (ste.key == fkey && !ste.best_move.is_none()) {
+                for (size_t i = 1; i < checks.size(); ++i) {
+                    if (checks[i] == ste.best_move) {
+                        std::swap(checks[0], checks[i]);
+                        break;
+                    }
+                }
+            }
+            for (Move m : checks) {
+                pos.do_move(m);
+                if (!pos.has_any_evasion(WHITE)) {
+                    pos.undo_move(m);
+                    out_pv = {m};
+                    return true;
+                }
+                if (plies_left > 1) {
+                    std::vector<Move> ch_pv;
+                    if (extract_and_verify_shortest_pv(pos, plies_left - 1, ch_pv)) {
+                        pos.undo_move(m);
+                        out_pv.push_back(m);
+                        out_pv.insert(out_pv.end(), ch_pv.begin(), ch_pv.end());
+                        return true;
+                    }
+                }
+                pos.undo_move(m);
+            }
+            return false;
+        } else {
+            MoveList evasions;
+            pos.generate_evasions(evasions);
+            if (evasions.empty()) return true;
+            if (plies_left <= 0) return false;
+            int worst = -1;
+            std::vector<Move> worst_pv;
+            for (Move m : evasions) {
+                pos.do_move(m);
+                std::vector<Move> ch_pv;
+                bool ok = extract_and_verify_shortest_pv(pos, plies_left - 1, ch_pv);
+                pos.undo_move(m);
+                if (!ok) return false;
+                if (static_cast<int>(ch_pv.size()) + 1 > worst) {
+                    worst = static_cast<int>(ch_pv.size()) + 1;
+                    worst_pv.clear();
+                    worst_pv.push_back(m);
+                    worst_pv.insert(worst_pv.end(), ch_pv.begin(), ch_pv.end());
+                }
+            }
+            out_pv = std::move(worst_pv);
+            return true;
+        }
+    }
+};
+
+// ============================================================================
+// 8. Formatting, Self-Test Suite, Benchmark & USI
+// ============================================================================
+
+inline std::string format_pv_jp(const std::vector<Move>& pv) {
+    std::string out;
+    Color c = BLACK;
+    Square prev_to = SQ_NONE;
+    for (size_t i = 0; i < pv.size(); ++i) {
+        if (i > 0) out += ' ';
+        out += pv[i].to_jp(c, prev_to);
+        prev_to = pv[i].to();
+        c = opp(c);
+    }
+    return out;
+}
+
+inline std::string format_pv_usi(const std::vector<Move>& pv) {
+    std::string out;
+    for (size_t i = 0; i < pv.size(); ++i) {
+        if (i > 0) out += ' ';
+        out += pv[i].to_usi();
+    }
+    return out;
+}
+
+struct TestCase {
+    std::string name;
+    std::string sfen;
+    Verdict expected;
+    int expected_plies;
+};
+
+inline int run_self_test(bool verbose_stats = false) {
+    std::vector<TestCase> suite = {
+        {"T01_1ply_atamakin",         "7kl/9/7P1/9/9/9/9/9/9 b G 1",         Verdict::MATE,    1},
+        {"T02_uchifuzume_illegal",    "7kl/9/7G1/9/9/9/9/9/9 b P 1",         Verdict::NO_MATE, -1},
+        {"T03_tsukifuzume_legal",     "7kl/9/7P1/5B3/9/9/9/9/9 b - 1",       Verdict::MATE,    1},
+        {"T04_1ply_double_check",     "7kl/9/6B1P/7R1/9/9/9/9/9 b - 1",      Verdict::MATE,    1},
+        {"T05_3ply_sacrifice",        "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",       Verdict::MATE,    3},
+        {"T06_3ply_rook_battery",     "6skl/9/7S1/9/7R1/9/9/9/9 b G 1",      Verdict::MATE,    3},
+        {"T07_3ply_avoid_uchifuzume", "7kl/9/7G1/9/9/9/9/9/9 b RP 1",        Verdict::MATE,    3},
+        {"T08_5ply_knight_gold",      "8k/6g1l/7PP/9/9/9/9/9/9 b N2G 1",     Verdict::MATE,    5},
+        {"T09_5ply_pin_mate",         "6rkl/7p1/7P1/6B2/9/9/9/9/9 b 2G 1",   Verdict::MATE,    5},
+        {"T10_7ply_silver_recap",     "7sk/9/7P1/7S1/9/9/9/9/9 b 2G 1",      Verdict::MATE,    7},
+        {"T11_9ply_rook_gold",        "7nk/7g1/6PPP/9/9/9/9/9/9 b R2G 1",    Verdict::MATE,    9},
+        {"T12_no_mate_open_king",     "4k4/9/9/9/9/9/9/9/9 b G 1",           Verdict::NO_MATE, -1},
+        {"T13_perpetual_loop",        "8k/9/7P1/9/9/9/9/9/9 b R 1",          Verdict::NO_MATE, -1},
+        {"T14_9ply_rook_sacrifice",   "6nsk/7g1/6P1P/7S1/9/9/9/9/8R b 2G 1", Verdict::MATE,    9},
+        {"T15_11ply_rook_gold",       "7nk/6pg1/5PPPP/9/9/9/9/9/9 b R2G 1",  Verdict::MATE,   11},
+        {"T16_no_mate_with_gold",     "6nsk/8l/6P1P/9/9/9/9/9/9 b 2G 1",     Verdict::NO_MATE, -1},
+    };
+
+    DfPnSolver solver(1u << 16);
+    DfPnSolver::Config cfg;
+    cfg.max_nodes = 2000000;
+    cfg.find_shortest = true;
+    cfg.verify_proof = true;
+
+    int passed = 0;
+    uint64_t total_nodes = 0, total_tt = 0, total_mudaai = 0, total_tca = 0;
+    double total_ms = 0.0;
+
+    std::cout << "=== Kagero-Tsume v0.4 Self-Test & Benchmark ===\n";
+    for (const auto& tc : suite) {
+        Position pos;
+        if (!pos.parse_sfen(tc.sfen)) {
+            std::cout << "[FAIL] " << tc.name << " (SFEN parse error)\n";
+            continue;
+        }
+        auto res = solver.solve(pos, cfg);
+        bool ok = (res.verdict == tc.expected);
+        if (res.verdict == Verdict::MATE && !res.verified) ok = false;
+        if (ok && tc.expected_plies > 0 && res.verified_max_plies != tc.expected_plies) ok = false;
+
+        total_nodes += res.stats.nodes;
+        total_tt += res.stats.tt_hits;
+        total_mudaai += res.stats.mudaai_skips;
+        total_tca += res.stats.tca_bumps;
+        total_ms += res.stats.elapsed_ms;
+
+        const char* vstr = (res.verdict == Verdict::MATE) ? "MATE" :
+                           (res.verdict == Verdict::NO_MATE) ? "NO_MATE" : "UNKNOWN";
+        std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                  << std::left << std::setw(26) << tc.name
+                  << " " << std::setw(7) << vstr
+                  << " plies=" << std::setw(2) << res.verified_max_plies
+                  << " ver=" << (res.verdict == Verdict::MATE ? (res.verified ? "OK" : "NG") : "--")
+                  << " nodes=" << std::setw(6) << res.stats.nodes
+                  << " ms=" << std::fixed << std::setprecision(2) << std::setw(6) << res.stats.elapsed_ms;
+        if (verbose_stats) {
+            std::cout << " tt=" << res.stats.tt_hits
+                      << " mudaai=" << res.stats.mudaai_skips
+                      << " tca=" << res.stats.tca_bumps;
+        } else if (res.verdict == Verdict::MATE) {
+            std::cout << "  " << format_pv_jp(res.pv);
+        }
+        std::cout << "\n";
+        if (ok) passed++;
+    }
+    double nps = (total_ms > 0.0) ? (total_nodes * 1000.0 / total_ms) : 0.0;
+    std::cout << "Summary: " << passed << "/" << suite.size()
+              << " passed | total_nodes=" << total_nodes
+              << " tt_hits=" << total_tt
+              << " mudaai_skips=" << total_mudaai
+              << " tca_bumps=" << total_tca
+              << " total_time=" << std::fixed << std::setprecision(2) << total_ms << "ms"
+              << " (" << static_cast<uint64_t>(nps) << " nps)\n";
+    return (passed == static_cast<int>(suite.size())) ? 0 : 1;
+}
+
+inline void run_usi() {
+    DfPnSolver solver(1u << 18);
+    Position cur_pos;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream iss(line);
+        std::string cmd;
+        iss >> cmd;
+        if (cmd == "usi") {
+            std::cout << "id name Kagero-Tsume 0.3\n"
+                      << "id author Kagero\n"
+                      << "usiok\n" << std::flush;
+        } else if (cmd == "isready") {
+            std::cout << "readyok\n" << std::flush;
+        } else if (cmd == "position") {
+            std::string sub;
+            iss >> sub;
+            if (sub == "sfen") {
+                std::string b, s, h, ply;
+                iss >> b >> s >> h;
+                if (iss >> ply && ply != "moves") {
+                }
+                cur_pos.parse_sfen(b + " " + s + " " + h);
+            }
+        } else if (cmd == "go") {
+            DfPnSolver::Config cfg;
+            cfg.max_nodes = 10000000;
+            cfg.find_shortest = true;
+            cfg.verify_proof = true;
+            auto res = solver.solve(cur_pos, cfg);
+            if (res.verdict == Verdict::MATE && res.verified) {
+                std::cout << "checkmate " << format_pv_usi(res.pv) << "\n" << std::flush;
+            } else if (res.verdict == Verdict::NO_MATE) {
+                std::cout << "checkmate nomate\n" << std::flush;
+            } else {
+                std::cout << "checkmate timeout\n" << std::flush;
+            }
+        } else if (cmd == "quit") {
+            break;
+        }
+    }
+}
+
+} // namespace kagero
+
+int main(int argc, char** argv) {
+    using namespace kagero;
+    if (argc >= 2 && std::string(argv[1]) == "--self-test") {
+        return run_self_test(false);
+    }
+    if (argc >= 2 && std::string(argv[1]) == "--bench") {
+        return run_self_test(true);
+    }
+    if (argc >= 3 && std::string(argv[1]) == "--sfen") {
+        std::string sfen = argv[2];
+        bool shortest = false;
+        bool unique = false;
+        uint64_t max_nodes = 10000000;
+        for (int i = 3; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "--shortest") shortest = true;
+            else if (arg == "--unique") unique = true;
+            else if (arg == "--nodes" && i + 1 < argc) max_nodes = std::stoull(argv[++i]);
+        }
+        Position pos;
+        if (!pos.parse_sfen(sfen)) {
+            std::cerr << "Error: Invalid SFEN\n";
+            return 1;
+        }
+        DfPnSolver solver(1u << 18);
+        DfPnSolver::Config cfg;
+        cfg.max_nodes = max_nodes;
+        cfg.find_shortest = shortest;
+        cfg.verify_proof = true;
+        if (unique) {
+            auto ures = solver.check_uniqueness(pos, cfg);
+            std::cout << "Root-move uniqueness check: " << ures.solutions.size()
+                      << " winning first move(s), unknown=" << ures.unknown_branches
+                      << " (" << std::fixed << std::setprecision(2) << ures.elapsed_ms << "ms)\n";
+            for (size_t i = 0; i < ures.solutions.size(); ++i) {
+                std::cout << "  [" << (i + 1) << "] " << ures.solutions[i].first.to_jp(BLACK)
+                          << " (" << ures.solutions[i].second.size() << " plies): "
+                          << format_pv_jp(ures.solutions[i].second) << "\n";
+            }
+            return 0;
+        }
+        auto res = solver.solve(pos, cfg);
+        if (res.verdict == Verdict::MATE) {
+            std::cout << "Verdict : MATE (verified=" << (res.verified ? "YES" : "NO")
+                      << ", plies=" << res.verified_max_plies << ")\n"
+                      << "PV (JP) : " << format_pv_jp(res.pv) << "\n"
+                      << "PV (USI): " << format_pv_usi(res.pv) << "\n";
+        } else if (res.verdict == Verdict::NO_MATE) {
+            std::cout << "Verdict : NO_MATE\n";
+        } else {
+            std::cout << "Verdict : UNKNOWN (limit reached)\n";
+        }
+        std::cout << "Stats   : nodes=" << res.stats.nodes
+                  << " tt_hits=" << res.stats.tt_hits
+                  << " mate1_hits=" << res.stats.mate1_hits
+                  << " mudaai_skips=" << res.stats.mudaai_skips
+                  << " tca_bumps=" << res.stats.tca_bumps
+                  << " loop_cuts=" << res.stats.loop_cuts
+                  << " time=" << std::fixed << std::setprecision(2) << res.stats.elapsed_ms << "ms\n";
+        return 0;
+    }
+    if (argc >= 2 && std::string(argv[1]) == "--usi") {
+        run_usi();
+        return 0;
+    }
+
+    std::cout << "Kagero-Tsume (陽炎詰) v0.4 - C++20 Tsume-Shogi Solver\n"
+              << "Usage:\n"
+              << "  kagero_tsume --self-test\n"
+              << "  kagero_tsume --bench\n"
+              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--nodes N]\n"
+              << "  kagero_tsume --usi\n";
+    return 0;
+}

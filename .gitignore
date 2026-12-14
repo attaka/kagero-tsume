@@ -1,0 +1,13 @@
+kagero_tsume
+build/
+*.o
+*.dSYM/
+bench/manifests/
+bench/results/
+*.csv
+*.tsv
+*manifest*.json
+results_*.json
+.DS_Store
+.vscode/
+.idea/

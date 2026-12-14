@@ -1,4 +1,4 @@
-// Kagero-Tsume (陽炎詰) v0.4 - Standalone Zero-Dependency C++20 Tsume-Shogi Solver
+// Kagero-Tsume (陽炎詰) v0.5 - Standalone Zero-Dependency C++20 Tsume-Shogi Solver
 // Architecture:
 //   - Bit-packed 28-bit Hand with O(1) dominance check (superiority/inferiority)
 //   - Exact Tsume-Shogi rule engine (uchifuzume, nifu, pins, double-check, white remaining hand)
@@ -13,6 +13,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -1211,6 +1214,7 @@ public:
     }
 
     void new_search() { generation_++; }
+    void set_thread_safe(bool on) { thread_safe_ = on; }
 
     struct LookupResult {
         uint32_t pn = 1;
@@ -1223,7 +1227,10 @@ public:
     };
 
     LookupResult probe(uint64_t bhash, Hand black_hand) const {
-        const auto& cl = clusters_[bhash & mask_];
+        const size_t idx = bhash & mask_;
+        std::unique_lock<std::mutex> lk;
+        if (thread_safe_) lk = std::unique_lock<std::mutex>(locks_[idx & (NUM_LOCKS - 1)]);
+        const auto& cl = clusters_[idx];
         LookupResult exact_working;
         for (const auto& e : cl) {
             if (e.status == ST_EMPTY || e.board_hash != bhash) continue;
@@ -1248,7 +1255,10 @@ public:
 
     void store(uint64_t bhash, Hand h, uint32_t pn, uint32_t dn, Move best_move,
                EntryStatus st, uint16_t depth) {
-        auto& cl = clusters_[bhash & mask_];
+        const size_t idx = bhash & mask_;
+        std::unique_lock<std::mutex> lk;
+        if (thread_safe_) lk = std::unique_lock<std::mutex>(locks_[idx & (NUM_LOCKS - 1)]);
+        auto& cl = clusters_[idx];
 
         for (auto& e : cl) {
             if (e.status == ST_EMPTY || e.board_hash != bhash) continue;
@@ -1319,9 +1329,12 @@ public:
     };
 
 private:
+    static constexpr size_t NUM_LOCKS = 256;
     std::vector<TTCluster> clusters_;
+    mutable std::array<std::mutex, NUM_LOCKS> locks_;
     size_t mask_ = 0;
     uint16_t generation_ = 1;
+    bool thread_safe_ = false;
 };
 
 // ============================================================================
@@ -1344,6 +1357,7 @@ struct SolveResult {
     Verdict verdict = Verdict::UNKNOWN;
     std::vector<Move> pv;
     bool verified = false;
+    bool shortest_proven = false;
     int verified_max_plies = 0;
     SolveStats stats;
 };
@@ -1351,6 +1365,7 @@ struct SolveResult {
 struct SolverConfig {
     uint64_t max_nodes = 5000000;
     int max_depth = 200;
+    int num_threads = 1;
     bool find_shortest = false;
     bool verify_proof = true;
 };
@@ -1392,7 +1407,13 @@ public:
             return res;
         }
 
-        NodeOutcome root = mid(pos, INF_PN - 1, INF_PN - 1, 0);
+        NodeOutcome root;
+        if (cfg.num_threads > 1) {
+            root = solve_parallel(pos, cfg.num_threads);
+        } else {
+            worker_id_ = 0;
+            root = mid(pos, INF_PN - 1, INF_PN - 1, 0);
+        }
 
         if (root.pn == 0) {
             res.verdict = Verdict::MATE;
@@ -1402,15 +1423,32 @@ public:
                 res.pv = vr.pv;
                 res.verified_max_plies = vr.plies;
             }
-            if (cfg.find_shortest && res.verified && res.verified_max_plies > 1) {
-                init_shortest_tt();
-                for (int limit = 3; limit < res.verified_max_plies; limit += 2) {
-                    if (aborted_) break;
-                    if (bounded_mate_exists(pos, limit)) {
-                        std::vector<Move> check_pv;
-                        if (extract_and_verify_shortest_pv(pos, limit, check_pv)) {
-                            res.pv = std::move(check_pv);
-                            res.verified_max_plies = static_cast<int>(res.pv.size());
+            if (cfg.find_shortest && res.verified) {
+                if (res.verified_max_plies <= 1) {
+                    res.shortest_proven = true;
+                } else {
+                    init_bounded_tt();
+                    int best_plies = res.verified_max_plies;
+                    while (best_plies > 1 && !aborted_) {
+                        int target = best_plies - 2;
+                        BoundedOutcome bo = mid_bounded(pos, INF_PN - 1, INF_PN - 1, target);
+                        if (bo.pn == 0) {
+                            auto vr = verify_from_bounded_tt(pos, target);
+                            if (vr.ok && vr.plies <= target) {
+                                res.pv = std::move(vr.pv);
+                                res.verified_max_plies = vr.plies;
+                                best_plies = vr.plies;
+                                if (best_plies <= 1) {
+                                    res.shortest_proven = true;
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
+                        } else if (bo.dn == 0 && !aborted_) {
+                            res.shortest_proven = true;
+                            break;
+                        } else {
                             break;
                         }
                     }
@@ -1491,6 +1529,8 @@ private:
     uint64_t max_nodes_ = 5000000;
     int max_depth_ = 200;
     bool aborted_ = false;
+    int worker_id_ = 0;
+
 
     struct PathNode {
         uint64_t board_hash;
@@ -1498,22 +1538,102 @@ private:
         Color side;
     };
     std::vector<PathNode> path_;
-    struct ShortestTTEntry {
-        uint64_t key = 0;
+    struct BoundedTTEntry {
+        uint64_t full_key = 0;
+        uint32_t pn = 1;
+        uint32_t dn = 1;
         Move best_move = Move::none();
-        uint16_t max_disproven = 0;
-        uint16_t min_proven = 0xFFFF;
+        uint16_t plies_left = 0;
+        uint8_t status = ST_EMPTY;
+        uint8_t pad = 0;
     };
-    static constexpr size_t SHORTEST_TT_SIZE = (1u << 20);
-    static constexpr size_t SHORTEST_TT_MASK = SHORTEST_TT_SIZE - 1;
-    std::vector<ShortestTTEntry> shortest_tt_;
+    static constexpr size_t BTT_WAYS = 4;
+    static constexpr size_t BTT_CLUSTERS = (1u << 18); // 1M entries (~24 MB), lazy-allocated
+    static constexpr size_t BTT_MASK = BTT_CLUSTERS - 1;
+    struct alignas(128) BTTCluster {
+        BoundedTTEntry e[BTT_WAYS];
+    };
+    std::vector<BTTCluster> btt_;
 
-    void init_shortest_tt() {
-        if (shortest_tt_.empty()) {
-            shortest_tt_.resize(SHORTEST_TT_SIZE);
+    void init_bounded_tt() {
+        if (btt_.empty()) {
+            btt_.resize(BTT_CLUSTERS);
         } else {
-            for (auto& e : shortest_tt_) e = ShortestTTEntry{};
+            for (auto& c : btt_)
+                for (auto& x : c.e) x = BoundedTTEntry{};
         }
+    }
+
+    struct BoundedOutcome {
+        uint32_t pn = 1;
+        uint32_t dn = 1;
+        Move best_move = Move::none();
+    };
+
+    inline uint64_t bounded_key(const Position& pos) const {
+        return full_state_key(pos) ^ (pos.side == WHITE ? 0xD6E8FEB86659FD93ULL : 0ULL);
+    }
+
+    bool btt_probe(uint64_t fkey, uint16_t plies_left, BoundedOutcome& out) const {
+        const auto& cl = btt_[fkey & BTT_MASK];
+        bool has_working = false;
+        for (size_t i = 0; i < BTT_WAYS; ++i) {
+            const auto& e = cl.e[i];
+            if (e.status == ST_EMPTY || e.full_key != fkey) continue;
+            if (e.status == ST_PROVEN && e.plies_left <= plies_left) {
+                out = {0, INF_PN, e.best_move};
+                return true;
+            }
+            if (e.status == ST_DISPROVEN && e.plies_left >= plies_left) {
+                out = {INF_PN, 0, Move::none()};
+                return true;
+            }
+            if (e.status == ST_WORKING && e.plies_left == plies_left) {
+                out = {e.pn, e.dn, e.best_move};
+                has_working = true;
+            }
+        }
+        return has_working;
+    }
+
+    void btt_store(uint64_t fkey, uint16_t plies_left, uint32_t pn, uint32_t dn,
+                   Move best_move, EntryStatus st) {
+        auto& cl = btt_[fkey & BTT_MASK];
+        for (size_t i = 0; i < BTT_WAYS; ++i) {
+            auto& e = cl.e[i];
+            if (e.status == ST_EMPTY || e.full_key != fkey) continue;
+            if (st == ST_PROVEN && e.status == ST_PROVEN) {
+                if (plies_left <= e.plies_left) {
+                    e.plies_left = plies_left;
+                    if (!best_move.is_none()) e.best_move = best_move;
+                }
+                return;
+            }
+            if (st == ST_DISPROVEN && e.status == ST_DISPROVEN) {
+                if (plies_left >= e.plies_left) e.plies_left = plies_left;
+                return;
+            }
+            if (e.plies_left == plies_left) {
+                e.pn = pn; e.dn = dn;
+                if (!best_move.is_none()) e.best_move = best_move;
+                e.status = st;
+                return;
+            }
+        }
+        size_t victim = 0;
+        int best_sc = std::numeric_limits<int>::max();
+        for (size_t i = 0; i < BTT_WAYS; ++i) {
+            if (cl.e[i].status == ST_EMPTY) { victim = i; break; }
+            int sc = (cl.e[i].status == ST_PROVEN || cl.e[i].status == ST_DISPROVEN) ? 10000 : 0;
+            sc += static_cast<int>(cl.e[i].plies_left) * 10;
+            if (sc < best_sc) { best_sc = sc; victim = i; }
+        }
+        auto& dst = cl.e[victim];
+        dst.full_key = fkey;
+        dst.pn = pn; dst.dn = dn;
+        dst.best_move = best_move;
+        dst.plies_left = plies_left;
+        dst.status = st;
     }
 
     struct NodeOutcome {
@@ -1523,6 +1643,309 @@ private:
         Move winning_move = Move::none();
         bool path_dependent = false;
     };
+
+    NodeOutcome solve_parallel(const Position& root_pos, int num_threads) {
+        tt_.set_thread_safe(true);
+        std::atomic<bool> stop_flag{false};
+        std::atomic<uint64_t> total_nodes{0};
+        std::mutex res_mtx;
+        NodeOutcome final_out{1, 1, HAND_EMPTY, Move::none(), false};
+        bool solved = false;
+
+        struct WorkerCtx {
+            DfPnSolver* parent;
+            Position pos;
+            int tid;
+            SolveStats st;
+            std::vector<PathNode> path;
+            NodeOutcome out;
+        };
+
+        std::vector<std::thread> threads;
+        std::vector<SolveStats> worker_stats(static_cast<size_t>(num_threads));
+        threads.reserve(static_cast<size_t>(num_threads));
+
+        for (int t = 0; t < num_threads; ++t) {
+            threads.emplace_back([&, t]() {
+                DfPnSolver worker(1); // dummy tiny local TT; uses parent's shared tt_ via helper
+                (void)worker;
+                Position lpos = root_pos;
+                std::vector<PathNode> lpath;
+                lpath.reserve(256);
+                SolveStats lst{};
+                bool labort = false;
+                NodeOutcome out = mid_worker(lpos, INF_PN - 1, INF_PN - 1, 0,
+                                             t, lpath, lst, labort, stop_flag, total_nodes);
+                worker_stats[static_cast<size_t>(t)] = lst;
+                if (out.pn == 0 || (out.dn == 0 && !labort && !out.path_dependent)) {
+                    std::lock_guard<std::mutex> lk(res_mtx);
+                    if (!solved) {
+                        solved = true;
+                        final_out = out;
+                        stop_flag.store(true, std::memory_order_relaxed);
+                    }
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
+        tt_.set_thread_safe(false);
+
+        for (const auto& ws : worker_stats) {
+            stats_.nodes += ws.nodes;
+            stats_.tt_hits += ws.tt_hits;
+            stats_.mate1_hits += ws.mate1_hits;
+            stats_.loop_cuts += ws.loop_cuts;
+            stats_.mudaai_skips += ws.mudaai_skips;
+            stats_.tca_bumps += ws.tca_bumps;
+        }
+        if (!solved && total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
+            aborted_ = true;
+        }
+        return final_out;
+    }
+
+    // Thread-local df-pn+ worker sharing `tt_` with staggered hysteresis + light branch diversification
+    NodeOutcome mid_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth,
+                           int tid, std::vector<PathNode>& lpath, SolveStats& lst, bool& labort,
+                           std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes) {
+        if (labort || stop_flag.load(std::memory_order_relaxed)) {
+            labort = true;
+            return {1, 1, HAND_EMPTY, Move::none(), false};
+        }
+        lst.nodes++;
+        if ((lst.nodes & 1023u) == 0) {
+            if (total_nodes.fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
+                labort = true;
+                stop_flag.store(true, std::memory_order_relaxed);
+                return {1, 1, HAND_EMPTY, Move::none(), false};
+            }
+        }
+        if (depth >= max_depth_) {
+            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
+        }
+
+        const bool is_or = (pos.side == BLACK);
+        const uint16_t udepth = static_cast<uint16_t>(depth);
+
+        auto probe_self = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+        if (probe_self.found) {
+            if (probe_self.status == ST_PROVEN) {
+                lst.tt_hits++;
+                return {0, INF_PN, probe_self.dom_hand, probe_self.best_move, false};
+            }
+            if (probe_self.status == ST_DISPROVEN) {
+                lst.tt_hits++;
+                return {INF_PN, 0, probe_self.dom_hand, Move::none(), false};
+            }
+        }
+
+        MoveList moves;
+        bool has_interpose_sq = false;
+        if (is_or) {
+            pos.generate_checks(moves);
+            for (Move m : moves) {
+                pos.do_move(m);
+                bool mated = !pos.has_any_evasion(WHITE);
+                pos.undo_move(m);
+                if (mated) {
+                    lst.mate1_hits++;
+                    Hand ph = backprop_proof_or(pos, m, HAND_EMPTY);
+                    tt_.store(pos.board_hash, ph, 0, INF_PN, m, ST_PROVEN, udepth);
+                    return {0, INF_PN, ph, m, false};
+                }
+            }
+        } else {
+            pos.generate_evasions(moves);
+            Square checkers[2];
+            int nchk = pos.find_checkers(WHITE, checkers);
+            if (nchk == 1) {
+                int d = geom().dir_between[pos.king_sq[WHITE]][checkers[0]];
+                if (d >= 0) {
+                    int dist = std::max(std::abs(sq_x(pos.king_sq[WHITE]) - sq_x(checkers[0])),
+                                        std::abs(sq_y(pos.king_sq[WHITE]) - sq_y(checkers[0])));
+                    if (dist >= 2) has_interpose_sq = true;
+                }
+            }
+        }
+
+        if (moves.empty()) {
+            if (is_or) {
+                Hand dh = safe_disproof_hand(pos);
+                tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
+                return {INF_PN, 0, dh, Move::none(), false};
+            } else {
+                tt_.store(pos.board_hash, HAND_EMPTY, 0, INF_PN, Move::none(), ST_PROVEN, udepth);
+                return {0, INF_PN, HAND_EMPTY, Move::none(), false};
+            }
+        }
+
+        lpath.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
+
+        const size_t n = moves.size();
+        uint32_t c_pn[MoveList::CAP];
+        uint32_t c_dn[MoveList::CAP];
+        Hand c_ph[MoveList::CAP];
+        uint8_t c_path_dep[MoveList::CAP];
+        bool has_old_child = false;
+
+        for (size_t i = 0; i < n; ++i) {
+            c_ph[i] = HAND_EMPTY;
+            c_path_dep[i] = 0;
+            pos.do_move(moves[i]);
+            bool looped = false;
+            for (const auto& anc : lpath) {
+                if (anc.board_hash == pos.board_hash && anc.side == pos.side &&
+                    hand_ge(anc.black_hand, pos.hand[BLACK])) {
+                    looped = true;
+                    break;
+                }
+            }
+            if (looped) {
+                c_pn[i] = INF_PN;
+                c_dn[i] = 0;
+                c_path_dep[i] = 1;
+                lst.loop_cuts++;
+            } else {
+                auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                if (lr.found) {
+                    lst.tt_hits++;
+                    c_pn[i] = lr.pn;
+                    c_dn[i] = lr.dn;
+                    if (lr.status == ST_PROVEN) c_ph[i] = lr.dom_hand;
+                    if (lr.status == ST_WORKING && lr.min_depth <= udepth) has_old_child = true;
+                } else {
+                    auto init = initial_pndn(pos, moves[i]);
+                    c_pn[i] = init.first;
+                    c_dn[i] = init.second;
+                }
+            }
+            pos.undo_move(moves[i]);
+        }
+
+        Move best_move = moves[0];
+        bool any_path_dep = false;
+        const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
+        bool tca_applied = false;
+        static constexpr uint32_t HYST_SHIFT[4] = {3, 2, 1, 4};
+        const uint32_t hshift = HYST_SHIFT[tid & 3];
+
+        while (!labort && !stop_flag.load(std::memory_order_relaxed)) {
+            uint32_t cur_pn = 0, cur_dn = 0;
+            size_t best_idx = 0, second_idx = 0;
+            uint32_t min1 = INF_PN, min2 = INF_PN;
+
+            if (is_or) {
+                cur_dn = 0;
+                for (size_t i = 0; i < n; ++i) {
+                    if (c_pn[i] < min1) {
+                        min2 = min1; second_idx = best_idx;
+                        min1 = c_pn[i]; best_idx = i;
+                    } else if (c_pn[i] < min2) {
+                        min2 = c_pn[i]; second_idx = i;
+                    }
+                    cur_dn = sat_add(cur_dn, c_dn[i]);
+                }
+                cur_pn = min1;
+            } else {
+                cur_pn = 0;
+                for (size_t i = 0; i < n; ++i) {
+                    if (c_dn[i] < min1) {
+                        min2 = min1; second_idx = best_idx;
+                        min1 = c_dn[i]; best_idx = i;
+                    } else if (c_dn[i] < min2) {
+                        min2 = c_dn[i]; second_idx = i;
+                    }
+                    cur_pn = sat_add(cur_pn, c_pn[i]);
+                }
+                cur_dn = min1;
+            }
+
+            best_move = moves[best_idx];
+
+            if (cur_pn == 0) {
+                Hand ph = HAND_EMPTY;
+                if (is_or) {
+                    ph = backprop_proof_or(pos, moves[best_idx], c_ph[best_idx]);
+                } else {
+                    Hand merged = HAND_EMPTY;
+                    for (size_t i = 0; i < n; ++i) merged = hand_max(merged, c_ph[i]);
+                    ph = backprop_proof_and(pos, merged, has_interpose_sq);
+                }
+                lpath.pop_back();
+                tt_.store(pos.board_hash, ph, 0, INF_PN, is_or ? best_move : Move::none(), ST_PROVEN, udepth);
+                return {0, INF_PN, ph, is_or ? best_move : Move::none(), false};
+            }
+            if (cur_dn == 0) {
+                for (size_t i = 0; i < n; ++i) if (c_path_dep[i]) any_path_dep = true;
+                Hand dh = safe_disproof_hand(pos);
+                lpath.pop_back();
+                if (!any_path_dep) {
+                    tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
+                }
+                return {INF_PN, 0, dh, Move::none(), any_path_dep};
+            }
+            if (cur_pn >= th_pn || cur_dn >= th_dn) {
+                if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
+                    tca_applied = true;
+                    lst.tca_bumps++;
+                    if (cur_pn >= th_pn) th_pn = sat_add(cur_pn, 1);
+                    if (cur_dn >= th_dn) th_dn = sat_add(cur_dn, 1);
+                } else {
+                    lpath.pop_back();
+                    tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
+                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep};
+                }
+            }
+
+            // Worker diversification: non-zero workers occasionally probe 2nd-best child
+            size_t pick = best_idx;
+            if (tid > 0 && n > 1 && min2 < INF_PN &&
+                ((lst.nodes + static_cast<uint64_t>(depth * 13 + tid * 7)) % static_cast<uint64_t>(7 + tid * 4) == 0)) {
+                pick = second_idx;
+            }
+
+            uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 >> hshift));
+            uint32_t child_th_pn, child_th_dn;
+            if (is_or) {
+                child_th_pn = std::min(th_pn, (pick == best_idx) ? next_th : sat_add(c_pn[pick], std::max<uint32_t>(1u, c_pn[pick] >> 2)));
+                child_th_dn = (th_dn >= INF_PN) ? INF_PN : sat_add(th_dn - cur_dn, c_dn[pick]);
+            } else {
+                child_th_pn = (th_pn >= INF_PN) ? INF_PN : sat_add(th_pn - cur_pn, c_pn[pick]);
+                child_th_dn = std::min(th_dn, (pick == best_idx) ? next_th : sat_add(c_dn[pick], std::max<uint32_t>(1u, c_dn[pick] >> 2)));
+            }
+
+            pos.do_move(moves[pick]);
+            NodeOutcome ch = mid_worker(pos, child_th_pn, child_th_dn, depth + 1,
+                                        tid, lpath, lst, labort, stop_flag, total_nodes);
+            pos.undo_move(moves[pick]);
+
+            c_pn[pick] = ch.pn;
+            c_dn[pick] = ch.dn;
+            if (ch.pn == 0) c_ph[pick] = ch.dom_hand;
+            c_path_dep[pick] = ch.path_dependent ? 1 : 0;
+            if (ch.path_dependent) any_path_dep = true;
+
+            if (!is_or && single_king && ch.pn == 0 && moves[pick].is_drop() &&
+                !ch.winning_move.is_none() && ch.winning_move.to() == moves[pick].to()) {
+                PieceType dropped_pt = moves[pick].drop_pt();
+                if (hand_count(ch.dom_hand, dropped_pt) == 0) {
+                    Square drop_sq = moves[pick].to();
+                    for (size_t j = 0; j < n; ++j) {
+                        if (j == pick || c_pn[j] == 0) continue;
+                        if (moves[j].is_drop() && moves[j].to() == drop_sq) {
+                            c_pn[j] = 0;
+                            c_dn[j] = INF_PN;
+                            c_ph[j] = ch.dom_hand;
+                            lst.mudaai_skips++;
+                        }
+                    }
+                }
+            }
+        }
+        lpath.pop_back();
+        return {1, 1, HAND_EMPTY, Move::none(), any_path_dep};
+    }
+
 
     static double elapsed_ms(std::chrono::steady_clock::time_point t0) {
         auto t1 = std::chrono::steady_clock::now();
@@ -1992,142 +2415,199 @@ private:
         return verify_from_tt(pos);
     }
 
-    bool bounded_mate_exists(Position& pos, int plies_left) {
-        if (plies_left <= 0 || aborted_) return false;
-        if ((++stats_.nodes & 4095u) == 0 && stats_.nodes >= max_nodes_) {
+    BoundedOutcome mid_bounded(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left) {
+        if (aborted_) return {1, 1, Move::none()};
+        stats_.nodes++;
+        if (stats_.nodes >= max_nodes_) {
             aborted_ = true;
-            return false;
+            return {1, 1, Move::none()};
         }
 
-        const uint64_t fkey = full_state_key(pos) ^ (pos.side == WHITE ? 0xD6E8FEB86659FD93ULL : 0ULL);
-        ShortestTTEntry& ste = shortest_tt_[fkey & SHORTEST_TT_MASK];
-        Move hint = Move::none();
-        if (ste.key == fkey) {
-            if (plies_left <= static_cast<int>(ste.max_disproven)) return false;
-            if (ste.min_proven <= static_cast<uint16_t>(plies_left)) return true;
-            hint = ste.best_move;
+        const bool is_or = (pos.side == BLACK);
+        if (plies_left <= 0) {
+            if (is_or) return {INF_PN, 0, Move::none()};
+            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none()}
+                                              : BoundedOutcome{0, INF_PN, Move::none()};
         }
 
-        // Consult main df-pn TT for instant disproof pruning and OR-node move ordering
-        auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
-        if (lr.found) {
-            if (lr.status == ST_DISPROVEN) {
-                ste.key = fkey;
-                ste.max_disproven = 10000;
-                ste.min_proven = 0xFFFF;
-                ste.best_move = Move::none();
-                return false;
-            }
-            if (pos.side == BLACK && hint.is_none() && !lr.best_move.is_none()) {
-                hint = lr.best_move;
+        const uint64_t fkey = bounded_key(pos);
+        const uint16_t upl = static_cast<uint16_t>(plies_left);
+        BoundedOutcome cached;
+        if (btt_probe(fkey, upl, cached)) {
+            if (cached.pn == 0 || cached.dn == 0) {
+                stats_.tt_hits++;
+                return cached;
             }
         }
 
-        if (pos.side == BLACK) {
-            MoveList checks;
-            pos.generate_checks(checks);
-            if (checks.empty()) {
-                if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
-                ste.max_disproven = 10000;
-                return false;
-            }
-            // Move TT/ShortestTT hint to front
-            if (!hint.is_none()) {
-                for (size_t i = 1; i < checks.size(); ++i) {
-                    if (checks[i] == hint) {
-                        std::swap(checks[0], checks[i]);
-                        break;
-                    }
-                }
-            }
-            // Instant Mate-in-1 scan
-            for (Move m : checks) {
+        // Cross-layer pruning from main df-pn TT: globally disproven => disproven for any bound
+        auto main_lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+        if (main_lr.found && main_lr.status == ST_DISPROVEN) {
+            btt_store(fkey, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
+            return {INF_PN, 0, Move::none()};
+        }
+
+        MoveList moves;
+        if (is_or) {
+            pos.generate_checks(moves);
+            // Instant Mate-in-1 check
+            for (Move m : moves) {
                 pos.do_move(m);
                 bool mated = !pos.has_any_evasion(WHITE);
                 pos.undo_move(m);
                 if (mated) {
-                    if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
-                    ste.min_proven = 1;
-                    ste.best_move = m;
-                    return true;
+                    stats_.mate1_hits++;
+                    btt_store(fkey, 1, 0, INF_PN, m, ST_PROVEN);
+                    return {0, INF_PN, m};
                 }
             }
             if (plies_left <= 1) {
-                if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
-                if (ste.max_disproven < 1) ste.max_disproven = 1;
-                return false;
+                btt_store(fkey, 1, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                return {INF_PN, 0, Move::none()};
             }
-            for (Move m : checks) {
-                pos.do_move(m);
-                bool ok = bounded_mate_exists(pos, plies_left - 1);
-                pos.undo_move(m);
-                if (ok) {
-                    if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
-                    if (static_cast<uint16_t>(plies_left) < ste.min_proven) {
-                        ste.min_proven = static_cast<uint16_t>(plies_left);
-                    }
-                    ste.best_move = m;
-                    return true;
-                }
-                if (aborted_) return false;
-            }
-            if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
-            if (ste.max_disproven < static_cast<uint16_t>(plies_left)) {
-                ste.max_disproven = static_cast<uint16_t>(plies_left);
-            }
-            return false;
         } else {
-            MoveList evasions;
-            pos.generate_evasions(evasions);
-            if (evasions.empty()) {
-                if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
-                ste.min_proven = 0;
-                return true;
+            pos.generate_evasions(moves);
+            if (moves.empty()) {
+                btt_store(fkey, 0, 0, INF_PN, Move::none(), ST_PROVEN);
+                return {0, INF_PN, Move::none()};
             }
-            // Refutation-first move ordering at AND nodes
-            if (!hint.is_none()) {
-                for (size_t i = 1; i < evasions.size(); ++i) {
-                    if (evasions[i] == hint) {
-                        std::swap(evasions[0], evasions[i]);
-                        break;
-                    }
-                }
-            }
-            for (Move m : evasions) {
-                pos.do_move(m);
-                bool ok = bounded_mate_exists(pos, plies_left - 1);
-                pos.undo_move(m);
-                if (!ok) {
-                    if (!aborted_) {
-                        if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
-                        if (ste.max_disproven < static_cast<uint16_t>(plies_left)) {
-                            ste.max_disproven = static_cast<uint16_t>(plies_left);
-                        }
-                        ste.best_move = m;
-                    }
-                    return false;
-                }
-            }
-            if (ste.key != fkey) { ste = ShortestTTEntry{}; ste.key = fkey; }
-            if (static_cast<uint16_t>(plies_left) < ste.min_proven) {
-                ste.min_proven = static_cast<uint16_t>(plies_left);
-            }
-            return true;
         }
+
+        if (moves.empty()) {
+            btt_store(fkey, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
+            return {INF_PN, 0, Move::none()};
+        }
+
+        const size_t n = moves.size();
+        uint32_t c_pn[MoveList::CAP];
+        uint32_t c_dn[MoveList::CAP];
+        const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
+
+        for (size_t i = 0; i < n; ++i) {
+            pos.do_move(moves[i]);
+            BoundedOutcome co;
+            uint64_t cfkey = bounded_key(pos);
+            if (btt_probe(cfkey, child_pl, co)) {
+                c_pn[i] = co.pn;
+                c_dn[i] = co.dn;
+            } else {
+                auto lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                if (lr.found && lr.status == ST_DISPROVEN) {
+                    c_pn[i] = INF_PN;
+                    c_dn[i] = 0;
+                } else {
+                    auto init = initial_pndn(pos, moves[i]);
+                    // Prefer main-TT winning move at OR nodes
+                    if (is_or && main_lr.found && main_lr.best_move == moves[i]) {
+                        c_pn[i] = 1;
+                        c_dn[i] = init.second;
+                    } else {
+                        c_pn[i] = init.first;
+                        c_dn[i] = init.second;
+                    }
+                }
+            }
+            pos.undo_move(moves[i]);
+        }
+
+        Move best_move = moves[0];
+        while (!aborted_) {
+            uint32_t cur_pn = 0, cur_dn = 0;
+            size_t best_idx = 0;
+            uint32_t min1 = INF_PN, min2 = INF_PN;
+
+            if (is_or) {
+                cur_dn = 0;
+                for (size_t i = 0; i < n; ++i) {
+                    if (c_pn[i] < min1) {
+                        min2 = min1;
+                        min1 = c_pn[i];
+                        best_idx = i;
+                    } else if (c_pn[i] < min2) {
+                        min2 = c_pn[i];
+                    }
+                    cur_dn = sat_add(cur_dn, c_dn[i]);
+                }
+                cur_pn = min1;
+            } else {
+                cur_pn = 0;
+                for (size_t i = 0; i < n; ++i) {
+                    if (c_dn[i] < min1) {
+                        min2 = min1;
+                        min1 = c_dn[i];
+                        best_idx = i;
+                    } else if (c_dn[i] < min2) {
+                        min2 = c_dn[i];
+                    }
+                    cur_pn = sat_add(cur_pn, c_pn[i]);
+                }
+                cur_dn = min1;
+            }
+
+            best_move = moves[best_idx];
+
+            if (cur_pn == 0) {
+                btt_store(fkey, upl, 0, INF_PN, is_or ? best_move : Move::none(), ST_PROVEN);
+                return {0, INF_PN, is_or ? best_move : Move::none()};
+            }
+            if (cur_dn == 0) {
+                btt_store(fkey, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                return {INF_PN, 0, Move::none()};
+            }
+            if (cur_pn >= th_pn || cur_dn >= th_dn) {
+                btt_store(fkey, upl, cur_pn, cur_dn, best_move, ST_WORKING);
+                return {cur_pn, cur_dn, best_move};
+            }
+
+            uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 / 8u));
+            uint32_t child_th_pn, child_th_dn;
+            if (is_or) {
+                child_th_pn = std::min(th_pn, next_th);
+                child_th_dn = (th_dn >= INF_PN) ? INF_PN : sat_add(th_dn - cur_dn, c_dn[best_idx]);
+            } else {
+                child_th_pn = (th_pn >= INF_PN) ? INF_PN : sat_add(th_pn - cur_pn, c_pn[best_idx]);
+                child_th_dn = std::min(th_dn, next_th);
+            }
+
+            pos.do_move(moves[best_idx]);
+            BoundedOutcome ch = mid_bounded(pos, child_th_pn, child_th_dn, plies_left - 1);
+            pos.undo_move(moves[best_idx]);
+
+            c_pn[best_idx] = ch.pn;
+            c_dn[best_idx] = ch.dn;
+        }
+        return {1, 1, Move::none()};
     }
 
-    bool extract_and_verify_shortest_pv(Position& pos, int plies_left, std::vector<Move>& out_pv) {
-        out_pv.clear();
-        if (plies_left < 0) return false;
+    VerifyResult verify_from_bounded_tt(Position pos, int max_plies) {
+        std::unordered_map<uint64_t, VerifyResult> memo;
+        return verify_bounded_rec(pos, max_plies, memo);
+    }
+
+    VerifyResult verify_bounded_rec(Position& pos, int plies_left,
+                                    std::unordered_map<uint64_t, VerifyResult>& memo) {
+        if (plies_left < 0) return {false, 0, {}};
+        uint64_t mkey = bounded_key(pos) ^ (static_cast<uint64_t>(plies_left) * 0x94D049BB133111EBULL);
+        auto it = memo.find(mkey);
+        if (it != memo.end()) return it->second;
+
         if (pos.side == BLACK) {
-            if (plies_left <= 0) return false;
-            const uint64_t fkey = full_state_key(pos);
-            ShortestTTEntry& ste = shortest_tt_[fkey & SHORTEST_TT_MASK];
+            if (plies_left <= 0) return {false, 0, {}};
+            Move m1 = pos.find_mate_in_1();
+            if (!m1.is_none()) {
+                VerifyResult r{true, 1, {m1}};
+                memo[mkey] = r;
+                return r;
+            }
+            if (plies_left == 1) return {false, 0, {}};
+
             MoveList checks;
             pos.generate_checks(checks);
-            if (ste.key == fkey && !ste.best_move.is_none()) {
+            BoundedOutcome co;
+            if (btt_probe(bounded_key(pos), static_cast<uint16_t>(plies_left), co) &&
+                !co.best_move.is_none()) {
                 for (size_t i = 1; i < checks.size(); ++i) {
-                    if (checks[i] == ste.best_move) {
+                    if (checks[i] == co.best_move) {
                         std::swap(checks[0], checks[i]);
                         break;
                     }
@@ -2135,45 +2615,51 @@ private:
             }
             for (Move m : checks) {
                 pos.do_move(m);
-                if (!pos.has_any_evasion(WHITE)) {
-                    pos.undo_move(m);
-                    out_pv = {m};
-                    return true;
-                }
-                if (plies_left > 1) {
-                    std::vector<Move> ch_pv;
-                    if (extract_and_verify_shortest_pv(pos, plies_left - 1, ch_pv)) {
+                BoundedOutcome cco;
+                bool hinted = btt_probe(bounded_key(pos), static_cast<uint16_t>(plies_left - 1), cco) &&
+                              cco.pn == 0;
+                if (hinted || checks.size() <= 4) {
+                    auto sub = verify_bounded_rec(pos, plies_left - 1, memo);
+                    if (sub.ok && sub.plies + 1 <= plies_left) {
                         pos.undo_move(m);
-                        out_pv.push_back(m);
-                        out_pv.insert(out_pv.end(), ch_pv.begin(), ch_pv.end());
-                        return true;
+                        VerifyResult r;
+                        r.ok = true;
+                        r.plies = sub.plies + 1;
+                        r.pv.push_back(m);
+                        r.pv.insert(r.pv.end(), sub.pv.begin(), sub.pv.end());
+                        memo[mkey] = r;
+                        return r;
                     }
                 }
                 pos.undo_move(m);
             }
-            return false;
+            return {false, 0, {}};
         } else {
             MoveList evasions;
             pos.generate_evasions(evasions);
-            if (evasions.empty()) return true;
-            if (plies_left <= 0) return false;
+            if (evasions.empty()) {
+                VerifyResult r{true, 0, {}};
+                memo[mkey] = r;
+                return r;
+            }
+            if (plies_left <= 0) return {false, 0, {}};
             int worst = -1;
             std::vector<Move> worst_pv;
             for (Move m : evasions) {
                 pos.do_move(m);
-                std::vector<Move> ch_pv;
-                bool ok = extract_and_verify_shortest_pv(pos, plies_left - 1, ch_pv);
+                auto sub = verify_bounded_rec(pos, plies_left - 1, memo);
                 pos.undo_move(m);
-                if (!ok) return false;
-                if (static_cast<int>(ch_pv.size()) + 1 > worst) {
-                    worst = static_cast<int>(ch_pv.size()) + 1;
+                if (!sub.ok || sub.plies + 1 > plies_left) return {false, 0, {}};
+                if (sub.plies + 1 > worst) {
+                    worst = sub.plies + 1;
                     worst_pv.clear();
                     worst_pv.push_back(m);
-                    worst_pv.insert(worst_pv.end(), ch_pv.begin(), ch_pv.end());
+                    worst_pv.insert(worst_pv.end(), sub.pv.begin(), sub.pv.end());
                 }
             }
-            out_pv = std::move(worst_pv);
-            return true;
+            VerifyResult r{true, worst, std::move(worst_pv)};
+            memo[mkey] = r;
+            return r;
         }
     }
 };
@@ -2241,7 +2727,7 @@ inline int run_self_test(bool verbose_stats = false) {
     uint64_t total_nodes = 0, total_tt = 0, total_mudaai = 0, total_tca = 0;
     double total_ms = 0.0;
 
-    std::cout << "=== Kagero-Tsume v0.4 Self-Test & Benchmark ===\n";
+    std::cout << "=== Kagero-Tsume v0.5 Self-Test & Benchmark ===\n";
     for (const auto& tc : suite) {
         Position pos;
         if (!pos.parse_sfen(tc.sfen)) {
@@ -2347,11 +2833,13 @@ int main(int argc, char** argv) {
         bool shortest = false;
         bool unique = false;
         uint64_t max_nodes = 10000000;
+        int threads = 1;
         for (int i = 3; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--shortest") shortest = true;
             else if (arg == "--unique") unique = true;
             else if (arg == "--nodes" && i + 1 < argc) max_nodes = std::stoull(argv[++i]);
+            else if (arg == "--threads" && i + 1 < argc) threads = std::max(1, std::stoi(argv[++i]));
         }
         Position pos;
         if (!pos.parse_sfen(sfen)) {
@@ -2361,6 +2849,7 @@ int main(int argc, char** argv) {
         DfPnSolver solver(1u << 18);
         DfPnSolver::Config cfg;
         cfg.max_nodes = max_nodes;
+        cfg.num_threads = threads;
         cfg.find_shortest = shortest;
         cfg.verify_proof = true;
         if (unique) {
@@ -2378,7 +2867,7 @@ int main(int argc, char** argv) {
         auto res = solver.solve(pos, cfg);
         if (res.verdict == Verdict::MATE) {
             std::cout << "Verdict : MATE (verified=" << (res.verified ? "YES" : "NO")
-                      << ", plies=" << res.verified_max_plies << ")\n"
+                      << ", plies=" << res.verified_max_plies << (shortest ? (res.shortest_proven ? ", shortest=YES" : ", shortest=NO") : "") << ")\n"
                       << "PV (JP) : " << format_pv_jp(res.pv) << "\n"
                       << "PV (USI): " << format_pv_usi(res.pv) << "\n";
         } else if (res.verdict == Verdict::NO_MATE) {
@@ -2400,7 +2889,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "Kagero-Tsume (陽炎詰) v0.4 - C++20 Tsume-Shogi Solver\n"
+    std::cout << "Kagero-Tsume (陽炎詰) v0.5 - C++20 Tsume-Shogi Solver\n"
               << "Usage:\n"
               << "  kagero_tsume --self-test\n"
               << "  kagero_tsume --bench\n"

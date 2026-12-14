@@ -1460,6 +1460,7 @@ struct SolveResult {
     std::vector<Move> mudaai_excluded_pv;
     bool verified = false;
     bool shortest_proven = false;
+    bool surplus = false;
     int verified_max_plies = 0;
     int mudaai_excluded_plies = 0;
     int mudaai_removed_pairs = 0;
@@ -1501,11 +1502,35 @@ public:
             stats_.nodes++;
             stats_.mate1_hits++;
             res.verdict = Verdict::MATE;
-            res.pv = {m1};
+            // Prefer a mate-in-1 that empties the attacker's hand (surplus=false)
+            Move best_m1 = m1;
+            bool best_sur = true;
+            {
+                MoveList checks;
+                pos.generate_checks(checks);
+                for (Move cm : checks) {
+                    pos.do_move(cm);
+                    bool mated = !pos.has_any_evasion(WHITE);
+                    bool sur = (pos.hand[BLACK] != HAND_EMPTY);
+                    pos.undo_move(cm);
+                    if (mated && !sur) {
+                        best_m1 = cm;
+                        best_sur = false;
+                        break;
+                    }
+                }
+            }
+            res.pv = {best_m1};
             if (cfg.verify_proof) {
                 auto vr = verify_mate_pv_or_tt(pos, res.pv, true);
                 res.verified = vr.ok;
                 res.verified_max_plies = vr.plies;
+                res.surplus = vr.ok ? vr.surplus : best_sur;
+                if (res.verified) {
+                    res.mudaai_excluded_pv = res.pv;
+                    res.mudaai_excluded_plies = res.verified_max_plies;
+                    if (cfg.find_shortest) res.shortest_proven = true;
+                }
             }
             res.stats = stats_;
             res.stats.elapsed_ms = elapsed_ms(t0);
@@ -1527,6 +1552,7 @@ public:
                 res.verified = vr.ok;
                 res.pv = vr.pv;
                 res.verified_max_plies = vr.plies;
+                res.surplus = vr.surplus;
             }
             if (cfg.find_shortest && res.verified) {
                 if (res.verified_max_plies <= 1) {
@@ -1542,6 +1568,7 @@ public:
                             if (vr.ok && vr.plies <= target) {
                                 res.pv = std::move(vr.pv);
                                 res.verified_max_plies = vr.plies;
+                                res.surplus = vr.surplus;
                                 best_plies = vr.plies;
                                 if (best_plies <= 1) {
                                     res.shortest_proven = true;
@@ -1586,11 +1613,13 @@ public:
         bool ok = false;
         int plies = 0;
         std::vector<Move> pv;
+        bool surplus = false;
     };
 
     struct VerifyMemoEntry {
         int plies = 0;
         Move best_move = Move::none();
+        bool surplus = false;
     };
 
     VerifyResult verify_from_tt(Position root_pos) const {
@@ -2566,8 +2595,13 @@ private:
             pos.generate_checks(checks);
             if (checks.empty()) {
                 active.pop_back();
-                return {false, 0, {}};
+                return {false, 0, {}, false};
             }
+
+            bool best_ok = false;
+            int best_plies = 0;
+            bool best_surplus = true;
+            Move best_move = Move::none();
 
             auto lr = tt_.probe_proven(pos.board_hash, pos.hand[BLACK]);
             Move hinted = Move::none();
@@ -2580,9 +2614,15 @@ private:
                         pos.undo_move(m);
                         if (ch.ok) {
                             int plies = ch.plies + 1;
-                            active.pop_back();
-                            memo[key] = {plies, m};
-                            return {true, plies, {}};
+                            if (!ch.surplus) {
+                                active.pop_back();
+                                memo[key] = {plies, m, false};
+                                return {true, plies, {}, false};
+                            }
+                            best_ok = true;
+                            best_plies = plies;
+                            best_surplus = ch.surplus;
+                            best_move = m;
                         }
                         break;
                     }
@@ -2601,29 +2641,40 @@ private:
                     if (ch.ok) {
                         pos.undo_move(m);
                         int plies = ch.plies + 1;
-                        active.pop_back();
-                        memo[key] = {plies, m};
-                        return {true, plies, {}};
+                        if (!best_ok || plies < best_plies || (plies == best_plies && !ch.surplus && best_surplus)) {
+                            best_ok = true;
+                            best_plies = plies;
+                            best_surplus = ch.surplus;
+                            best_move = m;
+                        }
+                        if (!best_surplus) break;
+                        continue;
                     }
                 }
                 pos.undo_move(m);
             }
             active.pop_back();
-            return {false, 0, {}};
+            if (best_ok) {
+                memo[key] = {best_plies, best_move, best_surplus};
+                return {true, best_plies, {}, best_surplus};
+            }
+            return {false, 0, {}, false};
         } else {
             if (!pos.in_check(WHITE)) {
                 active.pop_back();
-                return {false, 0, {}};
+                return {false, 0, {}, false};
             }
             MoveList evasions;
             pos.generate_evasions(evasions);
             if (evasions.empty()) {
+                bool leaf_surplus = (pos.hand[BLACK] != HAND_EMPTY);
                 active.pop_back();
-                memo[key] = {0, Move::none()};
-                return {true, 0, {}};
+                memo[key] = {0, Move::none(), leaf_surplus};
+                return {true, 0, {}, leaf_surplus};
             }
 
             int worst_plies = -1;
+            bool worst_surplus = false;
             Move worst_move = Move::none();
             for (Move m : evasions) {
                 pos.do_move(m);
@@ -2631,16 +2682,18 @@ private:
                 pos.undo_move(m);
                 if (!ch.ok) {
                     active.pop_back();
-                    return {false, 0, {}};
+                    return {false, 0, {}, false};
                 }
-                if (ch.plies + 1 > worst_plies) {
-                    worst_plies = ch.plies + 1;
+                int cand_plies = ch.plies + 1;
+                if (cand_plies > worst_plies || (cand_plies == worst_plies && ch.surplus && !worst_surplus)) {
+                    worst_plies = cand_plies;
+                    worst_surplus = ch.surplus;
                     worst_move = m;
                 }
             }
             active.pop_back();
-            memo[key] = {worst_plies, worst_move};
-            return {true, worst_plies, {}};
+            memo[key] = {worst_plies, worst_move, worst_surplus};
+            return {true, worst_plies, {}, worst_surplus};
         }
     }
 
@@ -2649,11 +2702,12 @@ private:
             std::vector<Move> checks;
             pos.generate_checks(checks);
             bool legal = std::find(checks.begin(), checks.end(), pv[0]) != checks.end();
-            if (!legal) return {false, 0, {}};
+            if (!legal) return {false, 0, {}, false};
             pos.do_move(pv[0]);
             bool mated = !pos.has_any_evasion(WHITE);
+            bool sur = (pos.hand[BLACK] != HAND_EMPTY);
             pos.undo_move(pv[0]);
-            return {mated, 1, pv};
+            return {mated, 1, pv, sur};
         }
         return verify_from_tt(pos);
     }
@@ -2884,23 +2938,38 @@ private:
 
     VerifyResult verify_bounded_rec(Position& pos, int plies_left,
                                     std::unordered_map<uint64_t, VerifyResult>& memo) {
-        if (plies_left < 0) return {false, 0, {}};
+        if (plies_left < 0) return {false, 0, {}, false};
         uint64_t mkey = bounded_key(pos) ^ (static_cast<uint64_t>(plies_left) * 0x94D049BB133111EBULL);
         auto it = memo.find(mkey);
         if (it != memo.end()) return it->second;
 
         if (pos.side == BLACK) {
-            if (plies_left <= 0) return {false, 0, {}};
-            Move m1 = pos.find_mate_in_1();
-            if (!m1.is_none()) {
-                VerifyResult r{true, 1, {m1}};
+            if (plies_left <= 0) return {false, 0, {}, false};
+            MoveList checks;
+            pos.generate_checks(checks);
+            // Check all mate-in-1 moves first, preferring surplus=false (empty attacker hand)
+            Move m1_surplus = Move::none();
+            for (Move m : checks) {
+                pos.do_move(m);
+                bool mated = !pos.has_any_evasion(WHITE);
+                bool sur = (pos.hand[BLACK] != HAND_EMPTY);
+                pos.undo_move(m);
+                if (mated) {
+                    if (!sur) {
+                        VerifyResult r{true, 1, {m}, false};
+                        memo[mkey] = r;
+                        return r;
+                    }
+                    if (m1_surplus.is_none()) m1_surplus = m;
+                }
+            }
+            if (!m1_surplus.is_none()) {
+                VerifyResult r{true, 1, {m1_surplus}, true};
                 memo[mkey] = r;
                 return r;
             }
-            if (plies_left == 1) return {false, 0, {}};
+            if (plies_left == 1) return {false, 0, {}, false};
 
-            MoveList checks;
-            pos.generate_checks(checks);
             BoundedOutcome co;
             bool has_co = bproof_probe(pos.board_hash, BLACK, pos.hand[BLACK], static_cast<uint16_t>(plies_left), co);
             if (!has_co || co.best_move.is_none()) {
@@ -2915,6 +2984,7 @@ private:
                     }
                 }
             }
+            VerifyResult best{false, 0, {}, false};
             for (size_t idx = 0; idx < checks.size(); ++idx) {
                 Move m = checks[idx];
                 bool is_best = (idx == 0 && has_best && m == co.best_move);
@@ -2926,43 +2996,56 @@ private:
                 if (hinted || checks.size() <= 4 || plies_left <= 17) {
                     auto sub = verify_bounded_rec(pos, plies_left - 1, memo);
                     if (sub.ok && sub.plies + 1 <= plies_left) {
-                        pos.undo_move(m);
-                        VerifyResult r;
-                        r.ok = true;
-                        r.plies = sub.plies + 1;
-                        r.pv.push_back(m);
-                        r.pv.insert(r.pv.end(), sub.pv.begin(), sub.pv.end());
-                        memo[mkey] = r;
-                        return r;
+                        int cp = sub.plies + 1;
+                        if (!best.ok || cp < best.plies || (cp == best.plies && !sub.surplus && best.surplus)) {
+                            best.ok = true;
+                            best.plies = cp;
+                            best.surplus = sub.surplus;
+                            best.pv.clear();
+                            best.pv.push_back(m);
+                            best.pv.insert(best.pv.end(), sub.pv.begin(), sub.pv.end());
+                            if (!best.surplus && best.plies <= 3) {
+                                pos.undo_move(m);
+                                break;
+                            }
+                        }
                     }
                 }
                 pos.undo_move(m);
             }
-            return {false, 0, {}};
+            if (best.ok) {
+                memo[mkey] = best;
+                return best;
+            }
+            return {false, 0, {}, false};
         } else {
             MoveList evasions;
             pos.generate_evasions(evasions);
             if (evasions.empty()) {
-                VerifyResult r{true, 0, {}};
+                bool leaf_surplus = (pos.hand[BLACK] != HAND_EMPTY);
+                VerifyResult r{true, 0, {}, leaf_surplus};
                 memo[mkey] = r;
                 return r;
             }
-            if (plies_left <= 0) return {false, 0, {}};
+            if (plies_left <= 0) return {false, 0, {}, false};
             int worst = -1;
+            bool worst_surplus = false;
             std::vector<Move> worst_pv;
             for (Move m : evasions) {
                 pos.do_move(m);
                 auto sub = verify_bounded_rec(pos, plies_left - 1, memo);
                 pos.undo_move(m);
-                if (!sub.ok || sub.plies + 1 > plies_left) return {false, 0, {}};
-                if (sub.plies + 1 > worst) {
-                    worst = sub.plies + 1;
+                if (!sub.ok || sub.plies + 1 > plies_left) return {false, 0, {}, false};
+                int cand = sub.plies + 1;
+                if (cand > worst || (cand == worst && sub.surplus && !worst_surplus)) {
+                    worst = cand;
+                    worst_surplus = sub.surplus;
                     worst_pv.clear();
                     worst_pv.push_back(m);
                     worst_pv.insert(worst_pv.end(), sub.pv.begin(), sub.pv.end());
                 }
             }
-            VerifyResult r{true, worst, std::move(worst_pv)};
+            VerifyResult r{true, worst, std::move(worst_pv), worst_surplus};
             memo[mkey] = r;
             return r;
         }
@@ -3368,7 +3451,8 @@ int main(int argc, char** argv) {
         auto res = solver.solve(pos, cfg);
         if (res.verdict == Verdict::MATE) {
             std::cout << "Verdict : MATE (verified=" << (res.verified ? "YES" : "NO")
-                      << ", plies=" << res.verified_max_plies << (shortest ? (res.shortest_proven ? ", shortest=YES" : ", shortest=NO") : "") << ")\n"
+                      << ", plies=" << res.verified_max_plies << (shortest ? (res.shortest_proven ? ", shortest=YES" : ", shortest=NO") : "") << ")"
+                      << (res.verified ? (res.surplus ? " surplus=YES" : " surplus=NO") : "") << "\n"
                       << "PV (JP) : " << format_pv_jp(res.pv) << "\n"
                       << "PV (USI): " << format_pv_usi(res.pv) << "\n";
             if (res.verified && !res.mudaai_excluded_pv.empty()) {

@@ -470,6 +470,63 @@ static void test_json_resource_limits() {
         assert(r.status == VerificationStatus::UNKNOWN);
         assert(r.failure_kind == VerificationFailureKind::VERIFY_TIME_LIMIT);
     }
+    // 6. ADV-11I negative bound_plies -> INVALID(MALFORMED_HEADER_OR_SFEN)
+    {
+        std::string j = R"({
+            "format_version": "kagero.cert.v1",
+            "certificate_kind": "value_lower_bound",
+            "ruleset": {"king_mode":"single_king","defender_hand_mode":"remaining","history_contract":"contract_b","mudaai_mode":"none_base_model","uchifuzume":"forbidden"},
+            "initial_sfen": "4k4/9/4P4/9/9/9/9/9/9 b G 1",
+            "initial_history_moves": [],
+            "attacker": "black",
+            "bound_plies": -1,
+            "claim": "mate_lower_bound",
+            "claim_scope": "positional_and_history",
+            "dag": {"root": 0, "nodes": [{"id": 0, "kind": "bound_exhausted", "path_dependent": false, "edges": []}]}
+        })";
+        auto r = verify_certificate_json(j);
+        assert(r.status == VerificationStatus::INVALID);
+        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+    }
+    // 7. ADV-11G duplicate node ID -> INVALID(MALFORMED_HEADER_OR_SFEN)
+    {
+        std::string j = R"({
+            "format_version": "kagero.cert.v1",
+            "certificate_kind": "mate",
+            "ruleset": {"king_mode":"single_king","defender_hand_mode":"remaining","history_contract":"contract_b","mudaai_mode":"none_base_model","uchifuzume":"forbidden"},
+            "initial_sfen": "4k4/9/4P4/9/9/9/9/9/9 b G 1",
+            "initial_history_moves": [],
+            "attacker": "black",
+            "bound_plies": null,
+            "claim": "forced_mate",
+            "claim_scope": "positional_and_history",
+            "dag": {"root": 0, "nodes": [
+                {"id": 0, "kind": "attack_or", "edges": [{"move": "G*5b", "child": 1}]},
+                {"id": 0, "kind": "mated", "edges": []}
+            ]}
+        })";
+        auto r = verify_certificate_json(j);
+        assert(r.status == VerificationStatus::INVALID);
+        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+    }
+    // 8. 2B-01 Option A: value_lower_bound omitting path_dependent -> INVALID(MALFORMED_HEADER_OR_SFEN)
+    {
+        std::string j = R"({
+            "format_version": "kagero.cert.v1",
+            "certificate_kind": "value_lower_bound",
+            "ruleset": {"king_mode":"single_king","defender_hand_mode":"remaining","history_contract":"contract_b","mudaai_mode":"none_base_model","uchifuzume":"forbidden"},
+            "initial_sfen": "4k4/9/4P4/9/9/9/9/9/9 b G 1",
+            "initial_history_moves": [],
+            "attacker": "black",
+            "bound_plies": 0,
+            "claim": "mate_lower_bound",
+            "claim_scope": "positional_and_history",
+            "dag": {"root": 0, "nodes": [{"id": 0, "kind": "bound_exhausted", "edges": []}]}
+        })";
+        auto r = verify_certificate_json(j);
+        assert(r.status == VerificationStatus::INVALID);
+        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+    }
     std::cout << "json_resource_limits: 5/5 PASSED\n";
 }
 

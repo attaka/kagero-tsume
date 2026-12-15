@@ -3,6 +3,7 @@
   "certificate_kind": "value_upper_bound",
   "ruleset": {
     "king_mode": "single_king",
+    "defender_hand_mode": "remaining",
     "history_contract": "contract_a",
     "mudaai_mode": "none_base_model",
     "uchifuzume": "forbidden"

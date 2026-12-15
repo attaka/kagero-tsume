@@ -65,13 +65,17 @@ enum class DagNodeKind : uint8_t {
 1. `nodes` 非空、`root < nodes.size()`、全 `edge.child < nodes.size()`（`INVALID: NODE_ID_OUT_OF_RANGE`）。
 2. 全ノード `0..N-1` が `root` から到達可能（`INVALID: UNREACHABLE_NODE`）。
 3. 初回到達時 `ExactBoardKey` を `node_state[v]` に束縛し、全流入エッジで一致（`INVALID: STATE_MISMATCH`）。
+4. **`path_dependent`（ノード JSON フィールド、`2B-01` 案 A 正式裁定）**:
+   - `value_lower_bound`: **`path_dependent`（bool）を必須**とする（欠落・非 bool は `INVALID: MALFORMED_HEADER_OR_SFEN`）。
+   - `mate` / `value_upper_bound` / `no_mate`: **`path_dependent` は省略可（省略時は既定値 `false`、記載時は bool 厳格検証、非 bool は `INVALID: MALFORMED_HEADER_OR_SFEN`）**とする。
+   - **Fail-Closed 保証**: 検証器は常に全ノードの実依存集合 $\mathrm{Dep}(v)$ をボトムアップで独立再計算し、$\mathrm{Dep}(v) \neq \emptyset$ かつ `!path_dependent` または入次数 $> 1$ のノードを無条件で `INVALID: PATH_DEPENDENT_SHARING` として拒否するため、省略時の `false` 補完が誤受理（False Accept）を引き起こすことは構造上不可能である。
 
 ### 3.2 各証明書型の証明義務一覧
 | 証明書型 | 許可ノード | 固有の証明義務（違反時は `INVALID`） |
 | --- | --- | --- |
 | **`MateCertificate`** | `MATED`, `ATTACK_OR`, `DEFEND_AND` | 1. 非循環（`CYCLE_DETECTED`）。<br>2. `DEFEND_AND` は `Legal_def(P) != ∅` かつ重複なく全件一致（`MISSING_BRANCH` / `EXTRA_OR_DUPLICATE_BRANCH`）。<br>3. 全経路で `AncUnion(v) ∩ Reach(v) == ∅`（`HISTORY_REVISIT`）。 |
 | **`ValueUpperBoundCertificate`** | 同上 | `MateCertificate` の全義務 ＋ ボトムアップ最長パス長 $h(\text{root}) \le U$（`BOUND_VIOLATION`）。 |
-| **`ValueLowerBoundCertificate`** | `ATTACK_ALL`, `DEFEND_CHOICE`, `NO_CHECKS`, `REPETITION`, `BOUND_EXHAUSTED` | 1. 非循環。<br>2. `ATTACK_ALL` は **`edges.size() >= 1` を先に検査（`edges.size() == 0` は `MISSING_BRANCH`）** した上で `Legal_atk(P) != ∅` かつ全合法王手一致（空虚真禁止）。<br>3. `BOUND_EXHAUSTED` は攻方手番、または `Legal_def(P) != ∅` の玉方手番のみ（詰み偽装は `INVALID_TERMINAL`）。<br>4. `REPETITION` は到達時 `P ∈ Rec(π)`。<br>5. 検証器算出 `Dep(v)` と `path_dependent` 整合、かつ `Dep(v) != ∅` の共有禁止（`PATH_DEPENDENT_SHARING`）。<br>6. `SatBound` による `proven_lb(root) >= Finite(d)`（`BOUND_VIOLATION`）。 |
+| **`ValueLowerBoundCertificate`** | `ATTACK_ALL`, `DEFEND_CHOICE`, `NO_CHECKS`, `REPETITION`, `BOUND_EXHAUSTED` | 1. 非循環。<br>2. `ATTACK_ALL` は **`edges.size() >= 1` を先に検査（`edges.size() == 0` は `MISSING_BRANCH`）** した上で `Legal_atk(P) != ∅` かつ全合法王手一致（空虚真禁止）。<br>3. `BOUND_EXHAUSTED` は攻方手番、または `Legal_def(P) != ∅` の玉方手番のみ（詰み偽装は `INVALID_TERMINAL`）。<br>4. `REPETITION` は到達時 `P ∈ Rec(π)`。<br>5. `path_dependent`（bool）必須、検証器算出 `Dep(v)` と整合、かつ `Dep(v) != ∅` の共有禁止（`PATH_DEPENDENT_SHARING`）。<br>6. `SatBound` 案 1 による `proven_lb(root) >= Finite(d)`（`BOUND_VIOLATION`、`oracle.cert.v1` 変換オフセット `0`）。 |
 | **`NoMateCertificate`** | `ATTACK_ALL`, `DEFEND_CHOICE`, `NO_CHECKS` | 1. `initial_history_moves == []`。<br>2. `MATED`, `BOUND_EXHAUSTED`, `REPETITION` 全面禁止（`FORBIDDEN_NODE_KIND`）。<br>3. `ATTACK_ALL` は `edges.size() >= 1` かつ全合法王手一致。<br>4. サイクル・合流を許容しつつ全流入エッジの `STATE_MISMATCH` なし。 |
 
 ---

@@ -3132,7 +3132,9 @@ private:
                 bool hinted = is_best ||
                               bproof_probe(pos.board_hash, WHITE, pos.hand[BLACK], static_cast<uint16_t>(child_limit), cco) ||
                               (btt_probe(bounded_key(pos), static_cast<uint16_t>(child_limit), cco) && cco.pn == 0);
-                if (hinted || (!best.ok && (checks.size() <= 4 || child_limit <= 10))) {
+                const bool try_surplus_tiebreak =
+                    best.ok && best.surplus && cur_hand_n <= (best.plies + 1) / 2 && child_limit <= 8;
+                if (hinted || (!best.ok && (checks.size() <= 4 || child_limit <= 10)) || try_surplus_tiebreak) {
                     auto sub = verify_bounded_rec(pos, child_limit, memo);
                     if (sub.ok && sub.plies + 1 <= plies_left) {
                         int cp = sub.plies + 1;
@@ -3679,6 +3681,7 @@ private:
                 pos.undo_move(d);
                 return {InterKind::ESCAPE, {}};
             }
+            path.push_back(dk);
 
             MoveList checks;
             pos.generate_checks(checks);
@@ -3697,10 +3700,12 @@ private:
                 Eval sub = search_excl_defender(pos, cap_budget, path);
                 pos.undo_move(cap);
                 if (aborted_) {
+                    path.pop_back();
                     pos.undo_move(d);
                     return {InterKind::ESCAPE, {}};
                 }
                 if (sub.mated) {
+                    path.pop_back();
                     pos.undo_move(d);
                     note_futile(key0, d, sub.plies, path, rep0, und0);
                     return {InterKind::FUTILE, {}};
@@ -3721,10 +3726,12 @@ private:
                     Eval sub = search_excl_defender(pos, probe_budget, path);
                     pos.undo_move(r);
                     if (aborted_) {
+                        path.pop_back();
                         pos.undo_move(d);
                         return {InterKind::ESCAPE, {}};
                     }
                     if (sub.mated) {
+                        path.pop_back();
                         pos.undo_move(d);
                         note_futile(key0, d, sub.plies + 2, path, rep0, und0);
                         return {InterKind::FUTILE, {}};
@@ -3734,6 +3741,7 @@ private:
 
             // 4. Full branch (plies_left >= 2): best mating checking response (minimizing (plies, surplus))
             if (plies_left < 2) {
+                path.pop_back();
                 pos.undo_move(d);
                 return {InterKind::ESCAPE, {}};
             }
@@ -3756,6 +3764,7 @@ private:
                 Eval sub = search_excl_defender(pos, r_budget, path);
                 pos.undo_move(r);
                 if (aborted_) {
+                    path.pop_back();
                     pos.undo_move(d);
                     return {InterKind::ESCAPE, {}};
                 }
@@ -3775,6 +3784,7 @@ private:
                     }
                 }
             }
+            path.pop_back();
             pos.undo_move(d);
 
             if (!best.mated) return {InterKind::ESCAPE, {}};

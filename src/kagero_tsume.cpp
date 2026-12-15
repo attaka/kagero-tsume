@@ -377,10 +377,24 @@ struct MoveList {
     const Move& operator[](size_t i) const {
         return (i < static_cast<size_t>(CAP)) ? buf[i] : overflow_buf[i - static_cast<size_t>(CAP)];
     }
-    Move* begin() { return buf; }
-    Move* end() { return buf + n; }
-    const Move* begin() const { return buf; }
-    const Move* end() const { return buf + n; }
+    struct Iter {
+        MoveList* ml;
+        size_t idx;
+        Move& operator*() const { return (*ml)[idx]; }
+        Iter& operator++() { ++idx; return *this; }
+        bool operator!=(const Iter& o) const { return idx != o.idx; }
+    };
+    struct ConstIter {
+        const MoveList* ml;
+        size_t idx;
+        const Move& operator*() const { return (*ml)[idx]; }
+        ConstIter& operator++() { ++idx; return *this; }
+        bool operator!=(const ConstIter& o) const { return idx != o.idx; }
+    };
+    Iter begin() { return Iter{this, 0}; }
+    Iter end() { return Iter{this, size()}; }
+    ConstIter begin() const { return ConstIter{this, 0}; }
+    ConstIter end() const { return ConstIter{this, size()}; }
 };
 
 struct Geometry {
@@ -2447,6 +2461,7 @@ public:
                 BoundedOutcome bo = mid_bounded(cur, INF_PN - 1, INF_PN - 1, d);
                 bool hit_hard_stop = (abort_reason_ == AbortReason::TIME_LIMIT ||
                                       abort_reason_ == AbortReason::EXTERNAL_STOP ||
+                                      abort_reason_ == AbortReason::MOVELIST_OVERFLOW ||
                                       stats_.nodes >= saved_max);
                 if (hit_hard_stop) break;
                 if (aborted_) {
@@ -3730,7 +3745,7 @@ private:
                     // ST_WORKING stores only finite (pn>=1, dn>=1) heuristic priority estimates
                     // and never proves/disproves a node; keeping it across loop-cut (path_dep)
                     // siblings prevents df-pn thrashing while still excluding depth-truncated work.
-                    if (!any_trunc) {
+                    if (!any_trunc && !labort) {
                         tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
                     }
                     return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep, any_trunc};
@@ -4325,7 +4340,7 @@ private:
                     // ST_WORKING stores only finite (pn>=1, dn>=1) heuristic priority estimates
                     // and never proves/disproves a node; keeping it across loop-cut (path_dep)
                     // siblings prevents df-pn thrashing while still excluding depth-truncated work.
-                    if (!any_trunc) {
+                    if (!any_trunc && !aborted_) {
                         tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
                     }
                     return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep, any_trunc};
@@ -4439,6 +4454,10 @@ private:
                             std::unordered_map<uint64_t, int>& fail_memo,
                             std::vector<uint64_t>& active) const {
         if (depth > max_plies) return {false, 0, {}, 0};
+        {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) return {false, 0, {}, 0};
+        }
         uint64_t key = full_state_key(pos);
         for (uint64_t a : active) {
             if (a == key) return {false, 0, {}, 0};
@@ -9146,8 +9165,11 @@ inline int run_self_test(bool verbose_stats = false) {
             for (int i = 0; i < MoveList::CAP + 5; ++i) {
                 ml.push_back(sample);
             }
+            size_t iter_seen = 0;
+            for (Move m : ml) { if (m == sample) ++iter_seen; }
             bool spill_ok = (ml.overflowed &&
                              ml.size() == static_cast<size_t>(MoveList::CAP + 5) &&
+                             iter_seen == static_cast<size_t>(MoveList::CAP + 5) &&
                              ml[MoveList::CAP + 4] == sample);
             // Position with White King in center and Black holding all 7 piece types + promoted R/B
             Position p_many;
@@ -9354,17 +9376,23 @@ inline void run_usi_stream(std::istream& in, std::ostream& out) {
     std::mutex out_mtx;
     std::atomic<bool> stop_flag{false};
     std::atomic<uint64_t> active_gen{0};
-    std::thread search_thread;
+    pthread_t search_thread{};
+    bool search_active = false;
 
     auto stop_and_join = [&](bool suppress_output) {
         if (suppress_output) {
             active_gen.fetch_add(1, std::memory_order_acq_rel);
         }
         stop_flag.store(true, std::memory_order_release);
-        if (search_thread.joinable()) {
-            search_thread.join();
+        if (search_active) {
+            pthread_join(search_thread, nullptr);
+            search_active = false;
         }
     };
+    struct ScopeExit {
+        decltype(stop_and_join)& fn;
+        ~ScopeExit() { fn(true); }
+    } cleanup_guard{stop_and_join};
 
     std::string line;
     while (std::getline(in, line)) {
@@ -9513,23 +9541,43 @@ inline void run_usi_stream(std::istream& in, std::ostream& out) {
             stop_flag.store(false, std::memory_order_release);
             cfg.external_stop = &stop_flag;
             const uint64_t my_gen = active_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
-            Position pos_copy = cur_pos;
-            DfPnSolver* solver_ptr = solver.get();
-
-            search_thread = std::thread([solver_ptr, pos_copy, cfg, my_gen, &active_gen, &out_mtx, &out]() {
-                auto res = solver_ptr->solve(pos_copy, cfg);
-                std::lock_guard<std::mutex> lk(out_mtx);
-                if (active_gen.load(std::memory_order_acquire) != my_gen) {
-                    return; // Superseded by new position / usinewgame / quit
+            struct UsiJob {
+                DfPnSolver* solver_ptr;
+                Position pos_copy;
+                DfPnSolver::Config cfg;
+                uint64_t my_gen;
+                std::atomic<uint64_t>* active_gen;
+                std::mutex* out_mtx;
+                std::ostream* out;
+            };
+            auto* job = new UsiJob{solver.get(), cur_pos, cfg, my_gen, &active_gen, &out_mtx, &out};
+            auto usi_worker = [](void* raw) -> void* {
+                std::unique_ptr<UsiJob> j(static_cast<UsiJob*>(raw));
+                auto res = j->solver_ptr->solve(j->pos_copy, j->cfg);
+                std::lock_guard<std::mutex> lk(*(j->out_mtx));
+                if (j->active_gen->load(std::memory_order_acquire) != j->my_gen) {
+                    return nullptr; // Superseded by new position / usinewgame / quit
                 }
                 if (res.verdict == Verdict::MATE && res.verified) {
-                    out << "checkmate " << format_pv_usi(res.pv) << "\n" << std::flush;
+                    *(j->out) << "checkmate " << format_pv_usi(res.pv) << "\n" << std::flush;
                 } else if (res.verdict == Verdict::NO_MATE) {
-                    out << "checkmate nomate\n" << std::flush;
+                    *(j->out) << "checkmate nomate\n" << std::flush;
                 } else {
-                    out << "checkmate timeout\n" << std::flush;
+                    *(j->out) << "checkmate timeout\n" << std::flush;
                 }
-            });
+                return nullptr;
+            };
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, 16u * 1024u * 1024u); // 16 MiB stack for macOS safety
+            if (pthread_create(&search_thread, &attr, usi_worker, job) == 0) {
+                search_active = true;
+            } else {
+                delete job;
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "checkmate timeout\n" << std::flush;
+            }
+            pthread_attr_destroy(&attr);
         } else if (cmd == "stop") {
             // Signal stop and wait for the running search to emit its checkmate response
             stop_and_join(false);

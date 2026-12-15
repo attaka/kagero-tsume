@@ -568,16 +568,18 @@ struct Position {
 
         int x = 0, y = 0;
         bool promo = false;
+        int king_cnt[2] = {0, 0};
+        bool pawn_on_file[2][9] = {};
         for (char ch : board_str) {
             if (ch == '/') {
-                if (x != 9) return false;
+                if (x != 9 || promo) return false;
                 x = 0;
                 y++;
-                promo = false;
             } else if (ch >= '1' && ch <= '9') {
+                if (promo) return false;
                 x += (ch - '0');
-                promo = false;
             } else if (ch == '+') {
+                if (promo) return false;
                 promo = true;
             } else {
                 if (x >= 9 || y >= 9) return false;
@@ -595,22 +597,41 @@ struct Position {
                     case 'K': pt = KING; break;
                     default: return false;
                 }
-                if (promo) pt = promote_pt(pt);
+                if (promo) {
+                    if (pt == GOLD || pt == KING) return false;
+                    pt = promote_pt(pt);
+                }
+                if (pt == KING) {
+                    king_cnt[c]++;
+                } else if (pt == PAWN) {
+                    if (pawn_on_file[c][x]) return false; // initial nifu
+                    pawn_on_file[c][x] = true;
+                    if ((c == BLACK && y == 0) || (c == WHITE && y == 8)) return false; // dead-end pawn
+                } else if (pt == LANCE) {
+                    if ((c == BLACK && y == 0) || (c == WHITE && y == 8)) return false; // dead-end lance
+                } else if (pt == KNIGHT) {
+                    if ((c == BLACK && y <= 1) || (c == WHITE && y >= 7)) return false; // dead-end knight
+                }
                 put_piece(make_sq(x, y), make_piece(c, pt));
                 x++;
                 promo = false;
             }
         }
-        if (y != 8 || x != 9) return false;
+        if (y != 8 || x != 9 || promo) return false;
+        if (king_cnt[WHITE] != 1 || king_cnt[BLACK] > 1) return false;
 
-        side = (side_str == "w" || side_str == "W") ? WHITE : BLACK;
+        if (side_str == "w" || side_str == "W") side = WHITE;
+        else if (side_str == "b" || side_str == "B") side = BLACK;
+        else return false;
         if (side == WHITE) board_hash ^= zobrist().side;
 
+        int explicit_white_hand[9] = {};
         if (hand_str != "-") {
             int count = 0;
             for (char ch : hand_str) {
                 if (ch >= '0' && ch <= '9') {
                     count = count * 10 + (ch - '0');
+                    if (count > 18) return false;
                 } else {
                     int n = (count == 0) ? 1 : count;
                     count = 0;
@@ -628,12 +649,21 @@ struct Position {
                         default: return false;
                     }
                     if (c == BLACK) {
+                        if (hand_count(hand[BLACK], pt) + n > TOTAL_PIECES[pt]) return false;
                         hand[BLACK] = hand_add(hand[BLACK], pt, n);
+                    } else {
+                        explicit_white_hand[pt] += n;
                     }
                 }
             }
+            if (count != 0) return false;
+        }
+        for (int pt = PAWN; pt <= ROOK; ++pt) {
+            int used = board_pt_count[pt] + hand_count(hand[BLACK], static_cast<PieceType>(pt)) + explicit_white_hand[pt];
+            if (used > TOTAL_PIECES[pt]) return false;
         }
         hand[WHITE] = compute_white_hand();
+        if (in_check(opp(side))) return false; // non-mover king cannot already be in check
         return king_sq[WHITE] != SQ_NONE;
     }
 
@@ -1877,13 +1907,23 @@ public:
                 }
 
                 if (rem == 1) {
+                    cur.do_move(main_m);
+                    Hand main_final_hand = cur.hand[BLACK];
+                    cur.undo_move(main_m);
                     for (Move m : legal) {
                         if (m == main_m) continue;
                         cur.do_move(m);
                         bool mated = !cur.has_any_evasion(WHITE);
-                        bool sur = (cur.hand[BLACK] != HAND_EMPTY);
+                        Hand alt_hand = cur.hand[BLACK];
+                        bool sur = (alt_hand != HAND_EMPTY);
                         cur.undo_move(m);
                         if (mated) {
+                            // R_0 ~_x equivalence: final-move promo/non-promo with identical from/to and attacker hand
+                            if (!m.is_drop() && !main_m.is_drop() &&
+                                m.from() == main_m.from() && m.to() == main_m.to() &&
+                                alt_hand == main_final_hand) {
+                                continue;
+                            }
                             if (!sur && eres.main_surplus) {
                                 eres.better_no_surplus++;
                                 eres.findings.push_back({ply1, BLACK, m, 1, 1, false, "better_no_surplus"});
@@ -2196,7 +2236,7 @@ private:
                 lpos, INF_PN - 1, INF_PN - 1, 0,
                 a->tid, lpath, lst, labort, *(a->stop_flag), *(a->total_nodes));
             *(a->out_stats) = lst;
-            if (out.pn == 0 || (out.dn == 0 && !labort && !out.path_dependent)) {
+            if (out.pn == 0 || (out.dn == 0 && !labort)) {
                 std::lock_guard<std::mutex> lk(*(a->res_mtx));
                 if (!*(a->solved)) {
                     *(a->solved) = true;
@@ -4360,7 +4400,7 @@ inline int run_self_test(bool verbose_stats = false) {
         {"T01_1ply_atamakin",         "7kl/9/7P1/9/9/9/9/9/9 b G 1",         Verdict::MATE,    1},
         {"T02_uchifuzume_illegal",    "7kl/9/7G1/9/9/9/9/9/9 b P 1",         Verdict::NO_MATE, -1},
         {"T03_tsukifuzume_legal",     "7kl/9/7P1/5B3/9/9/9/9/9 b - 1",       Verdict::MATE,    1},
-        {"T04_1ply_double_check",     "7kl/9/6B1P/7R1/9/9/9/9/9 b - 1",      Verdict::MATE,    1},
+        {"T04_1ply_double_check",     "6lkl/9/6PBP/7R1/9/9/9/9/9 b - 1",     Verdict::MATE,    1},
         {"T05_3ply_sacrifice",        "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",       Verdict::MATE,    3},
         {"T06_3ply_rook_battery",     "6skl/9/7S1/9/7R1/9/9/9/9 b G 1",      Verdict::MATE,    3},
         {"T07_3ply_avoid_uchifuzume", "7kl/9/7G1/9/9/9/9/9/9 b RP 1",        Verdict::MATE,    3},

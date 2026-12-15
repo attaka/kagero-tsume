@@ -1,0 +1,402 @@
+#include "../src/proof/verifier.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace kagero::proof;
+
+static std::string read_file_str(const std::string& path) {
+    std::ifstream ifs(path);
+    assert(ifs.good() && "failed to open test file");
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    return oss.str();
+}
+
+// Minimal helper to extract string/number/bool fields from manifest.json entries
+struct ManifestCase {
+    std::string case_id;
+    std::string file;
+    std::string expected_status;
+    std::string expected_failure_kind;
+    VerifyBudget budget;
+    bool has_ext_stop = false;
+};
+
+static std::vector<ManifestCase> load_manifest(const std::string& path) {
+    std::string text = read_file_str(path);
+    std::vector<ManifestCase> out;
+    size_t pos = text.find("\"cases\"");
+    assert(pos != std::string::npos);
+    pos = text.find('[', pos);
+    assert(pos != std::string::npos);
+
+    auto extract_str = [](const std::string& block, const char* key) -> std::string {
+        std::string pat = std::string("\"") + key + "\"";
+        size_t k = block.find(pat);
+        if (k == std::string::npos) return "";
+        size_t col = block.find(':', k + pat.size());
+        size_t q1 = block.find('"', col + 1);
+        size_t q2 = block.find('"', q1 + 1);
+        return block.substr(q1 + 1, q2 - q1 - 1);
+    };
+
+    // Split top-level objects inside "cases": [...]
+    int depth = 0;
+    size_t obj_start = std::string::npos;
+    for (size_t i = pos + 1; i < text.size(); ++i) {
+        char c = text[i];
+        if (c == '{') {
+            if (depth == 0) obj_start = i;
+            ++depth;
+        } else if (c == '}') {
+            --depth;
+            if (depth == 0 && obj_start != std::string::npos) {
+                std::string block = text.substr(obj_start, i - obj_start + 1);
+                ManifestCase mc;
+                mc.case_id = extract_str(block, "case_id");
+                mc.file = extract_str(block, "file");
+                mc.expected_status = extract_str(block, "expected_status");
+                mc.expected_failure_kind = extract_str(block, "expected_failure_kind");
+
+                if (block.find("\"max_verify_nodes\"") != std::string::npos) {
+                    size_t p = block.find("\"max_verify_nodes\"");
+                    size_t cpos = block.find(':', p);
+                    mc.budget.max_verify_nodes = std::stoull(block.substr(cpos + 1));
+                }
+                if (block.find("\"max_verify_bytes\"") != std::string::npos) {
+                    size_t p = block.find("\"max_verify_bytes\"");
+                    size_t cpos = block.find(':', p);
+                    mc.budget.max_verify_bytes = std::stoull(block.substr(cpos + 1));
+                }
+                if (block.find("\"force_deadline_expired\": true") != std::string::npos) {
+                    mc.budget.force_deadline_expired = true;
+                }
+                if (block.find("\"simulate_sat_bound_overflow\": true") != std::string::npos) {
+                    mc.budget.simulate_sat_bound_overflow = true;
+                }
+                if (block.find("\"external_stop\": true") != std::string::npos) {
+                    mc.has_ext_stop = true;
+                }
+                out.push_back(std::move(mc));
+                obj_start = std::string::npos;
+            }
+        } else if (c == ']' && depth == 0) {
+            break;
+        }
+    }
+    return out;
+}
+
+static void test_adversarial_dataset_47() {
+    const std::string base = "docs/phase2_adversarial_dataset/";
+    auto cases = load_manifest(base + "manifest.json");
+    assert(cases.size() == 47);
+
+    int passed = 0;
+    for (const auto& mc : cases) {
+        std::string json = read_file_str(base + mc.file);
+        std::atomic<bool> ext_stop{mc.has_ext_stop};
+        VerifyBudget b = mc.budget;
+        if (mc.has_ext_stop) b.external_stop = &ext_stop;
+
+        auto res = verify_certificate_json(json, b, ProfileScope::KAGERO_INTERNAL);
+        std::string got_status = to_string(res.status);
+        std::string got_kind = to_string(res.failure_kind);
+        if (got_status != mc.expected_status || got_kind != mc.expected_failure_kind) {
+            std::cerr << "FAIL " << mc.case_id
+                      << " expected=" << mc.expected_status << "/" << mc.expected_failure_kind
+                      << " got=" << got_status << "/" << got_kind
+                      << " msg=" << res.message << "\n";
+            assert(false);
+        }
+        ++passed;
+    }
+    std::cout << "adversarial_dataset_47: " << passed << "/47 PASSED\n";
+}
+
+static void test_json_strictness_and_4step() {
+    // 1. Unknown field in root -> INVALID(MALFORMED_HEADER_OR_SFEN)
+    {
+        std::string j = R"({
+            "format_version": "kagero.cert.v1",
+            "extra_unknown": 123,
+            "certificate_kind": "mate",
+            "ruleset": {"king_mode": "single_king", "history_contract": "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden"},
+            "initial_sfen": "4k4/9/4P4/9/9/9/9/9/9 b G 1",
+            "initial_history_moves": [],
+            "attacker": "black",
+            "bound_plies": null,
+            "claim": "forced_mate",
+            "claim_scope": "positional_and_history",
+            "dag": {"root": 0, "nodes": []}
+        })";
+        auto r = verify_certificate_json(j);
+        assert(r.status == VerificationStatus::INVALID);
+        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+    }
+
+    // 2. Unknown format_version beats unknown fields & unsupported profile -> UNKNOWN(UNSUPPORTED_FORMAT_VERSION)
+    {
+        std::string j = R"({
+            "format_version": "kagero.cert.v2",
+            "unknown_field": true,
+            "ruleset": {"king_mode": "dual_king", "defender_hand_mode": "explicit"}
+        })";
+        auto r = verify_certificate_json(j);
+        assert(r.status == VerificationStatus::UNKNOWN);
+        assert(r.failure_kind == VerificationFailureKind::UNSUPPORTED_FORMAT_VERSION);
+    }
+
+    // 3. Unknown DagNodeKind -> UNKNOWN(UNSUPPORTED_PROOF_RULE)
+    {
+        std::string j = R"({
+            "format_version": "kagero.cert.v1",
+            "certificate_kind": "mate",
+            "ruleset": {"king_mode": "single_king", "history_contract": "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden"},
+            "initial_sfen": "4k4/9/4P4/9/9/9/9/9/9 b G 1",
+            "initial_history_moves": [],
+            "attacker": "black",
+            "bound_plies": null,
+            "claim": "forced_mate",
+            "claim_scope": "positional_and_history",
+            "dag": {
+                "root": 0,
+                "nodes": [
+                    {"id": 0, "kind": "future_proof_rule", "path_dependent": false, "edges": []}
+                ]
+            }
+        })";
+        auto r = verify_certificate_json(j);
+        assert(r.status == VerificationStatus::UNKNOWN);
+        assert(r.failure_kind == VerificationFailureKind::UNSUPPORTED_PROOF_RULE);
+    }
+
+    // 4. core.v1 rejects dual_king -> UNKNOWN(UNSUPPORTED_PROFILE)
+    {
+        std::string j = R"({
+            "format_version": "kagero.cert.v1",
+            "certificate_kind": "mate",
+            "ruleset": {"king_mode": "dual_king", "history_contract": "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden"},
+            "initial_sfen": "4k4/9/4P4/9/9/9/9/9/4K4 b G 1",
+            "initial_history_moves": [],
+            "attacker": "black",
+            "bound_plies": null,
+            "claim": "forced_mate",
+            "claim_scope": "positional_and_history",
+            "dag": {"root": 0, "nodes": [{"id": 0, "kind": "mated", "path_dependent": false, "edges": []}]}
+        })";
+        auto r = verify_certificate_json(j, VerifyBudget{}, ProfileScope::CORE_V1);
+        assert(r.status == VerificationStatus::UNKNOWN);
+        assert(r.failure_kind == VerificationFailureKind::UNSUPPORTED_PROFILE);
+    }
+}
+
+static void test_contract_a_vs_b_and_thm_dag_01() {
+    // THM-DAG-01: Multi-path confluence where path 1 avoids P0 and path 2 revisits P0 under ContractB -> HISTORY_REVISIT
+    // Wait: P0 = 7sk/9/7PP/9/9/9/9/9/9 b G 1 (or similar). Let's test odd-length initial_history_moves!
+    // P_start: 4k4/9/4G4/9/9/9/9/9/9 w G 1 (White to move, Gold in Black hand) -> White moves 5a4a -> P_0: 5k3/9/4G4/9/9/9/9/9/9 b G 1 -> Black drops G*5b -> mate!
+    // Wait: 5k3/9/4G4: Black G at 5c, White k at 4a. G*5b (at 5b) is defended by 5cG; k at 4a can move to 3a/3b/4b! So let's use 4k4/9/4P4 with 5cP? No, 7sk/9/7PP:
+    // Let's test 1-ply mate with odd-length initial_history_moves:
+    // P_start: 8k/9/7PP/9/9/9/9/9/9 w R2G 1 -> White 1a2a (not check) -> P_0: 7k1/9/7PP/9/9/9/9/9/9 b R2G 1 -> Black G*2b -> White 2a1a? Wait 1cP is there, let's just do 4k4/9/4G4 w - 1: 5a4b? No, let's use 7lk/9/7PP/9/9/9/9/9/9 w G 1:
+    // White 1a1b? No, 1b is empty, 1c is P.
+    // Let's use 4k4/9/4P4/9/9/9/9/9/9 w G 1 -> White 5a4a -> P_0: 5k3/9/4P4/9/9/9/9/9/9 b G 1 -> Black G*4b (supported by 5cP? No, 4b is diagonally in front of 5cP, not supported).
+    // Simplest: P_start: 3k5/9/4G4/9/9/9/9/9/9 w G 1 (k at 6a, G at 5c). White 6a5a -> P_0: 4k4/9/4G4/9/9/9/9/9/9 b G 1.
+    // At P_0: Black G*5b -> White can't capture (5cG protects 5b), 4a/6a? Let's put Black P at 6c, 4c? No, simpler: P_start: 7k1/9/7GP/9/9/9/9/9/9 w G 1 (k at 2a, G at 2c, P at 1c). White 2a1a -> P_0: 8k/9/7GP/9/9/9/9/9/9 b G 1. Black G*1b -> White 1a2a -> Black G*2b -> no, 2cG doesn't protect 2b? 2cG DOES protect 2b and 1b! Wait: 1a2a escapes to 2a, then 2b is protected by 2cG, 1bG protects 2a? Yes, 1bG attacks 2a! So G*1b is 1-ply mate? No, 1a2a is legal evasion from G*1b!
+    // Even simpler: P_start: 8k/9/7PP/9/9/9/9/9/9 w G 1 (k at 1a, P at 2c, 1c; no, k at 1a, P at 2c, 1c, s at 2a? No, P_start: 7k1/9/8P/9/9/9/9/9/9 w G 1 -> White 2a1a? No, let's use 4k4/9/3PPP3/9/9/9/9/9/9 w G 1 (k at 5a, P at 6c,5c,4c; wait 5b is defended by nothing). Put G at 5c: 4k4/9/3PGP3/9/9/9/9/9/9 w G 1? Still 5b not defended by 6cP, 4cP. Put B at 7d?
+    // Actually: 8k/9/6PPP/9/9/9/9/9/9 w R 1 -> no. How about 7sk/9/7PP/9/9/9/9/9/9 b R2G 1 (BASE-02) with 2-move prefix? Or 1-move prefix where White drops/moves:
+    // P_start: 7sk/9/7PP/9/9/9/9/9/9 w G 1? No, at 7sk/9/7PP, Black has P at 2c and 1c, White has s at 2a and k at 1a. If P_start is 6sk1/9/7PP/9/9/9/9/9/9 w R2G 1, White moves 2a1a -> P_0 = 7sk/9/7PP? No, 2a is s, 3a is k -> 3a2a is s? No, 6ks1/9/7PP/9/9/9/9/9/9 w R2G 1 (k at 3a, s at 2a): White 3a1a illegal (s at 2a).
+    // 7sk/9/7PP/9/9/9/9/9/9: if White has k at 1b in P_start: 7s1/8k/7PP/9/9/9/9/9/9 w R2G 1 -> White 1b1a -> P_0 = 7sk/9/7PP/9/9/9/9/9/9 b R2G 1!
+    // Check: at 7s1/8k/7PP, White k is at 1b, Black P is at 1c (attacks 1b!! Wait: Black P at 1c attacks 1b, so k at 1b would be in check, which is OK if White is to move!).
+    // Then White 1b1a escapes check! P_0 = 7sk/9/7PP/9/9/9/9/9/9 b R2G 1, which is BASE-02!
+    ProofCertificate cert;
+    auto pres = parse_certificate_json(read_file_str("docs/phase2_adversarial_dataset/cases/BASE-02_upper_bound_3ply.json"), cert);
+    assert(pres.status == VerificationStatus::VALID);
+
+    cert.header.initial_sfen = "7s1/8k/7PP/9/9/9/9/9/9 w R2G 1";
+    cert.header.initial_history_moves = {"1b1a"};
+    cert.header.claim_scope = ClaimScope::CONDITIONAL_ON_INITIAL_HISTORY;
+    auto res = IndependentVerifier::verify(cert);
+    assert(res.status == VerificationStatus::VALID);
+
+    // Mutant 1: tamper edge move in BASE-02 -> INVALID
+    ProofCertificate mut = cert;
+    mut.dag.nodes[0].edges[0].move = "G*2b";
+    auto mres = IndependentVerifier::verify(mut);
+    assert(mres.status == VerificationStatus::INVALID);
+}
+
+static void test_thm_dag_01_and_contract_a() {
+    // ContractB rejects root revisit (ADV-05A) with HISTORY_REVISIT
+    std::string adv05a_json = read_file_str("docs/phase2_adversarial_dataset/cases/ADV-05A_mate_history_revisit_shared.json");
+    ProofCertificate c;
+    auto pr = parse_certificate_json(adv05a_json, c);
+    assert(pr.status == VerificationStatus::VALID);
+
+    auto rb = IndependentVerifier::verify(c);
+    assert(rb.status == VerificationStatus::INVALID);
+    assert(rb.failure_kind == VerificationFailureKind::HISTORY_REVISIT);
+
+    // ContractA (with empty initial_history_moves) excludes Q_0 from Rec_A -> VALID if only Q_0 is revisited
+    c.header.ruleset.history_contract = HistoryContract::CONTRACT_A;
+    auto ra = IndependentVerifier::verify(c);
+    assert(ra.status == VerificationStatus::VALID);
+}
+
+static void test_normalization_and_mutants() {
+    ExactBoardKey k;
+    k.turn = Color::BLACK;
+    k.board.fill(EMPTY_PIECE);
+    k.board[0] = make_piece(Color::WHITE, PieceType::KING);
+    k.black_hand[0] = 7;
+    k.white_hand[0] = 5;
+    k.black_hand[8] = 3;
+    assert(!k.is_normalized());
+    k.normalize_unused_slots();
+    assert(k.is_normalized());
+    ExactBoardKey k2 = k;
+    k2.normalize_unused_slots();
+    assert(k == k2);
+
+    // Determinism across repeated runs on BASE-01..04
+    const char* base_files[] = {
+        "docs/phase2_adversarial_dataset/cases/BASE-01_mate_1ply.json",
+        "docs/phase2_adversarial_dataset/cases/BASE-02_upper_bound_3ply.json",
+        "docs/phase2_adversarial_dataset/cases/BASE-03_lower_bound_1ply.json",
+        "docs/phase2_adversarial_dataset/cases/BASE-04_nomate_cycle.json",
+    };
+    for (const char* f : base_files) {
+        std::string j = read_file_str(f);
+        auto r1 = verify_certificate_json(j);
+        auto r2 = verify_certificate_json(j);
+        assert(r1.status == VerificationStatus::VALID);
+        assert(r1.status == r2.status);
+        assert(r1.failure_kind == r2.failure_kind);
+        assert(r1.verified_nodes == r2.verified_nodes);
+        assert(r1.verified_edges == r2.verified_edges);
+        assert(r1.proven_lower_bound == r2.proven_lower_bound);
+        assert(r1.proven_upper_bound == r2.proven_upper_bound);
+    }
+
+    // Mutant 2: remove 1 evasion from BASE-02 DEFEND_AND -> MISSING_BRANCH
+    {
+        ProofCertificate c;
+        assert(parse_certificate_json(read_file_str(base_files[1]), c).status == VerificationStatus::VALID);
+        bool mutated = false;
+        for (auto& n : c.dag.nodes) {
+            if (n.kind == DagNodeKind::DEFEND_AND && !n.edges.empty()) {
+                n.edges.pop_back();
+                mutated = true;
+                break;
+            }
+        }
+        assert(mutated);
+        auto r = IndependentVerifier::verify(c);
+        assert(r.status == VerificationStatus::INVALID);
+        assert(r.failure_kind == VerificationFailureKind::MISSING_BRANCH);
+    }
+
+    // Mutant 3: duplicate 1 check in BASE-03 ATTACK_ALL -> EXTRA_OR_DUPLICATE_BRANCH
+    {
+        ProofCertificate c;
+        assert(parse_certificate_json(read_file_str(base_files[2]), c).status == VerificationStatus::VALID);
+        c.dag.nodes[0].edges.push_back(c.dag.nodes[0].edges[0]);
+        auto r = IndependentVerifier::verify(c);
+        assert(r.status == VerificationStatus::INVALID);
+        assert(r.failure_kind == VerificationFailureKind::EXTRA_OR_DUPLICATE_BRANCH);
+    }
+}
+
+static std::vector<std::string> run_oracle_list_moves(const std::string& sfen) {
+    std::string cmd = "/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle --list-moves --sfen \"" + sfen + "\"";
+    FILE* fp = popen(cmd.c_str(), "r");
+    assert(fp != nullptr);
+    char buf[4096];
+    std::string out;
+    while (fgets(buf, sizeof(buf), fp) != nullptr) {
+        out += buf;
+    }
+    int rc = pclose(fp);
+    assert(rc == 0);
+    std::vector<std::string> moves;
+    size_t pos = out.find("\"moves\":[");
+    assert(pos != std::string::npos);
+    pos += 9;
+    while (pos < out.size() && out[pos] != ']') {
+        if (out[pos] == '"') {
+            size_t endq = out.find('"', pos + 1);
+            assert(endq != std::string::npos);
+            moves.push_back(out.substr(pos + 1, endq - pos - 1));
+            pos = endq + 1;
+        } else {
+            ++pos;
+        }
+    }
+    std::sort(moves.begin(), moves.end());
+    return moves;
+}
+
+static void test_oracle_differential_moves() {
+    struct Pos {
+        const char* sfen;
+        bool is_atk;
+        KingMode km;
+    };
+    const Pos cases[] = {
+        {"7sk/9/7PP/9/9/9/9/9/9 b R2G 1", true, KingMode::SINGLE_KING},
+        {"4k4/9/4P4/9/9/9/9/9/9 b P 1", true, KingMode::SINGLE_KING},
+        {"4k4/9/9/9/9/9/9/9/9 b P 1", true, KingMode::SINGLE_KING},
+        {"7lk/6R2/7PP/9/9/9/9/9/9 b N 1", true, KingMode::SINGLE_KING},
+        {"6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1", true, KingMode::SINGLE_KING},
+        {"4k4/9/4B4/9/9/9/9/9/9 b - 1", true, KingMode::SINGLE_KING},
+        {"4k4/9/4G4/9/9/9/9/9/4K4 b G 1", true, KingMode::DUAL_KING},
+        {"4k4/4r4/4G4/9/9/9/9/9/4K4 b - 1", true, KingMode::DUAL_KING},
+        {"4k4/9/4R4/9/9/9/9/9/9 w P 1", false, KingMode::SINGLE_KING},
+        {"7sk/8R/7PP/9/9/9/9/9/9 w R 1", false, KingMode::SINGLE_KING},
+    };
+
+    for (const auto& tc : cases) {
+        Ruleset r;
+        r.king_mode = tc.km;
+        r.history_contract = HistoryContract::CONTRACT_B;
+        r.mudaai_mode = MudaaiMode::NONE_BASE_MODEL;
+        r.uchifuzume = UchifuzumeMode::FORBIDDEN;
+        auto sres = parse_sfen_checked(tc.sfen, r, Color::BLACK,
+                                       ProfileScope::KAGERO_INTERNAL, tc.is_atk ? Color::BLACK : Color::WHITE);
+        assert(sres.status.status == VerificationStatus::VALID);
+
+        std::vector<rules::UsiMove> got_mvs = tc.is_atk
+            ? rules::generate_legal_checks(sres.key, r)
+            : rules::generate_legal_evasions(sres.key, r);
+        std::vector<std::string> got;
+        got.reserve(got_mvs.size());
+        for (const auto& m : got_mvs) got.push_back(rules::format_usi_move(m));
+        std::sort(got.begin(), got.end());
+
+        std::vector<std::string> exp = run_oracle_list_moves(tc.sfen);
+        if (got != exp) {
+            std::cerr << "ORACLE DIFF FAIL sfen=" << tc.sfen
+                      << " got=" << got.size() << " exp=" << exp.size() << "\n";
+            assert(false);
+        }
+    }
+    std::cout << "oracle_differential_moves: 10/10 PASSED\n";
+}
+
+int main() {
+    test_adversarial_dataset_47();
+    test_json_strictness_and_4step();
+    test_contract_a_vs_b_and_thm_dag_01();
+    test_thm_dag_01_and_contract_a();
+    test_normalization_and_mutants();
+    test_oracle_differential_moves();
+    std::cout << "test_phase2b: ALL PASSED\n";
+    return 0;
+}

@@ -123,6 +123,7 @@ struct VerifyBudget {
     uint64_t max_verify_bytes = 512ULL * 1024ULL * 1024ULL;
     double max_time_ms = 0.0; // <= 0 means unlimited
     bool force_deadline_expired = false;
+    bool simulate_sat_bound_overflow = false;
     std::atomic<bool>* external_stop = nullptr;
 };
 
@@ -432,7 +433,8 @@ inline SfenParseResult parse_sfen_checked(
     const std::string& sfen,
     const Ruleset& ruleset,
     Color expected_attacker,
-    ProfileScope scope = ProfileScope::KAGERO_INTERNAL) {
+    ProfileScope scope = ProfileScope::KAGERO_INTERNAL,
+    std::optional<Color> expected_turn_override = std::nullopt) {
     if (auto prof_err = check_ruleset_support(ruleset, scope);
         prof_err != VerificationFailureKind::NONE) {
         return {VerificationResult::make_failure(prof_err, "unsupported ruleset/profile"), {}};
@@ -561,8 +563,9 @@ inline SfenParseResult parse_sfen_checked(
     else if (side_str == "w" || side_str == "W") key.turn = Color::WHITE;
     else return malformed("invalid turn in SFEN");
 
-    if (key.turn != expected_attacker) {
-        return malformed("SFEN turn must match attacker");
+    const Color required_turn = expected_turn_override.value_or(expected_attacker);
+    if (key.turn != required_turn) {
+        return malformed("SFEN turn mismatch");
     }
 
     int explicit_black[8] = {};

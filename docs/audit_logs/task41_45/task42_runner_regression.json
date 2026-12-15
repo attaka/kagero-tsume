@@ -1,0 +1,216 @@
+{
+  "schema_version": "kagero.task42_runner_regression.v1",
+  "static_hygiene_audit": {
+    "active_gate_scripts_hardcoded_logic_shas": 0,
+    "all_active_scripts_check_reason": true,
+    "all_active_scripts_use_tempdir": true,
+    "scripts": [
+      {
+        "script": "adversarial_harness.py",
+        "active_gate_script": false,
+        "sha_hits": [],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": false,
+        "checks_reason_code": true
+      },
+      {
+        "script": "run_acceptance_gates.py",
+        "active_gate_script": true,
+        "sha_hits": [
+          {
+            "line": 304,
+            "kind": "cli_default_only",
+            "text": "ap.add_argument(\"--commit\", type=str, default=\"9a94a0a\")"
+          }
+        ],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": true,
+        "checks_reason_code": true
+      },
+      {
+        "script": "run_all_stages_audit.py",
+        "active_gate_script": false,
+        "sha_hits": [],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": false,
+        "checks_reason_code": false
+      },
+      {
+        "script": "run_mudaai_algo_audit.py",
+        "active_gate_script": false,
+        "sha_hits": [],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": false,
+        "checks_reason_code": false
+      },
+      {
+        "script": "run_runner_regression_suite.py",
+        "active_gate_script": false,
+        "sha_hits": [
+          {
+            "line": 23,
+            "kind": "hardcoded_in_logic",
+            "text": "COMMIT_OLD = \"9a94a0a\""
+          },
+          {
+            "line": 34,
+            "kind": "hardcoded_in_logic",
+            "text": "sha_pat = re.compile(r\"\\b(9a94a0a|5e590b6|d93fdc5|b4d88dc|4448421|dc3afcb)\\b\")"
+          },
+          {
+            "line": 128,
+            "kind": "hardcoded_in_logic",
+            "text": "forged_log = \"=== TASK-26/36: Comprehensive Strict JSON Adversarial Audit (9a94a0a, ASan/UBSan=CLEAN) ===\\n\""
+          },
+          {
+            "line": 133,
+            "kind": "comment_or_doc",
+            "text": "\"injected_fault\": f\"requested={req_sha}, log_reported=9a94a0a\","
+          },
+          {
+            "line": 138,
+            "kind": "comment_or_doc",
+            "text": "# FP-03: Commit isolation live test (9a94a0a vs 5e590b6 on run_strict_json_audit.py must yield distinct discrepancy sets!)"
+          }
+        ],
+        "hardcoded_logic_sha_count": 3,
+        "uses_isolated_tempdir": true,
+        "checks_reason_code": true
+      },
+      {
+        "script": "run_sakui_prototype_audit.py",
+        "active_gate_script": false,
+        "sha_hits": [],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": false,
+        "checks_reason_code": false
+      },
+      {
+        "script": "run_stage2b_mutations.py",
+        "active_gate_script": true,
+        "sha_hits": [],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": true,
+        "checks_reason_code": true
+      },
+      {
+        "script": "run_strict_json_audit.py",
+        "active_gate_script": true,
+        "sha_hits": [
+          {
+            "line": 173,
+            "kind": "cli_default_only",
+            "text": "ap.add_argument(\"--commit\", type=str, default=\"9a94a0a\")"
+          }
+        ],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": true,
+        "checks_reason_code": true
+      },
+      {
+        "script": "run_task25_survivors.py",
+        "active_gate_script": false,
+        "sha_hits": [
+          {
+            "line": 3,
+            "kind": "hardcoded_in_logic",
+            "text": "TASK-25: Standalone Discriminating Cases for the 3 Surviving Mutants on 9a94a0a:"
+          },
+          {
+            "line": 8,
+            "kind": "hardcoded_in_logic",
+            "text": "Hermetically extracts src/proof from fixed commit 9a94a0a via `git archive`"
+          },
+          {
+            "line": 28,
+            "kind": "hardcoded_in_logic",
+            "text": "[\"git\", \"-C\", \"/Users/ataka/kagero-tsume\", \"archive\", \"9a94a0a\", \"src/proof\"],"
+          }
+        ],
+        "hardcoded_logic_sha_count": 3,
+        "uses_isolated_tempdir": true,
+        "checks_reason_code": true
+      },
+      {
+        "script": "run_task37_mask_and_self_audit.py",
+        "active_gate_script": false,
+        "sha_hits": [
+          {
+            "line": 4,
+            "kind": "hardcoded_in_logic",
+            "text": "against fixed commits 9a94a0a (baseline) and 5e590b6 (fixed)."
+          },
+          {
+            "line": 109,
+            "kind": "cli_default_only",
+            "text": "ap.add_argument(\"--baseline\", type=str, default=\"9a94a0a\")"
+          }
+        ],
+        "hardcoded_logic_sha_count": 1,
+        "uses_isolated_tempdir": true,
+        "checks_reason_code": true
+      },
+      {
+        "script": "run_task38_39_mudaai_and_stage2c_2g.py",
+        "active_gate_script": false,
+        "sha_hits": [],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": false,
+        "checks_reason_code": false
+      },
+      {
+        "script": "run_task44_mudaai_math_audit.py",
+        "active_gate_script": false,
+        "sha_hits": [],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": false,
+        "checks_reason_code": false
+      },
+      {
+        "script": "run_task45_stage2e_2g_prototype.py",
+        "active_gate_script": false,
+        "sha_hits": [],
+        "hardcoded_logic_sha_count": 0,
+        "uses_isolated_tempdir": false,
+        "checks_reason_code": false
+      }
+    ]
+  },
+  "git_archive_reproducibility": {
+    "git_archive_head_reproducible": true,
+    "total_manifest_referenced_cases": 71,
+    "missing_in_git_archive": []
+  },
+  "false_pass_regression_suite": {
+    "total_regression_tests": 4,
+    "passed": 4,
+    "tests": [
+      {
+        "test_id": "FP-01_REASON_MISMATCH_FALSE_PASS_GUARD",
+        "injected_fault": "verdict_match=69/69, reason_match=68/69",
+        "gate_marked_pass": false,
+        "regression_pass": true
+      },
+      {
+        "test_id": "FP-02_COMMIT_SHA_MISMATCH_GUARD",
+        "injected_fault": "requested=5e590b6, log_reported=9a94a0a",
+        "mismatch_detected": true,
+        "regression_pass": true
+      },
+      {
+        "test_id": "FP-03_LIVE_COMMIT_ISOLATION_9a94a0a_VS_5e590b6",
+        "old_9a94a0a_dhm_fail": true,
+        "new_5e590b6_dhm_fail": false,
+        "old_9a94a0a_pd_fail": false,
+        "new_5e590b6_pd_fail": true,
+        "regression_pass": true
+      },
+      {
+        "test_id": "FP-04_STALE_CACHE_DETECTION_GUARD",
+        "injected_fault": "stale acceptance_report.json with fake APPROVE",
+        "stale_detected": true,
+        "regression_pass": true
+      }
+    ]
+  }
+}

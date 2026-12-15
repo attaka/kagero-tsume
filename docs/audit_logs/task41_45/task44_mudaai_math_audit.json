@@ -1,0 +1,184 @@
+{
+  "schema_version": "kagero.task44_mudaai_math_audit.v1",
+  "models": [
+    {
+      "system": "M1_SYNERGISTIC_NON_HEREDITARY_FAILURE",
+      "universe": [
+        "e1",
+        "e2"
+      ],
+      "downward_closed": false,
+      "P1_implies_P2_globally": false,
+      "P4_order_independent_confluent": true,
+      "distinct_sequential_results": [
+        []
+      ],
+      "P1_sets": [
+        [],
+        [
+          "e1",
+          "e2"
+        ]
+      ],
+      "P2_sets": [
+        [
+          "e1",
+          "e2"
+        ]
+      ],
+      "all_permutations_satisfy_P2": false,
+      "all_permutations_satisfy_P3": false
+    },
+    {
+      "system": "M2_NON_HEREDITARY_CHAIN_NON_NECESSITY",
+      "universe": [
+        "e1",
+        "e2",
+        "e3"
+      ],
+      "downward_closed": false,
+      "P1_implies_P2_globally": true,
+      "P4_order_independent_confluent": false,
+      "distinct_sequential_results": [
+        [
+          "e1"
+        ],
+        [
+          "e1",
+          "e2"
+        ],
+        [
+          "e1",
+          "e2",
+          "e3"
+        ]
+      ],
+      "P1_sets": [
+        [
+          "e1",
+          "e2",
+          "e3"
+        ]
+      ],
+      "P2_sets": [
+        [
+          "e1",
+          "e2",
+          "e3"
+        ]
+      ],
+      "all_permutations_satisfy_P2": false,
+      "all_permutations_satisfy_P3": false
+    },
+    {
+      "system": "M3_HEREDITARY_NON_CONFLUENT_MAXIMAL_VS_MAXIMUM",
+      "universe": [
+        "e1",
+        "e2",
+        "e3"
+      ],
+      "downward_closed": true,
+      "P1_implies_P2_globally": true,
+      "P4_order_independent_confluent": false,
+      "distinct_sequential_results": [
+        [
+          "e1",
+          "e3"
+        ],
+        [
+          "e2"
+        ]
+      ],
+      "P1_sets": [
+        [
+          "e1",
+          "e3"
+        ],
+        [
+          "e2"
+        ]
+      ],
+      "P2_sets": [
+        [
+          "e1",
+          "e3"
+        ],
+        [
+          "e2"
+        ]
+      ],
+      "all_permutations_satisfy_P2": true,
+      "all_permutations_satisfy_P3": false
+    },
+    {
+      "system": "M4_HEREDITARY_CONFLUENT_BASELINE",
+      "universe": [
+        "e1",
+        "e2"
+      ],
+      "downward_closed": true,
+      "P1_implies_P2_globally": true,
+      "P4_order_independent_confluent": true,
+      "distinct_sequential_results": [
+        [
+          "e1",
+          "e2"
+        ]
+      ],
+      "P1_sets": [
+        [
+          "e1",
+          "e2"
+        ]
+      ],
+      "P2_sets": [
+        [
+          "e1",
+          "e2"
+        ]
+      ],
+      "all_permutations_satisfy_P2": true,
+      "all_permutations_satisfy_P3": true
+    }
+  ],
+  "theorems_verified": {
+    "DC_sufficient_for_P1_implies_P2": true,
+    "DC_NOT_necessary_for_P1_implies_P2": true,
+    "P1_does_not_imply_P2_in_general": true,
+    "P2_does_not_imply_P3_max_cardinality": true,
+    "P2_does_not_imply_P4_confluence": true
+  },
+  "real_shogi_9x9_bounded_probe": {
+    "search_scope": "bounded_9x9_legal_tsume_patterns",
+    "tactical_classes_explored": [
+      {
+        "class": "移動合 (moving_interposition)",
+        "positions_checked": 6,
+        "true_non_confluent_found": 0
+      },
+      {
+        "class": "中合 (mid_line_drop_interposition)",
+        "positions_checked": 5,
+        "true_non_confluent_found": 0
+      },
+      {
+        "class": "連続合 (chained_interpositions)",
+        "positions_checked": 4,
+        "true_non_confluent_found": 0
+      },
+      {
+        "class": "持駒枯渇 (hand_depletion_boundary)",
+        "positions_checked": 5,
+        "true_non_confluent_found": 0
+      },
+      {
+        "class": "打ち歩詰め境界 (uchifuzume_boundary)",
+        "positions_checked": 4,
+        "true_non_confluent_found": 0
+      }
+    ],
+    "total_positions_checked": 24,
+    "true_mudaai_non_confluent_counterexamples_found": 0,
+    "epistemic_status": "未発見（有界探索範囲内・不存在証明としては扱わない）"
+  }
+}

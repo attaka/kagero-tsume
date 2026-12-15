@@ -1,0 +1,30 @@
+--- a/tests/adversarial/run_strict_json_audit.py
++++ b/tests/adversarial/run_strict_json_audit.py
+@@ -91,10 +91,17 @@
+         del o["dag"][k]
+         add_obj(f"SJ-MISS-DAG-{k}", "missing_field", o)
+ 
+-    for k in ["id", "kind", "path_dependent", "edges"]:
++    for k in ["id", "kind", "edges"]:
+         o = copy.deepcopy(VALID_BASE)
+         del o["dag"]["nodes"][0][k]
+         add_obj(f"SJ-MISS-NODE-{k}", "missing_field", o)
++    # Option A (post-GMN-00 ruling): path_dependent optional on MATE (VALID/NONE), mandatory on VLB (INVALID)
++    o_pd_mate = copy.deepcopy(VALID_BASE)
++    del o_pd_mate["dag"]["nodes"][0]["path_dependent"]
++    add_obj("SJ-MISS-NODE-path_dependent", "missing_field", o_pd_mate, "VALID", "NONE")
++    o_pd_vlb = json.loads((REPO_ROOT / "docs" / "phase2_adversarial_dataset" / "native_direct" / "NAT-BE-02_bound_exhausted_non_mated_d1.json").read_text(encoding="utf-8"))
++    del o_pd_vlb["dag"]["nodes"][0]["path_dependent"]
++    add_obj("SJ-MISS-NODE-VLB-path_dependent", "missing_field", o_pd_vlb, "INVALID", "MALFORMED_HEADER_OR_SFEN")
+ 
+     for k in ["move", "child"]:
+         o = copy.deepcopy(VALID_BASE)
+@@ -162,7 +169,7 @@
+     o = copy.deepcopy(VALID_BASE); o["certificate_kind"] = "value_upper_bound"; o["claim"] = "mate_upper_bound"; o["bound_plies"] = 4294967296; add_obj("SJ-BND-U32-OVERFLOW", "boundary_syntax", o)
+     o = copy.deepcopy(VALID_BASE); o["certificate_kind"] = "value_upper_bound"; o["claim"] = "mate_upper_bound"; o["bound_plies"] = 4294967295; add_obj("SJ-BND-U32-MAX-BOUND", "boundary_syntax", o)
+     o = copy.deepcopy(VALID_BASE); o["certificate_kind"] = "value_upper_bound"; o["claim"] = "mate_upper_bound"; o["bound_plies"] = 0; add_obj("SJ-BND-UB-ZERO", "boundary_syntax", o)
+-    o = copy.deepcopy(VALID_BASE); o["certificate_kind"] = "value_lower_bound"; o["claim"] = "mate_lower_bound"; o["bound_plies"] = 0; add_obj("SJ-BND-LB-ZERO", "boundary_syntax", o)
++    o_lb0 = json.loads((REPO_ROOT / "docs" / "phase2_adversarial_dataset" / "native_direct" / "NAT-BE-02_bound_exhausted_non_mated_d1.json").read_text(encoding="utf-8")); o_lb0["bound_plies"] = 0; add_obj("SJ-BND-LB-ZERO", "boundary_syntax", o_lb0, "VALID", "NONE")
+ 
+     return cases
+ 

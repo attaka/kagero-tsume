@@ -1,0 +1,162 @@
+{
+  "schema_version": "kagero.task43_45_stage2c_2g_prototype.v1",
+  "execution_layer": "REF-PROTOTYPE-ONLY (STRICTLY SEPARATED FROM KT IUT-PASS)",
+  "stage2cd_shared_defect_mutants": {
+    "total": 12,
+    "ref_killed": 12,
+    "kt_iut_verified": 0,
+    "mutants": [
+      {
+        "mutant_id": "M2C-01_GEN_VER_SHARED_UCHIFUZUME_BYPASS",
+        "target_stage": "Stage 2C (MATE Gen)",
+        "shared_defect_behavior": "KT_GEN+KT_VER=VALID(shared bug)",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/ILLEGAL_MOVE",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2C-02_GEN_EMITS_HISTORY_CYCLE_IN_MATE",
+        "target_stage": "Stage 2C (MATE Gen)",
+        "shared_defect_behavior": "KT_GEN+KT_VER=VALID(shared bug)",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/HISTORY_REVISIT",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2C-03_GEN_OMITS_DEFENDER_INTERPOSITION",
+        "target_stage": "Stage 2C (MATE Gen)",
+        "shared_defect_behavior": "KT_GEN+KT_VER=VALID(shared bug)",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/MISSING_BRANCH",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2C-04_GEN_SHARES_NODE_ACROSS_DIFF_HAND",
+        "target_stage": "Stage 2C (MATE Gen)",
+        "shared_defect_behavior": "KT_GEN+KT_VER=VALID(shared bug)",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/STATE_MISMATCH",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2C-05_GEN_EMITS_UNREACHABLE_GARBAGE_NODE",
+        "target_stage": "Stage 2C (MATE Gen)",
+        "shared_defect_behavior": "KT_GEN+KT_VER=VALID(shared bug)",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/UNREACHABLE_NODE",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2C-06_GEN_CONFLATES_UB_WITH_EXACT_MINIMAL",
+        "target_stage": "Stage 2C/2D (Min Integrator)",
+        "shared_defect_behavior": "KT_INTEGRATOR=EXACT(UB only)",
+        "independent_oracle_catch": "INDEP_ORACLE=UPPER_BOUND_ONLY",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2D-01_VLB_GEN_MARKS_MATED_AS_BOUND_EXHAUSTED",
+        "target_stage": "Stage 2D (VLB Gen)",
+        "shared_defect_behavior": "KT_GEN+KT_VER=VALID(shared bug)",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/INVALID_TERMINAL",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2D-02_VLB_GEN_SPOOF_PATH_DEPENDENT_FALSE",
+        "target_stage": "Stage 2D (VLB Gen)",
+        "shared_defect_behavior": "KT_GEN+KT_VER=VALID(shared bug)",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/PATH_DEPENDENT_SHARING",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2D-03_VLB_GEN_OFF_BY_ONE_D_VS_D_PLUS_1",
+        "target_stage": "Stage 2D (VLB Gen)",
+        "shared_defect_behavior": "KT_GEN=d_plus_1_claim",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/BOUND_VIOLATION",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2D-04_VLB_GEN_EMPTY_ATTACK_ALL_VACUOUS",
+        "target_stage": "Stage 2D (VLB Gen)",
+        "shared_defect_behavior": "KT_GEN+KT_VER=VALID(shared bug)",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/MISSING_BRANCH",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2D-05_VLB_GEN_SATBOUND_OVERFLOW_TO_INF",
+        "target_stage": "Stage 2D (VLB Gen)",
+        "shared_defect_behavior": "KT_GEN=Infinite(overflowed)",
+        "independent_oracle_catch": "INDEP_ORACLE=UNKNOWN/SAT_BOUND_OVERFLOW",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "M2D-06_MIN_INTEGRATOR_MISMATCHED_ROOT_SFEN",
+        "target_stage": "Stage 2C/2D (Min Integrator)",
+        "shared_defect_behavior": "KT_INTEGRATOR=EXACT(UB!=LB root)",
+        "independent_oracle_catch": "INDEP_ORACLE=INVALID/ROOT_MISMATCH",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      }
+    ]
+  },
+  "stage2eg_extended_mutants_mf15_20": {
+    "total": 6,
+    "ref_killed": 6,
+    "kt_iut_verified": 0,
+    "mutants": [
+      {
+        "mutant_id": "MF-15_MUDAAI_PROOF_ACCEPTS_NON_FUTILE_DROP",
+        "target_stage": "Stage 2E/Mudaai",
+        "ref_expected": "INVALID/MUDAAI_LENGTH_CHANGED",
+        "mut_observed": "VALID/NONE",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "MF-16_TT_REUSE_HISTORY_DEPENDENT_ENTRY",
+        "target_stage": "Stage 2F/TT",
+        "ref_expected": "INVALID/TT_HISTORY_POLLUTION",
+        "mut_observed": "VALID/NONE",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "MF-17_INFERIOR_HAND_LOOP_TO_NO_MATE",
+        "target_stage": "Stage 2E/2F/TT",
+        "ref_expected": "INVALID/UNSOUND_DOMINANCE_TRANSITIVITY",
+        "mut_observed": "VALID/NONE",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "MF-18_SAKUI_OMITS_VARIATION_COOK_PROOF",
+        "target_stage": "Stage 2G/Sakui",
+        "ref_expected": "INVALID/INCOMPLETE_VARIATION_COOK_CHECK",
+        "mut_observed": "VALID/NONE",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "MF-19_PARALLEL_1T_VS_8T_CANONICAL_DRIFT",
+        "target_stage": "Stage 2G/Parallel",
+        "ref_expected": "INVALID/PARALLEL_NON_DETERMINISTIC_REDUCTION",
+        "mut_observed": "VALID/NONE",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      },
+      {
+        "mutant_id": "MF-20_INTEROP_BRIDGE_SILENT_REPAIR",
+        "target_stage": "Stage 2F/Interop",
+        "ref_expected": "INVALID/BRIDGE_SILENT_REPAIR_FORBIDDEN",
+        "mut_observed": "VALID/NONE",
+        "ref_status": "REF-KILLED",
+        "kt_iut_status": "NOT_IMPLEMENTED_UNVERIFIED"
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+--- a/tests/adversarial/run_strict_json_audit.py
++++ b/tests/adversarial/run_strict_json_audit.py
+@@ -162,7 +162,7 @@
+     o = copy.deepcopy(VALID_BASE); o["certificate_kind"] = "value_upper_bound"; o["claim"] = "mate_upper_bound"; o["bound_plies"] = 4294967296; add_obj("SJ-BND-U32-OVERFLOW", "boundary_syntax", o)
+     o = copy.deepcopy(VALID_BASE); o["certificate_kind"] = "value_upper_bound"; o["claim"] = "mate_upper_bound"; o["bound_plies"] = 4294967295; add_obj("SJ-BND-U32-MAX-BOUND", "boundary_syntax", o)
+     o = copy.deepcopy(VALID_BASE); o["certificate_kind"] = "value_upper_bound"; o["claim"] = "mate_upper_bound"; o["bound_plies"] = 0; add_obj("SJ-BND-UB-ZERO", "boundary_syntax", o)
+-    o = copy.deepcopy(VALID_BASE); o["certificate_kind"] = "value_lower_bound"; o["claim"] = "mate_lower_bound"; o["bound_plies"] = 0; add_obj("SJ-BND-LB-ZERO", "boundary_syntax", o)
++    o_lb0 = json.loads((REPO_ROOT / "docs" / "phase2_adversarial_dataset" / "native_direct" / "NAT-BE-02_bound_exhausted_non_mated_d1.json").read_text(encoding="utf-8")); o_lb0["bound_plies"] = 0; add_obj("SJ-BND-LB-ZERO", "boundary_syntax", o_lb0, "VALID", "NONE")
+ 
+     return cases
+ 

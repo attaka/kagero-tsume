@@ -25,12 +25,14 @@
             "move": "G*5b",
             "child": 1
           }
-        ]
+        ],
+        "path_dependent": false
       },
       {
         "id": 1,
         "kind": "mated",
-        "edges": []
+        "edges": [],
+        "path_dependent": false
       }
     ]
   },

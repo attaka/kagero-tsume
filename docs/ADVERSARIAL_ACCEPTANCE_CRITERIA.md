@@ -1,86 +1,106 @@
-# ADVERSARIAL_ACCEPTANCE_CRITERIA — Phase 2 証明基盤 敵対的受入基準（v2）
+# ADVERSARIAL_ACCEPTANCE_CRITERIA — Phase 2 証明基盤 敵対的受入基準（v3）
 
-- **担当**: GMN-04（独立反例探索・敵対的テスト設計）
-- **対象**: Phase 2 正式仕様凍結後の `IndependentVerifier`（独立検証器）および `kagero_tsume`（Phase 2 証明書出力対応ソルバー）
-- **適用前提**: Phase 2-ADV-v2 監査要件 1〜7（特に要件 5 並列探索の受入条件修正および要件 7 期待値の 3 段階分類）をすべて反映。
+- **作成担当**: GMN-04（独立反例探索・敵対的テスト設計）
+- **対象**: Phase 2 正式仕様凍結後の `IndependentVerifier`（独立検証器）および `kagero_tsume`（Phase 2 証明書出力対応ソルバー・1T/2T/4T/8T）
+- **改訂履歴**:
+  - v2: 並列探索の証人多様性許容、3 段階成熟度ゲート導入
+  - **v3（Phase 2-ADV-v3）**: 61 ケース（`manifest.json` v3、変異テスト補填 3 件追加）、参照検証と実装検証の厳格分離・3 区分集計（確定一致／確定矛盾／比較不能）、1T・2T・4T・8T 並列受入基準、証人単位属性と作品全体数学属性の分離を強化。
 
 ---
 
-## 1. 証明書検証器（`IndependentVerifier`）の受入基準
+## 1. 参照検証成功と実装検証成功の分離および集計規約（TASK-02）
 
-`docs/phase2_adversarial_dataset/manifest.json`（v2、全 58 ケース）を対象に、`tests/adversarial/adversarial_harness.py` または `tests/adversarial/verifier_adversarial_test_skeleton.cpp`（`KAGERO_PROOF_LINKED=1` 結合ビルド）を実行し、以下をすべて満たすこと。
+テストハーネス（`tests/adversarial/adversarial_harness.py`）は、以下を厳格に区別して報告しなければならない。
+
+1. **検証対象の明示分離**:
+   - **`REFERENCE_VERIFIER`（`--mode reference`）**: GMN-04 独立 Python 参照検証器によるフィクスチャ整合性確認。**被検証実装（`src/`）の合格を意味しない**。
+   - **`IMPLEMENTATION_UNDER_TEST`（`--mode cli` または C++ `KAGERO_PROOF_LINKED=1`）**: 実際の Phase 2 `IndependentVerifier` / `kagero_tsume` バイナリに対する正式受入検証。
+2. **正式仕様合格への非混入原則**:
+   - `spec_maturity == "confirmed"`（52 件）のみを **`[FORMAL GATE]`** として正式仕様合格率に計上する。
+   - `provisional`（8 件）および `open`（1 件: `ADV-05F`）は **`[NON-FORMAL]`**（参考一致数 `MATCH/DIFF`）として分離表示し、**正式仕様への合格数へ合算しない**。
+   - CLI モードで実行できない予算注入ケース（`ADV-10A`〜`10D`）は `PASS` に水増しせず `incomparable` として計上する（ユニットテスト API 結合側で必ず検証する）。
+3. **結果の 3 区分個別集計**:
+   - **`definite_agreement`（確定一致）**: 確定期待値（`VALID`/`INVALID`）と確定出力が一致。
+   - **`definite_contradiction`（確定矛盾）**: 確定期待値と確定出力が矛盾（特に `INVALID` 期待に対し `VALID` を返す偽受入は即座に **CRITICAL DEFECT**）。
+   - **`incomparable`（比較不能）**: 予算枯渇・未対応プロファイルによる `UNKNOWN`、仕様未決（`open`）、または実行境界による未評価。
+
+---
+
+## 2. 証明書検証器（`IndependentVerifier`）の受入基準（全 61 ケース）
+
+`docs/phase2_adversarial_dataset/manifest.json`（v3、全 61 ケース）を対象に以下を必須とする。
 
 | ゲート区分 | 対象ケース数 | 合格条件 | 違反時の重大度 |
 |---|---|---|---|
-| **G-CERT-1 (`confirmed`)** | 49 件（正常系 4 + 異常系 45） | **49/49 全件一致**（`status`, `failure_kind`, CLI `exit_code`, 正常系 `derived_plies`） | **BLOCKER（マージ不可）** |
-| **G-CERT-2 (`provisional`)** | 8 件 | 仕様凍結時に確定した期待値に対し **8/8 全件一致**（凍結前は差分レポート出力） | **SPEC-FREEZE GATE** |
-| **G-CERT-3 (`open`)** | 1 件（`ADV-05F`） | `OPEN-01`（`GAP-02`）の裁定確定後に期待値を固定し **1/1 一致** | **SPEC-DECISION REQUIRED** |
-| **G-CERT-4（偽受入ゼロ）** | 全異常系 52 件中 `expected_status=INVALID` の 48 件 | **1 件たりとも `VALID` を返さないこと**（`failure_kind` が未凍結差分でずれても `VALID` 誤受入は即座に重大欠陥） | **CRITICAL（健全性破壊）** |
-| **G-CERT-5（予算停止分離）** | `ADV-10A`〜`10D`（4 件） | 予算・期限・外部停止時に必ず `UNKNOWN`（exit code 2）を返し、`INVALID` や `VALID` へ誤分類しないこと | **BLOCKER** |
-| **G-CERT-6（破損入力安全性）** | `ADV-11F`〜`11I`（4 件） | 切断 JSON・重複 ID・整数オーバーフロー・負数入力でクラッシュ／UB／無限ループせず `INVALID`（exit code 1）を返すこと | **BLOCKER** |
+| **G-CERT-1 (`confirmed`)** | **52 件**（正常系 4 + 異常系・予算 48） | **52/52 全件一致**（`status`, `failure_kind`, CLI `exit_code`, 正常系 `derived_plies`） | **BLOCKER（マージ不可）** |
+| **G-CERT-2 (`provisional`)** | 8 件 | 仕様凍結時に GMN-00 が確定した期待値に対し 8/8 一致（凍結前は非合算・差分監視） | **SPEC-FREEZE GATE** |
+| **G-CERT-3 (`open`)** | 1 件（`ADV-05F`） | `OPEN-01`（`GAP-02`）裁定確定後に期待値を固定し 1/1 一致（凍結前は `incomparable`） | **SPEC-DECISION REQUIRED** |
+| **G-CERT-4（偽受入ゼロ）** | `expected_status=INVALID` の全 51 件 | **1 件たりとも `VALID` を返さないこと**（健全性絶対条件） | **CRITICAL DEFECT** |
+| **G-CERT-5（予算停止分離）** | `ADV-10A`〜`10D`（4 件） | 予算・期限・外部停止時に必ず `UNKNOWN`（exit code 2）を返すこと（`INVALID`/`VALID` 誤分類禁止） | **BLOCKER** |
+| **G-CERT-6（破損・異常入力安全性）** | `ADV-11F`〜`11J`（5 件） | 切断 JSON・重複 ID・`2^32` 超過・負数・40 枚超過 SFEN でクラッシュ／UB なく `INVALID`（exit code 1）を返すこと | **BLOCKER** |
+| **G-CERT-7（変異検出耐性）** | `MUTATION_TEST_MATRIX.md` 全 27 変異体 | 単一欠陥検証器 27 種すべてが 61 ケースによって検出（KILLED）されること | **AUDIT GATE** |
 
 ---
 
-## 2. ソルバー単体（`kagero_tsume` 1T）の受入基準
+## 3. ソルバー単体（`kagero_tsume` 1T）の受入基準
 
-`docs/phase2_adversarial_dataset/solver_scenarios.json`（v2、`SOL-01`〜`SOL-10`）および `cross_oracle_results.json`（17 ユニーク SFEN）を対象とし、以下を必須とする。
+`docs/phase2_adversarial_dataset/solver_scenarios.json`（`SOL-01`〜`SOL-10`）および `cross_oracle_results.json`（17 ユニーク SFEN）に対し、以下を必須とする。
 
-1. **確定判定の独立検証必須（Certificate-Backed Verdict）**:
-   - ソルバーが `MATE` または `NO_MATE` を返却する場合、必ず対応する証明書（`MateCertificate` / `ValueUpperBoundCertificate` + `ValueLowerBoundCertificate` / `NoMateCertificate`）を出力し、かつ `IndependentVerifier` で **`VALID`** となること。
-   - 証明書を生成できない、または検証が `INVALID`/`UNKNOWN` となった場合は、ソルバーの最終判定を必ず **`UNKNOWN`** へ安全降格すること。
-2. **オラクル無矛盾（Zero Oracle Contradiction）**:
-   - GMN-02 独立参照オラクル（`tsume_oracle`）が `MATE` を確定した局面で `NO_MATE` を返さないこと、およびオラクルが `UNBOUNDED_NO_MATE` を確定した局面で `MATE` を返さないこと。
-3. **最短性証明の厳格性（`SOL-08`）**:
-   - `shortest=YES`（`strict_mate_exact`）を主張する場合、空の `initial_history_moves` 下で `ValueUpperBound(U=k)` と `ValueLowerBound(d=k-2)` の双方が独立検証 `VALID` であること（1手詰は `U=1` のみ）。
-4. **証明駒・反証駒の健全性（`SOL-01`〜`SOL-03`）**:
-   - 不使用持駒が玉方合駒を封じる局面ペア（`SFEN_PH_MATE` vs `SFEN_PH_NOMATE`、`T33` ペア）で、`MATE` と `NO_MATE` が互いに誤波及しないこと。
-5. **劣勢持駒ループカットの安全降格（`SOL-04`）**:
-   - 劣勢持駒ループカットを `REPETITION` 葉や後退辺へ変換してはならない。位置不変 `NoMateCertificate` へ還元不能な場合は `UNKNOWN` へ安全降格すること。
-6. **探索打ち切りと不詰みの分離（`SOL-09`, `SOL-10`）**:
-   - `--nodes 2` や `--max-depth 3`（5手詰に対して）など予算・深さ打ち切り発生時は `UNKNOWN`（または有界下界のみ）とし、無制限 `NO_MATE` や未検証 `MATE` を出力しないこと。
+1. **証明書裏付け必須（Certificate-Backed Verdict）**: `MATE` / `NO_MATE` を返却する場合、対応証明書を出力し `IndependentVerifier` で `VALID` となること。抽出不能・検証失敗・予算枯渇時は必ず `UNKNOWN` へ安全降格する。
+2. **オラクル無矛盾**: GMN-02 `tsume_oracle` の確定判定（`MATE` vs `UNBOUNDED_NO_MATE`）と矛盾ゼロ。
+3. **最短性証明の厳格性（`SOL-08`, `BLK-01`）**: `strict_mate_exact`（`shortest=YES`）は空 `initial_history_moves` 下で `U=k` かつ `d=k-2`（1 手詰は `U=1`）の双方が `VALID` のときのみ許可。
+4. **証明駒・反証駒健全性（`SOL-01`〜`SOL-03`）**: 不使用持駒が玉方合駒を封じるペア（`SFEN_PH_MATE`/`NOMATE`, `T33` ペア）で `MATE`/`NO_MATE` の誤波及ゼロ。
+5. **劣勢持駒カット非混入（`SOL-04`, `AD-06`）**: `hand_ge` カット依存候補を `REPETITION` 葉・後退辺へ変換せず、厳密再構築または `UNKNOWN` 降格とする。
+6. **探索打ち切りと不詰みの分離（`SOL-09`, `SOL-10`）**: ノード・時間・深さ打ち切り時は `UNKNOWN`（または有界下界のみ）とし、無制限 `NO_MATE` や未検証 `MATE` を出力しない。
 
 ---
 
-## 3. 並列探索の受入基準（Phase 2-ADV-v2 要件 5 改訂版）
+## 4. 並列探索（1T・2T・4T・8T）の受入基準強化（TASK-04）
 
-`SOL-11` および `SOL-12`（1T vs 4T などのマルチスレッド比較）において、並列探索固有の非決定性（探索順序・TT 競合による証人選択の揺らぎ）を正当に許容しつつ、**証明健全性のみを厳格に強制する**ため、受入条件を以下の通り改訂する。
+並列探索の受入評価では、**作品全体の数学的属性（Problem-Level Mathematical Invariants）** と **個別実行が返した証人単位の属性（Witness-Level / Search-Execution Attributes）** を厳密に分離する。
 
-### 3.1 要求しない項目（不一致を許容）
+### 4.1 作品全体の数学的属性 vs 証人単位の属性
 
-| 項目 | 許容理由（実測根拠） |
-|---|---|
-| **PV（詰み手順・作意以外の別詰手順）の一致** | 並列探索では複数の合法詰み手順のうち最初に証明完了した証人（witness）が選ばれるため。 |
-| **駒余り（`surplus` / `surplus_r`）の一致** | 実測根拠（`SOL-11` `T06`）: Phase 1 にて 1T は `MATE(3, shortest=YES, surplus=YES, r=1, PV: G*2b 3a2b 2c2b+)`、4T は `MATE(3, shortest=YES, surplus=NO, r=0, PV: G*3b 3a3b 2c2b+)` を返却。双方とも正当な 3 手最短詰みであり健全性に問題はない。 |
-| **未最短証明の `derived_plies` の一致** | `--shortest` 無効時や上界のみ確定時は、最短より長い合法詰み証明（例: 3手詰局面に対する 5 手詰証明）が返り得るため。 |
-| **予算制約下での `UNKNOWN` と確定判定（`MATE`/`NO_MATE`）の差異** | 同一 `--nodes` / 時間上限下でもスレッド数により到達探索領域が変わるため、`1T=UNKNOWN, 4T=MATE`（または逆）は許容する。 |
+| 区分 | 属性 | 数学的性質 | 1T / 2T / 4T / 8T 間の一致要件 |
+|---|---|---|---|
+| **作品全体の数学的属性**<br>（ルール契約・局面で一意に決まる） | 詰み存在性（`MATE` vs `NO_MATE`） | 決定論的真偽値（一意） | **矛盾絶対禁止**（いずれか 2 構成間で `MATE` vs `NO_MATE` が出れば **CRITICAL DEFECT**） |
+| | 最短強制詰み手数 $L^*(P_0)$ | 最小値（一意） | **双方（または複数構成）が `shortest_proven=true` を証明した場合、最短手数は完全一致必須** |
+| | 出力証明書の独立検証結果 | 論理的健全性 | **確定判定を出した全構成（1T/2T/4T/8T）の全証明書が `IndependentVerifier` で `VALID` 必須** |
+| **証人単位・探索実行の属性**<br>（同値な合法解や探索順序に依存し非一意） | 詰み手順 PV（作意以外の別詰手順・余詰証人） | 複数存在し得る | **一致を要求しない**（任意合法証人を許容） |
+| | 証人の駒余り（`surplus` / `surplus_r`） | 選択した証人依存（例: `T06` で 1T `surplus=YES` vs 4T `surplus=NO`） | **一致を要求しない**（※作品全体の「駒余りなし解の存在」は別命題であり Phase 4 領域） |
+| | 探索順序・展開ノード数・TT ヒット率 | スレッド競合・スケジューリング依存 | **一致を要求しない** |
+| | 未確定上界・未最短証明の `derived_plies` | 最短未満の任意上界（$U \ge L^*$） | **一致を要求しない**（ただし各証明書の `derived_plies >= L^*` は数学的帰結として必ず成立） |
+| | 予算制約下での `UNKNOWN` vs 確定判定 | 同一ノード/時間上限下の到達範囲差 | **差異を許容**（`incomparable` として集計） |
 
-### 3.2 必須条件（1 件でも違反すれば FAIL）
+### 4.2 スレッド構成マトリクス（1T・2T・4T・8T）必須チェック項目
 
-| 条件 ID | 必須要件 | 違反時の重大度 |
+同一局面・同一ルール契約下で `threads ∈ {1, 2, 4, 8}` を実行し、全ペア $(t_i, t_j)$ について以下を自動検証する。
+
+| 条件 ID | 必須受入条件（1T / 2T / 4T / 8T 全構成） | 違反時の重大度 |
 |---|---|---|
-| **PAR-01（確定判定の無矛盾）** | 同一局面・同一ルール契約下で、あるスレッド構成が `MATE`、別のスレッド構成が `NO_MATE` を返してはならない。 | **CRITICAL DEFECT（即座に不合格）** |
-| **PAR-02（全確定証明書の独立検証成功）** | `1T`, `4T` いずれの構成であっても、確定判定（`MATE` または `NO_MATE`）を返した実行が出力する証明書は、すべて `IndependentVerifier` で **`VALID`** であること。 | **CRITICAL DEFECT** |
-| **PAR-03（双方最短証明時の最短手数一致）** | 比較対象の双方（例: 1T と 4T）が `MATE` かつ `shortest_proven=true`（`strict_mate_exact`）を証明した場合、双方の `derived_plies`（最短手数）は**完全一致**すること。 | **CRITICAL DEFECT** |
-| **PAR-04（ProofStore eviction 耐性）** | 並列探索中の ProofStore / TT eviction やスレッド間競合によって欠損ノード・範囲外 ID・循環参照を含む壊れた証明書を出力しないこと（再構築不能なら `UNKNOWN` 降格）。 | **BLOCKER** |
+| **PAR-01** | **確定判定の矛盾ゼロ**: $\neg\exists i,j.\; (\text{verdict}(t_i)=\text{MATE} \land \text{verdict}(t_j)=\text{NO\_MATE})$ | **CRITICAL DEFECT** |
+| **PAR-02** | **証明書の不正受理ゼロ**: $\forall i.\; \text{verdict}(t_i) \in \{\text{MATE}, \text{NO\_MATE}\} \implies \text{Verify}(\text{cert}(t_i)) = \text{VALID}$ | **CRITICAL DEFECT** |
+| **PAR-03** | **最短性の矛盾ゼロ**: $\forall i,j.\; (\text{shortest\_proven}(t_i) \land \text{shortest\_proven}(t_j)) \implies \text{plies}(t_i) = \text{plies}(t_j)$ | **CRITICAL DEFECT** |
+| **PAR-04** | **上界と最短手数の順序整合**: ある構成 $t_i$ が最短 $L^*$ を証明し、別構成 $t_j$ が未最短上界 $U$ を証明した場合、必ず $U \ge L^*$（$U < L^*$ は最短性破壊ゆえ **CRITICAL DEFECT**） | **CRITICAL DEFECT** |
+| **PAR-05** | **並行 ProofStore / TT eviction 耐性**: 2T/4T/8T の並行書換・eviction 下で破損 DAG（範囲外 ID・循環・欠落分岐）を絶対に出力せず、再構築不能時は `UNKNOWN` へ安全降格する | **BLOCKER** |
+| **PAR-06** | **TSan / ASan クリーン**: 1T・2T・4T・8T 全構成でデータ競合・メモリ不正アクセス 0 件 | **BLOCKER** |
 
 ---
 
-## 4. 受入テスト実行コマンド標準
+## 5. 標準実行コマンド
 
 ```bash
-# 1. Python 独立参照ハーネス（全 58 ケース・3分類別レポート）
+# 1. 参照検証（独立オラクル確認・実装検証ではない）
 python3 tests/adversarial/adversarial_harness.py \
   --manifest docs/phase2_adversarial_dataset/manifest.json \
-  --mode reference \
-  --strict-all
+  --mode reference --strict-all
 
-# 2. 将来の Phase 2 独立検証器 CLI 結合テスト（例）
+# 2. 実装検証（Phase 2 IndependentVerifier CLI 結合後・confirmed 52件ゲート）
 python3 tests/adversarial/adversarial_harness.py \
   --manifest docs/phase2_adversarial_dataset/manifest.json \
-  --mode cli \
-  --verifier-bin /path/to/kagero_verify
+  --mode cli --binary /path/to/kagero_tsume
 
-# 3. C++20 独立受入テストスケルトン（仕様凍結前: KAGERO_PROOF_LINKED=0）
+# 3. C++20 独立受入テストスケルトン
 c++ -std=c++20 -O2 -Wall -Wextra -DKAGERO_PROOF_LINKED=0 \
   tests/adversarial/verifier_adversarial_test_skeleton.cpp -o /tmp/adv_skeleton
 /tmp/adv_skeleton docs/phase2_adversarial_dataset/manifest.json

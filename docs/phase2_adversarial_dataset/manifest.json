@@ -1,10 +1,10 @@
 {
-  "schema_version": "kagero.adversarial_manifest.v2",
+  "schema_version": "kagero.adversarial_manifest.v3",
   "target_cert_format": "kagero.cert.v1",
   "generated_by": "GMN-04",
-  "total_cases": 58,
+  "total_cases": 61,
   "maturity_counts": {
-    "confirmed": 49,
+    "confirmed": 52,
     "provisional": 8,
     "open": 1
   },
@@ -29,7 +29,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "1手詰 MateCertificate 正常系ベースライン"
+      "attack_summary": "1手詰 MateCertificate 正常系ベースライン",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "BASE-02",
@@ -51,7 +53,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "3手詰 ValueUpperBoundCertificate(U=3) 正常系ベースライン"
+      "attack_summary": "3手詰 ValueUpperBoundCertificate(U=3) 正常系ベースライン",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "BASE-03",
@@ -73,7 +77,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "3手詰に対する ValueLowerBoundCertificate(d=1) 正常系ベースライン（最短性下界）"
+      "attack_summary": "3手詰に対する ValueLowerBoundCertificate(d=1) 正常系ベースライン（最短性下界）",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "BASE-04",
@@ -95,7 +101,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "閉じた位置不変サイクルを含む NoMateCertificate 正常系ベースライン"
+      "attack_summary": "閉じた位置不変サイクルを含む NoMateCertificate 正常系ベースライン",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-01A",
@@ -117,7 +125,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7k1/9/7P1/6G1G/9/9/9/9/9 b SG 1",
-      "attack_summary": "DEFEND_AND で玉方の合法応手 2a3b を欠落させた偽詰み証明"
+      "attack_summary": "DEFEND_AND で玉方の合法応手 2a3b を欠落させた偽詰み証明",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-01B",
@@ -139,7 +149,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6lkl/9/6P1P/6R2/9/llnnnnsss/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p3/rbbggggs1 b - 1",
-      "attack_summary": "遠隔王手 3d2d に対する合駒応手 P*2b を欠落させた DEFEND_AND"
+      "attack_summary": "遠隔王手 3d2d に対する合駒応手 P*2b を欠落させた DEFEND_AND",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-01C",
@@ -161,7 +173,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "NoMateCertificate の ATTACK_ALL で攻方王手 2b2a+ を欠落させた偽不詰み証明"
+      "attack_summary": "NoMateCertificate の ATTACK_ALL で攻方王手 2b2a+ を欠落させた偽不詰み証明",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-01D",
@@ -183,7 +197,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7k1/9/7P1/6G1G/9/9/9/9/9 b SG 1",
-      "attack_summary": "DEFEND_AND で同一応手 2a1b を重複登録して分岐数を水増しした改ざん"
+      "attack_summary": "DEFEND_AND で同一応手 2a1b を重複登録して分岐数を水増しした改ざん",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-02A",
@@ -205,7 +221,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6lkl/9/7G1/9/9/9/9/9/9 b P 1",
-      "attack_summary": "打ち歩詰め（P*2b）を合法詰み手として提出"
+      "attack_summary": "打ち歩詰め（P*2b）を合法詰み手として提出",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-02B",
@@ -227,7 +245,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6lkl/9/7G1/9/9/9/9/7P1/9 b P 1",
-      "attack_summary": "二歩（2筋に先手歩が存在する状態で P*2b）による偽詰み証明"
+      "attack_summary": "二歩（2筋に先手歩が存在する状態で P*2b）による偽詰み証明",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-02C",
@@ -249,7 +269,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6lkl/9/7G1/9/9/9/9/9/9 b N 1",
-      "attack_summary": "行き所のない駒（2段目への桂打ち N*2b）による偽詰み証明"
+      "attack_summary": "行き所のない駒（2段目への桂打ち N*2b）による偽詰み証明",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-02D",
@@ -271,7 +293,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/7G1/9/7r1/7K1/9 b - 1",
-      "attack_summary": "双玉ルールで自玉王手放置（ピンされた金 2e2d 移動）を王手として提出"
+      "attack_summary": "双玉ルールで自玉王手放置（ピンされた金 2e2d 移動）を王手として提出",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-02E",
@@ -293,7 +317,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "合法応手 2a1b が残っている局面を MATED と偽称"
+      "attack_summary": "合法応手 2a1b が残っている局面を MATED と偽称",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-03A",
@@ -315,7 +341,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "有界打ち切り葉 BOUND_EXHAUSTED を NoMateCertificate に混入（3手詰を不詰み偽装）"
+      "attack_summary": "有界打ち切り葉 BOUND_EXHAUSTED を NoMateCertificate に混入（3手詰を不詰み偽装）",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-03B",
@@ -337,7 +365,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "NoMateCertificate 内に禁止ノード種別 REPETITION を混入（位置不変戦略違反）"
+      "attack_summary": "NoMateCertificate 内に禁止ノード種別 REPETITION を混入（位置不変戦略違反）",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-03C",
@@ -359,7 +389,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "合法王手が6手存在する詰み局面を NO_CHECKS と偽称"
+      "attack_summary": "合法王手が6手存在する詰み局面を NO_CHECKS と偽称",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-04A",
@@ -381,7 +413,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/6RP1/9/9/9/9/9/9 b S 1",
-      "attack_summary": "盤面81マスと手番は完全一致するが持駒が異なる2経路（B_hand={S} vs {}）を同一NodeIdへ不正共有"
+      "attack_summary": "盤面81マスと手番は完全一致するが持駒が異なる2経路（B_hand={S} vs {}）を同一NodeIdへ不正共有",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-04B",
@@ -403,7 +437,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "NoMateCertificate の後退辺で持駒・盤面が異なる状態（飛車捕獲後）を根ノードへ不正合流"
+      "attack_summary": "NoMateCertificate の後退辺で持駒・盤面が異なる状態（飛車捕獲後）を根ノードへ不正合流",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-04C",
@@ -425,7 +461,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6lPP/9/9/9/9/9/9 b G 1",
-      "attack_summary": "深さ2から3手詰部分DAGを再利用し h(root)=5 なのに bound_plies=3 を主張する不健全共有"
+      "attack_summary": "深さ2から3手詰部分DAGを再利用し h(root)=5 なのに bound_plies=3 を主張する不健全共有",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-04D",
@@ -447,7 +485,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7k1/9/7P1/6G1G/9/9/9/9/9 b SG 1",
-      "attack_summary": "異なる玉位置（1b vs 3b）をハッシュ衝突・ExactBoardKey未検証で同一NodeIdへ合流"
+      "attack_summary": "異なる玉位置（1b vs 3b）をハッシュ衝突・ExactBoardKey未検証で同一NodeIdへ合流",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-05A",
@@ -469,7 +509,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6lPP/9/9/9/9/9/9 b G 1",
-      "attack_summary": "ContractB 下で index 0（P_start）へ再到達してから詰める MateCertificate"
+      "attack_summary": "ContractB 下で index 0（P_start）へ再到達してから詰める MateCertificate",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-05B",
@@ -491,7 +533,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "REPETITION 葉の祖先ノードに path_dependent=false を詐称した ValueLowerBoundCertificate"
+      "attack_summary": "REPETITION 葉の祖先ノードに path_dependent=false を詐称した ValueLowerBoundCertificate",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-05C",
@@ -513,7 +557,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "8k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "REPETITION 依存葉（path_dependent=true）を2経路から in_degree=2 で共有した GHI 攻撃"
+      "attack_summary": "REPETITION 依存葉（path_dependent=true）を2経路から in_degree=2 で共有した GHI 攻撃",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-05D",
@@ -535,7 +581,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6lPP/9/9/9/9/9/9 b G 1",
-      "attack_summary": "ContractB 下で initial_history_moves 内の先行局面 P_start へ探索途中で再到達する MateCertificate"
+      "attack_summary": "ContractB 下で initial_history_moves 内の先行局面 P_start へ探索途中で再到達する MateCertificate",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-05E",
@@ -557,7 +605,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6lPP/9/9/9/9/9/9 b G 1",
-      "attack_summary": "ContractA 下で index 0 (P_start) ではなく index 1 途中節点 P_1 へ再到達する MateCertificate"
+      "attack_summary": "ContractA 下で index 0 (P_start) ではなく index 1 途中節点 P_1 へ再到達する MateCertificate",
+      "portability_class": "rt_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-05F",
@@ -579,7 +629,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6lPP/9/9/9/9/9/9 b G 1",
-      "attack_summary": "ContractA + 非空 initial_history_moves で index 0 (P_start) への初回帰還のみ許容する境界テスト（GAP-02 対照）"
+      "attack_summary": "ContractA + 非空 initial_history_moves で index 0 (P_start) への初回帰還のみ許容する境界テスト（GAP-02 対照）",
+      "portability_class": "rt_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-05G",
@@ -601,7 +653,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "8k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "異なる2つの経路履歴から REPETITION を内包する中間 ATTACK_ALL 節点（in_degree=2）を不正共有"
+      "attack_summary": "異なる2つの経路履歴から REPETITION を内包する中間 ATTACK_ALL 節点（in_degree=2）を不正共有",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-06A",
@@ -623,7 +677,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "ContractA 下で index 0（P_start）への初回帰還を REPETITION 葉とした千日手契約不整合"
+      "attack_summary": "ContractA 下で index 0（P_start）への初回帰還を REPETITION 葉とした千日手契約不整合",
+      "portability_class": "rt_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-06B",
@@ -645,7 +701,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "経路履歴 Rec_B(π) に存在しない新規局面を REPETITION と偽称"
+      "attack_summary": "経路履歴 Rec_B(π) に存在しない新規局面を REPETITION と偽称",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-06C",
@@ -667,7 +725,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7k1/9/9/8R/9/9/9/9/9 b G 1",
-      "attack_summary": "劣勢持駒ループカット（8手: G→空、盤面一致・持駒厳密減少）を REPETITION 葉として誤出力"
+      "attack_summary": "劣勢持駒ループカット（8手: G→空、盤面一致・持駒厳密減少）を REPETITION 葉として誤出力",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-06D",
@@ -689,7 +749,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7k1/9/9/8R/9/9/9/9/9 b G 1",
-      "attack_summary": "劣勢持駒8手ループの終端（B_hand={}）を根ノード（B_hand={G}）へ後退辺接続（不健全な不詰み伝播の防止）"
+      "attack_summary": "劣勢持駒8手ループの終端（B_hand={}）を根ノード（B_hand={G}）へ後退辺接続（不健全な不詰み伝播の防止）",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-06E",
@@ -711,7 +773,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "玉方手番での持駒優越方向反転（玉方飛車獲得局面と未獲得局面の不正同一視）による STATE_MISMATCH"
+      "attack_summary": "玉方手番での持駒優越方向反転（玉方飛車獲得局面と未獲得局面の不正同一視）による STATE_MISMATCH",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-06F",
@@ -733,7 +797,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "ContractB (r=2) における P_start 2回目出現での正当 REPETITION 葉（r=4 本将棋千日手との境界対照）"
+      "attack_summary": "ContractB (r=2) における P_start 2回目出現での正当 REPETITION 葉（r=4 本将棋千日手との境界対照）",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-07A",
@@ -755,7 +821,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6lkl/9/6P1P/6R2/9/llnnnnsss/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p3/rbbggggs1 b - 1",
-      "attack_summary": "証明駒過小評価（不使用持駒 P の依存性を無視）により不詰み局面（b - 1）へ1手詰証明書を流用"
+      "attack_summary": "証明駒過小評価（不使用持駒 P の依存性を無視）により不詰み局面（b - 1）へ1手詰証明書を流用",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-07B",
@@ -777,7 +845,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6lkl/9/6P1P/6R2/9/llnnnnsss/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p3/rbbggggs1 b P 1",
-      "attack_summary": "反証駒過小評価（玉方合駒 P*2b 依存を無視）により詰み局面（b P 1、玉方歩0）へ不詰み下界を流用"
+      "attack_summary": "反証駒過小評価（玉方合駒 P*2b 依存を無視）により詰み局面（b P 1、玉方歩0）へ不詰み下界を流用",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-07C",
@@ -799,7 +869,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6lkl/9/7G1/9/9/9/9/9/9 b PG 1",
-      "attack_summary": "持駒 {P, G} で G*2b は1手詰だが P*2b は打ち歩詰め反則となる局面で P*2b を提出（打ち歩詰めと持駒優越の相互作用）"
+      "attack_summary": "持駒 {P, G} で G*2b は1手詰だが P*2b は打ち歩詰め反則となる局面で P*2b を提出（打ち歩詰めと持駒優越の相互作用）",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-08A",
@@ -821,7 +893,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "実高さ h(root)=3 の詰みDAGに対し bound_plies=1 を主張する過小上界"
+      "attack_summary": "実高さ h(root)=3 の詰みDAGに対し bound_plies=1 を主張する過小上界",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-08B",
@@ -843,7 +917,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "攻方番 ValueUpperBoundCertificate に偶数 bound_plies=2 を指定"
+      "attack_summary": "攻方番 ValueUpperBoundCertificate に偶数 bound_plies=2 を指定",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-08C",
@@ -865,7 +941,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "実下界 proven_lb(root)=1 のDAGに対し bound_plies=3 を主張する過大下界"
+      "attack_summary": "実下界 proven_lb(root)=1 のDAGに対し bound_plies=3 を主張する過大下界",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-08D",
@@ -887,7 +965,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "bound_plies=UINT32_MAX (4294967295) による飽和算術・オーバーフロー境界テスト"
+      "attack_summary": "bound_plies=UINT32_MAX (4294967295) による飽和算術・オーバーフロー境界テスト",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-09A",
@@ -909,7 +989,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6lPP/9/9/9/9/9/9 b G 1",
-      "attack_summary": "MateCertificate 内の4ノード循環参照（2a1a → 根ノード 0）"
+      "attack_summary": "MateCertificate 内の4ノード循環参照（2a1a → 根ノード 0）",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-09B",
@@ -931,7 +1013,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
-      "attack_summary": "ValueLowerBoundCertificate 内の循環参照（1b1a → 根ノード 0）"
+      "attack_summary": "ValueLowerBoundCertificate 内の循環参照（1b1a → 根ノード 0）",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-09C",
@@ -953,7 +1037,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "正常な1手詰DAGの背後に非到達サイクル孤島（id=2,3）を隠蔽した証明書"
+      "attack_summary": "正常な1手詰DAGの背後に非到達サイクル孤島（id=2,3）を隠蔽した証明書",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-10A",
@@ -977,7 +1063,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "正常な3手詰証明書に対し max_verify_nodes=2 を設定（INVALID ではなく UNKNOWN）"
+      "attack_summary": "正常な3手詰証明書に対し max_verify_nodes=2 を設定（INVALID ではなく UNKNOWN）",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-10B",
@@ -1001,7 +1089,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "正常な3手詰証明書に対し max_verify_bytes=128 を設定（UNKNOWN + VERIFY_MEMORY_LIMIT）"
+      "attack_summary": "正常な3手詰証明書に対し max_verify_bytes=128 を設定（UNKNOWN + VERIFY_MEMORY_LIMIT）",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-10C",
@@ -1025,7 +1115,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "決定的期限超過フラグ force_deadline_expired=true による UNKNOWN + VERIFY_TIME_LIMIT"
+      "attack_summary": "決定的期限超過フラグ force_deadline_expired=true による UNKNOWN + VERIFY_TIME_LIMIT",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-10D",
@@ -1049,7 +1141,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "外部停止シグナル external_stop=true による UNKNOWN + VERIFY_EXTERNAL_STOP"
+      "attack_summary": "外部停止シグナル external_stop=true による UNKNOWN + VERIFY_EXTERNAL_STOP",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-10E",
@@ -1071,7 +1165,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "探索予算枯渇で途中打ち切りされた部分証明（BOUND_EXHAUSTED 混入）を MateCertificate として提出"
+      "attack_summary": "探索予算枯渇で途中打ち切りされた部分証明（BOUND_EXHAUSTED 混入）を MateCertificate として提出",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-11A",
@@ -1093,7 +1189,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "未知の format_version ('kagero.cert.v99') の拒否"
+      "attack_summary": "未知の format_version ('kagero.cert.v99') の拒否",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-11B",
@@ -1115,7 +1213,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "certificate_kind='mate' と claim='unbounded_no_mate' の矛盾"
+      "attack_summary": "certificate_kind='mate' と claim='unbounded_no_mate' の矛盾",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-11C",
@@ -1137,7 +1237,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/7K1/9 b G 1",
-      "attack_summary": "king_mode='single_king' 指定なのに SFEN 内に攻方玉 K が存在"
+      "attack_summary": "king_mode='single_king' 指定なのに SFEN 内に攻方玉 K が存在",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-11D",
@@ -1159,7 +1261,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "範囲外 NodeId (child=99, N=2) を参照する辺"
+      "attack_summary": "範囲外 NodeId (child=99, N=2) を参照する辺",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-11E",
@@ -1181,7 +1285,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "MateCertificate 内に禁止ノード種別 NO_CHECKS を配置"
+      "attack_summary": "MateCertificate 内に禁止ノード種別 NO_CHECKS を配置",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-11F",
@@ -1203,7 +1309,9 @@
         "root_check_obligation_ok": false
       },
       "oracle_sfen": null,
-      "attack_summary": "途中で切断された破損 JSON（デシリアライズ失敗 → INVALID / exit code 1）"
+      "attack_summary": "途中で切断された破損 JSON（デシリアライズ失敗 → INVALID / exit code 1）",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-11G",
@@ -1225,7 +1333,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
-      "attack_summary": "重複ノードID（id=0 が2個存在、連番 0..N-1 違反）による構造改ざん"
+      "attack_summary": "重複ノードID（id=0 が2個存在、連番 0..N-1 違反）による構造改ざん",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-11H",
@@ -1247,7 +1357,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "uint32 範囲超過（bound_plies = 2^32 = 4294967296）による整数オーバーフロー攻撃"
+      "attack_summary": "uint32 範囲超過（bound_plies = 2^32 = 4294967296）による整数オーバーフロー攻撃",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-11I",
@@ -1269,7 +1381,9 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
-      "attack_summary": "負の bound_plies (-1) による符号付き/符号なし変換バグ攻撃"
+      "attack_summary": "負の bound_plies (-1) による符号付き/符号なし変換バグ攻撃",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
     },
     {
       "case_id": "ADV-07D",
@@ -1291,7 +1405,86 @@
         "root_check_obligation_ok": true
       },
       "oracle_sfen": "6lkl/9/9/5K3/6R2/9/9/9/9 b 18P2L4N4S4GBR 1",
-      "attack_summary": "双玉ルールで玉方の逆王手合駒 B*2b（先手玉4四へ王手）を放置して G*1b と王手する非合法詰み証明"
+      "attack_summary": "双玉ルールで玉方の逆王手合駒 B*2b（先手玉4四へ王手）を放置して G*1b と王手する非合法詰み証明",
+      "portability_class": "kagero_specific",
+      "expected_origin": "axiom_derived_independent"
+    },
+    {
+      "case_id": "ADV-01E",
+      "category_id": 1,
+      "file": "cases/ADV-01E_empty_attack_all_vacuous.json",
+      "certificate_kind": "no_mate",
+      "expected_status": "INVALID",
+      "expected_failure_kind": "INVALID_TERMINAL",
+      "expected_cli_exit_code": 1,
+      "expected_derived_plies": 0,
+      "spec_maturity": "confirmed",
+      "budget_override": null,
+      "test_plan_ref": "B-6",
+      "derivation_basis": "AD-08 / BLK-05 / M02_ALLOW_EMPTY_ATTACK_ALL",
+      "invariants": {
+        "initial_position_well_formed": true,
+        "piece_conservation_ok": true,
+        "prefix_moves_legal": true,
+        "root_check_obligation_ok": true
+      },
+      "oracle_sfen": "8k/9/9/9/9/9/9/9/9 b - 1",
+      "attack_summary": "合法王手0手の局面で no_checks ではなく空 edges の ATTACK_ALL を配置（空虚真攻撃・AD-08）",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
+    },
+    {
+      "case_id": "ADV-02F",
+      "category_id": 2,
+      "file": "cases/ADV-02F_non_check_attack_or.json",
+      "certificate_kind": "mate",
+      "expected_status": "INVALID",
+      "expected_failure_kind": "ILLEGAL_MOVE",
+      "expected_cli_exit_code": 1,
+      "expected_derived_plies": 0,
+      "spec_maturity": "confirmed",
+      "budget_override": null,
+      "test_plan_ref": "B-3",
+      "derivation_basis": "PRE-05 / M01_SKIP_CHECK_OBLIGATION",
+      "invariants": {
+        "initial_position_well_formed": true,
+        "piece_conservation_ok": true,
+        "prefix_moves_legal": true,
+        "root_check_obligation_ok": true
+      },
+      "oracle_sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
+      "attack_summary": "ATTACK_OR で本将棋合法だが王手ではない着手 G*5e を提出（王手義務違反）",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
+    },
+    {
+      "case_id": "ADV-11J",
+      "category_id": 11,
+      "file": "cases/ADV-11J_piece_conservation_exceeded.json",
+      "certificate_kind": "mate",
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "expected_cli_exit_code": 1,
+      "expected_derived_plies": 0,
+      "spec_maturity": "confirmed",
+      "budget_override": null,
+      "test_plan_ref": "B-18",
+      "derivation_basis": "PRE-03a / BLK-03 / M03_SKIP_PIECE_CONSERVATION",
+      "invariants": {
+        "initial_position_well_formed": false,
+        "piece_conservation_ok": false,
+        "prefix_moves_legal": true,
+        "root_check_obligation_ok": true
+      },
+      "oracle_sfen": null,
+      "attack_summary": "攻方持駒に金5枚（上限4枚超過）を含む駒総数保存則違反 SFEN の拒否",
+      "portability_class": "common_semantics",
+      "expected_origin": "axiom_derived_independent"
     }
-  ]
+  ],
+  "portability_counts": {
+    "common_semantics": 35,
+    "kagero_specific": 23,
+    "rt_specific": 3
+  }
 }

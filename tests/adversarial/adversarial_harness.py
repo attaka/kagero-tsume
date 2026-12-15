@@ -511,6 +511,7 @@ def run_manifest(manifest_path, mode="reference", binary=None, strict_provisiona
         m = json.load(f)
 
     counts = {"confirmed": [0, 0], "provisional": [0, 0], "open": [0, 0]}
+    outcome_tally = {"definite_agreement": 0, "definite_contradiction": 0, "incomparable": 0}
     failures = []
 
     for c in m["cases"]:
@@ -529,22 +530,38 @@ def run_manifest(manifest_path, mode="reference", binary=None, strict_provisiona
             if ok and status == "VALID" and c["expected_derived_plies"] is not None:
                 ok = (plies == c["expected_derived_plies"])
             detail = f"got=({status},{fail_kind},plies={plies}) exp=({c['expected_status']},{c['expected_failure_kind']},plies={c['expected_derived_plies']})"
+            if mat == "open" or status == "UNKNOWN" or c["expected_status"] == "UNKNOWN":
+                outcome_tally["incomparable"] += 1
+            elif ok:
+                outcome_tally["definite_agreement"] += 1
+            else:
+                outcome_tally["definite_contradiction"] += 1
         else:
             if c.get("budget_override"):
-                # Budget-override cases require unit-test API injection, skip in CLI-only mode
-                counts[mat][0] += 1
+                # Budget-override cases require unit-test API injection; classified as incomparable in CLI-only mode (NOT counted as PASS)
+                outcome_tally["incomparable"] += 1
                 continue
             p = subprocess.run([binary, "--verify-cert", fpath], capture_output=True, text=True)
             ok = (p.returncode == c["expected_cli_exit_code"])
             detail = f"cli_exit={p.returncode} exp_exit={c['expected_cli_exit_code']}"
+            if mat == "open" or p.returncode == 2 or c["expected_cli_exit_code"] == 2:
+                outcome_tally["incomparable"] += 1
+            elif ok:
+                outcome_tally["definite_agreement"] += 1
+            else:
+                outcome_tally["definite_contradiction"] += 1
 
         counts[mat][0 if ok else 1] += 1
         if not ok:
             failures.append((cid, mat, detail))
 
-    print(f"Manifest: {manifest_path} (mode={mode}, total={m['total_cases']})")
-    for k in ("confirmed", "provisional", "open"):
-        print(f"  [{k:11s}] PASS={counts[k][0]} FAIL={counts[k][1]}")
+    target_label = "REFERENCE_VERIFIER (independent oracle, NOT implementation under test)" if mode == "reference" else f"IMPLEMENTATION_UNDER_TEST ({binary})"
+    print(f"Manifest: {manifest_path} (schema={m.get('schema_version')}, total={m['total_cases']})")
+    print(f"  Verification Target : {target_label}")
+    print(f"  [FORMAL GATE / confirmed  ] PASS={counts['confirmed'][0]} FAIL={counts['confirmed'][1]}")
+    print(f"  [NON-FORMAL  / provisional] MATCH={counts['provisional'][0]} DIFF={counts['provisional'][1]} (excluded from formal spec PASS)")
+    print(f"  [NON-FORMAL  / open       ] MATCH={counts['open'][0]} DIFF={counts['open'][1]} (excluded from formal spec PASS)")
+    print(f"  Outcome Tally: definite_agreement={outcome_tally['definite_agreement']} definite_contradiction={outcome_tally['definite_contradiction']} incomparable={outcome_tally['incomparable']}")
     for cid, mat, detail in failures:
         print(f"  FAIL {cid} ({mat}): {detail}")
 

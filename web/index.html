@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>陽炎詰（Kagero-Tsume）盤面・PVビューア</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-2: #273449;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #f59e0b;
+      --accent-soft: rgba(245, 158, 11, 0.16);
+      --green: #10b981;
+      --blue: #38bdf8;
+      --board-bg: #edd095;
+      --board-line: #5c4018;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1180px; margin: 0 auto; padding: 16px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border);
+    }
+    header h1 { margin: 0; font-size: 1.25rem; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .badge {
+      font-size: 0.72rem; padding: 2px 8px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent);
+      border: 1px solid rgba(245, 158, 11, 0.35); font-weight: 600;
+    }
+    .preset-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .preset-btn {
+      background: var(--panel); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 12px; font-size: 0.85rem; cursor: pointer; transition: all 0.15s;
+    }
+    .preset-btn:hover { border-color: var(--accent); }
+    .preset-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #fde68a; font-weight: 600; }
+    .main-grid { display: grid; grid-template-columns: minmax(310px, 460px) 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 860px) { .main-grid { grid-template-columns: 1fr; } }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .hand-box {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 12px; margin-bottom: 10px; display: flex; align-items: center;
+      justify-content: space-between; gap: 8px; min-height: 40px; font-size: 0.9rem;
+    }
+    .hand-label { color: var(--muted); font-weight: 600; white-space: nowrap; font-size: 0.82rem; }
+    .hand-pieces { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+    .hand-chip {
+      background: #f5dfb2; color: #1c1917; border-radius: 4px; padding: 1px 7px;
+      font-weight: 700; font-size: 0.85rem; box-shadow: 0 1px 2px rgba(0,0,0,0.25);
+    }
+    .board-wrap { display: flex; justify-content: center; margin: 8px 0 10px; }
+    .board-outer {
+      display: inline-grid; grid-template-columns: repeat(9, 1fr) 20px;
+      grid-template-rows: 20px repeat(9, 1fr); gap: 0; user-select: none;
+    }
+    .file-hdr { text-align: center; font-size: 0.75rem; color: var(--muted); line-height: 20px; }
+    .rank-hdr { text-align: center; font-size: 0.75rem; color: var(--muted); display: flex; align-items: center; justify-content: center; }
+    .sq {
+      width: clamp(32px, 8.2vw, 44px); height: clamp(35px, 9vw, 48px);
+      background: var(--board-bg); border: 0.5px solid var(--board-line);
+      display: flex; align-items: center; justify-content: center;
+      font-size: clamp(1rem, 3.4vw, 1.32rem); font-weight: 700; color: #1c1917; position: relative;
+    }
+    .sq.hl-to { background: #f3c46b; box-shadow: inset 0 0 0 2px #d97706; }
+    .sq.hl-from { background: #f0d8a8; box-shadow: inset 0 0 0 1.5px rgba(217,119,6,0.55); }
+    .piece-w { transform: rotate(180deg); display: inline-block; }
+    .piece-promo { color: #b91c1c; }
+    .controls { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
+    .ctrl-btn {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px; font-size: 0.9rem; font-weight: 600; cursor: pointer;
+    }
+    .ctrl-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+    .ctrl-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .ply-status { text-align: center; font-size: 0.84rem; color: var(--muted); margin-top: 8px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+    .tab-btn {
+      background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 12px; font-size: 0.85rem; font-weight: 600; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--accent-soft); color: #fde68a; border-color: var(--accent); }
+    .move-list {
+      display: flex; flex-wrap: wrap; gap: 6px; max-height: 220px; overflow-y: auto;
+      padding: 8px; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 8px; margin-bottom: 14px;
+    }
+    .move-chip {
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 4px 8px; font-size: 0.82rem; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .move-chip.active { background: var(--accent); color: #111827; border-color: var(--accent); font-weight: 700; }
+    .tag-inter { font-size: 0.68rem; padding: 0 4px; border-radius: 4px; background: rgba(56, 189, 248, 0.2); color: var(--blue); }
+    .move-chip.active .tag-inter { background: rgba(17, 24, 39, 0.2); color: #111827; }
+    .form-group { margin-bottom: 10px; }
+    .form-group label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    .form-group input, .form-group textarea {
+      width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem;
+    }
+    .action-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .btn-primary {
+      background: var(--accent); color: #111827; border: none; border-radius: 8px;
+      padding: 8px 14px; font-weight: 700; font-size: 0.86rem; cursor: pointer;
+    }
+    .btn-secondary {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; font-weight: 600; font-size: 0.84rem; cursor: pointer;
+    }
+    .cli-box {
+      margin-top: 12px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem; color: #cbd5e1; word-break: break-all;
+    }
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; background: #10b981; color: #052e16;
+      font-weight: 700; padding: 8px 14px; border-radius: 8px; font-size: 0.85rem;
+      opacity: 0; pointer-events: none; transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
+    .error-msg { color: #fca5a5; font-size: 0.82rem; margin-top: 6px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>
+        <span>陽炎詰（Kagero-Tsume）盤面・PV ビューア</span>
+        <span class="badge">D_strict / NoMudaai 比較対応</span>
+      </h1>
+      <span style="font-size:0.82rem;color:var(--muted);">キーボード ← / → で手数移動</span>
+    </header>
+    <div class="preset-bar" id="presetBar"></div>
+    <div class="main-grid">
+      <div class="card">
+        <div class="hand-box">
+          <span class="hand-label">△ 玉方持駒</span>
+          <div class="hand-pieces" id="whiteHand"></div>
+        </div>
+        <div class="board-wrap">
+          <div class="board-outer" id="boardGrid"></div>
+        </div>
+        <div class="hand-box" style="margin-bottom:0;">
+          <span class="hand-label">▲ 攻方持駒</span>
+          <div class="hand-pieces" id="blackHand"></div>
+        </div>
+        <div class="controls">
+          <button class="ctrl-btn" id="btnFirst" type="button">|&lt; 初期</button>
+          <button class="ctrl-btn" id="btnPrev" type="button">&lt; 戻る</button>
+          <button class="ctrl-btn" id="btnNext" type="button">進む &gt;</button>
+          <button class="ctrl-btn" id="btnLast" type="button">終局 &gt;|</button>
+        </div>
+        <div class="ply-status" id="plyStatus">0 / 0 手目（初期局面）</div>
+      </div>
+      <div class="card">
+        <div class="tabs">
+          <button class="tab-btn active" id="tabStrict" type="button">D_strict PV (<span id="cntStrict">0</span>手)</button>
+          <button class="tab-btn" id="tabNoMudaai" type="button">NoMudaai PV (<span id="cntNoMudaai">0</span>手)</button>
+        </div>
+        <div class="move-list" id="moveList"></div>
+        <div class="form-group">
+          <label for="sfenInput">SFEN（任意の詰将棋局面を貼り付け）</label>
+          <input id="sfenInput" type="text" spellcheck="false" />
+        </div>
+        <div class="form-group">
+          <label for="pvStrictInput">PV (USI) — D_strict（kagero_tsume の PV (USI) 出力）</label>
+          <textarea id="pvStrictInput" rows="2" spellcheck="false"></textarea>
+        </div>
+        <div class="form-group">
+          <label for="pvNoMudaaiInput">PV (NoMudaai USI) — 任意（無駄合い除外後の手順）</label>
+          <textarea id="pvNoMudaaiInput" rows="2" spellcheck="false"></textarea>
+        </div>
+        <div class="action-row">
+          <button class="btn-primary" id="btnApply" type="button">盤面と手順を読み込む</button>
+          <button class="btn-secondary" id="btnCopyCli" type="button">CLI コマンドをコピー</button>
+        </div>
+        <div class="error-msg" id="errMsg"></div>
+        <div class="cli-box" id="cliBox"></div>
+      </div>
+    </div>
+  </div>
+  <div class="toast" id="toast">コピーしました</div>
+  <script>
+    const PRESETS = [
+      { id: "T05", name: "T05 3手詰（飛・金捨）", sfen: "7sk/9/7PP/9/9/9/9/9/9 b R2G 1", strict: "G*1b 2a1b G*2b", nomudaai: "G*1b 2a1b G*2b" },
+      { id: "T08", name: "T08 5手詰（桂・金）", sfen: "8k/6g1l/7PP/9/9/9/9/9/9 b N2G 1", strict: "G*2a 1a2a N*3c 2a1a G*2a", nomudaai: "G*2a 1a2a N*3c 2a1a G*2a" },
+      { id: "T11", name: "T11 9手詰（飛・金）", sfen: "7nk/7g1/6PPP/9/9/9/9/9/9 b R2G 1", strict: "G*1b 2b1b 1c1b 1a1b R*1d 1b2c G*2d 2c2b G*3b", nomudaai: "G*1b 2b1b 1c1b 1a1b R*1d 1b2c G*2d 2c2b G*3b" },
+      { id: "T14", name: "T14 9手詰（飛車捨）", sfen: "6nsk/7g1/6P1P/7S1/9/9/9/9/8R b 2G 1", strict: "G*1b 2b1b 1c1b+ 2a1b 1i1b+ 1a1b G*1c 1b1a G*1b", nomudaai: "G*1b 2b1b 1c1b+ 2a1b 1i1b+ 1a1b G*1c 1b1a G*1b" },
+      { id: "T15", name: "T15 11手詰（飛・金）", sfen: "7nk/6pg1/5PPPP/9/9/9/9/9/9 b R2G 1", strict: "G*1b 2b1b 1c1b 1a1b R*1d 1b2c G*2d 2c2b G*2c 2b3a 3c3b+", nomudaai: "G*1b 2b1b 1c1b 1a1b R*1d 1b2c G*2d 2c2b G*2c 2b3a 3c3b+" }
+    ];
+    const KANJI_PT = { P: "歩", L: "香", N: "桂", S: "銀", G: "金", B: "角", R: "飛", K: "玉", "+P": "と", "+L": "杏", "+N": "圭", "+S": "全", "+B": "馬", "+R": "龍" };
+    const FILE_JP = ["", "１", "２", "３", "４", "５", "６", "７", "８", "９"];
+    const RANK_JP = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    const TOTAL_PIECES = { P: 18, L: 4, N: 4, S: 4, G: 4, B: 2, R: 2 };
+    const HAND_ORDER = ["R", "B", "G", "S", "N", "L", "P"];
+    let state = { presetId: "T11", sfen: PRESETS[2].sfen, strictRaw: PRESETS[2].strict, noMudaaiRaw: PRESETS[2].nomudaai, activeTab: "strict", ply: 0, timeline: [] };
+    function parseSfen(sfen) {
+      const parts = sfen.trim().split(/\s+/);
+      if (parts.length < 3) throw new Error("SFEN形式が不正です（盤面 手番 持駒 が必要です）");
+      const [boardStr, sideStr, handStr] = parts;
+      const rows = boardStr.split("/");
+      if (rows.length !== 9) throw new Error("盤面は9段である必要があります");
+      const board = Array.from({ length: 9 }, () => Array(9).fill(null));
+      const used = { P: 0, L: 0, N: 0, S: 0, G: 0, B: 0, R: 0 };
+      for (let y = 0; y < 9; y++) {
+        let x = 0, promo = false;
+        for (const ch of rows[y]) {
+          if (ch >= "1" && ch <= "9") { x += parseInt(ch, 10); promo = false; }
+          else if (ch === "+") { promo = true; }
+          else {
+            if (x >= 9) throw new Error(`${y + 1}段目のマス数が9を超えています`);
+            const isBlack = ch >= "A" && ch <= "Z";
+            const base = ch.toUpperCase();
+            if (!"PLNSGBRK".includes(base)) throw new Error(`不明な駒文字: ${ch}`);
+            board[y][x] = { color: isBlack ? "b" : "w", pt: promo ? `+${base}` : base };
+            if (base !== "K") used[base]++;
+            x++; promo = false;
+          }
+        }
+        if (x !== 9) throw new Error(`${y + 1}段目のマス数が9ではありません`);
+      }
+      const handB = { P: 0, L: 0, N: 0, S: 0, G: 0, B: 0, R: 0 };
+      const handW = { P: 0, L: 0, N: 0, S: 0, G: 0, B: 0, R: 0 };
+      if (handStr !== "-") {
+        let num = 0;
+        for (const ch of handStr) {
+          if (ch >= "0" && ch <= "9") num = num * 10 + parseInt(ch, 10);
+          else {
+            const cnt = num === 0 ? 1 : num; num = 0;
+            const isBlack = ch >= "A" && ch <= "Z";
+            const base = ch.toUpperCase();
+            if (!TOTAL_PIECES[base]) throw new Error(`持駒に不正な文字: ${ch}`);
+            if (isBlack) handB[base] += cnt;
+          }
+        }
+      }
+      for (const pt of HAND_ORDER) handW[pt] = Math.max(0, TOTAL_PIECES[pt] - used[pt] - handB[pt]);
+      return { board, side: sideStr.toLowerCase() === "w" ? "w" : "b", handB, handW };
+    }
+    function clonePos(p) {
+      return { board: p.board.map(r => r.map(c => c ? { ...c } : null)), side: p.side, handB: { ...p.handB }, handW: { ...p.handW } };
+    }
+    function usiSqToXY(sqStr) {
+      const f = parseInt(sqStr[0], 10), r = sqStr.charCodeAt(1) - 97;
+      return { x: 9 - f, y: r, file: f, rank: r + 1 };
+    }
+    function applyUsiMove(pos, usi, prevTo) {
+      const next = clonePos(pos); const us = pos.side;
+      const hand = us === "b" ? next.handB : next.handW;
+      let jp = us === "b" ? "▲" : "△", fromXY = null, toXY = null, isDrop = false, isCapture = false;
+      if (usi[1] === "*") {
+        isDrop = true; const pt = usi[0].toUpperCase(); toXY = usiSqToXY(usi.slice(2, 4));
+        if (hand[pt] > 0) hand[pt]--;
+        next.board[toXY.y][toXY.x] = { color: us, pt };
+        jp += (prevTo && prevTo.x === toXY.x && prevTo.y === toXY.y) ? "同" : FILE_JP[toXY.file] + RANK_JP[toXY.rank];
+        jp += KANJI_PT[pt] + "打";
+      } else {
+        fromXY = usiSqToXY(usi.slice(0, 2)); toXY = usiSqToXY(usi.slice(2, 4));
+        const promo = usi.endsWith("+"); const src = next.board[fromXY.y][fromXY.x];
+        if (!src) throw new Error(`指し手 ${usi} の移動元に駒がありません`);
+        const dst = next.board[toXY.y][toXY.x];
+        if (dst) { isCapture = true; const baseCap = dst.pt.replace("+", ""); if (baseCap !== "K") hand[baseCap]++; }
+        next.board[fromXY.y][fromXY.x] = null;
+        next.board[toXY.y][toXY.x] = { color: us, pt: promo && !src.pt.startsWith("+") ? `+${src.pt}` : src.pt };
+        jp += (prevTo && prevTo.x === toXY.x && prevTo.y === toXY.y) ? "同" : FILE_JP[toXY.file] + RANK_JP[toXY.rank];
+        jp += KANJI_PT[src.pt] + (promo ? "成" : "");
+      }
+      next.side = us === "b" ? "w" : "b";
+      return { pos: next, jp, fromXY, toXY, isDrop, isCapture, side: us };
+    }
+    function buildTimeline(sfen, pvStr) {
+      const start = parseSfen(sfen);
+      const tokens = pvStr.trim() ? pvStr.trim().split(/\s+/) : [];
+      const frames = [{ pos: start, jp: "初期局面", fromXY: null, toXY: null, isDrop: false, isCapture: false, side: null }];
+      let cur = start, prevTo = null;
+      for (const tk of tokens) { const step = applyUsiMove(cur, tk, prevTo); frames.push(step); cur = step.pos; prevTo = step.toXY; }
+      return frames;
+    }
+    function renderHands(pos) {
+      const renderSide = (elId, hand) => {
+        const el = document.getElementById(elId), items = [];
+        for (const pt of HAND_ORDER) if (hand[pt] > 0) items.push(`<span class="hand-chip">${KANJI_PT[pt]}${hand[pt] > 1 ? hand[pt] : ""}</span>`);
+        el.innerHTML = items.length ? items.join("") : `<span style="color:var(--muted);font-size:0.8rem;">なし</span>`;
+      };
+      renderSide("whiteHand", pos.handW); renderSide("blackHand", pos.handB);
+    }
+    function renderBoard() {
+      const frame = state.timeline[state.ply]; const pos = frame.pos; renderHands(pos);
+      const grid = document.getElementById("boardGrid"); let html = "";
+      for (let f = 9; f >= 1; f--) html += `<div class="file-hdr">${FILE_JP[f]}</div>`;
+      html += `<div></div>`;
+      for (let y = 0; y < 9; y++) {
+        for (let x = 0; x < 9; x++) {
+          const isTo = frame.toXY && frame.toXY.x === x && frame.toXY.y === y;
+          const isFrom = frame.fromXY && frame.fromXY.x === x && frame.fromXY.y === y;
+          const cell = pos.board[y][x];
+          let inner = "";
+          if (cell) {
+            const pCls = [cell.color === "w" ? "piece-w" : "", cell.pt.startsWith("+") ? "piece-promo" : ""].filter(Boolean).join(" ");
+            inner = `<span class="${pCls}">${KANJI_PT[cell.pt]}</span>`;
+          }
+          html += `<div class="sq${isTo ? " hl-to" : isFrom ? " hl-from" : ""}">${inner}</div>`;
+        }
+        html += `<div class="rank-hdr">${RANK_JP[y + 1]}</div>`;
+      }
+      grid.innerHTML = html;
+      const total = state.timeline.length - 1;
+      document.getElementById("plyStatus").textContent = state.ply === 0 ? `0 / ${total} 手目（初期局面）` : `${state.ply} / ${total} 手目：${frame.jp}`;
+      document.getElementById("btnFirst").disabled = state.ply === 0;
+      document.getElementById("btnPrev").disabled = state.ply === 0;
+      document.getElementById("btnNext").disabled = state.ply >= total;
+      document.getElementById("btnLast").disabled = state.ply >= total;
+      document.querySelectorAll(".move-chip").forEach((el, idx) => el.classList.toggle("active", idx + 1 === state.ply));
+    }
+    function renderMoveList() {
+      const el = document.getElementById("moveList");
+      if (state.timeline.length <= 1) { el.innerHTML = `<span style="color:var(--muted);font-size:0.84rem;">手順がありません</span>`; return; }
+      const items = [];
+      for (let i = 1; i < state.timeline.length; i++) {
+        const f = state.timeline[i], nextF = state.timeline[i + 1];
+        const isFutilePair = f.side === "w" && f.isDrop && nextF && !nextF.isDrop && nextF.toXY && f.toXY && nextF.toXY.x === f.toXY.x && nextF.toXY.y === f.toXY.y;
+        items.push(`<button class="move-chip" type="button" data-ply="${i}">${i}. ${f.jp}${isFutilePair ? '<span class="tag-inter">合駒</span>' : ''}</button>`);
+      }
+      el.innerHTML = items.join("");
+      el.querySelectorAll(".move-chip").forEach(btn => btn.addEventListener("click", () => { state.ply = parseInt(btn.dataset.ply, 10); renderBoard(); }));
+    }
+    function renderPresets() {
+      const bar = document.getElementById("presetBar");
+      bar.innerHTML = PRESETS.map(p => `<button class="preset-btn${p.id === state.presetId ? " active" : ""}" type="button" data-id="${p.id}">${p.name}</button>`).join("");
+      bar.querySelectorAll(".preset-btn").forEach(btn => btn.addEventListener("click", () => {
+        const p = PRESETS.find(x => x.id === btn.dataset.id); if (!p) return;
+        state.presetId = p.id; state.sfen = p.sfen; state.strictRaw = p.strict; state.noMudaaiRaw = p.nomudaai;
+        document.getElementById("sfenInput").value = p.sfen;
+        document.getElementById("pvStrictInput").value = p.strict;
+        document.getElementById("pvNoMudaaiInput").value = p.nomudaai;
+        loadActiveTimeline(); renderPresets();
+      }));
+    }
+    function loadActiveTimeline() {
+      const errEl = document.getElementById("errMsg"); errEl.textContent = "";
+      try {
+        const strictTl = buildTimeline(state.sfen, state.strictRaw);
+        const nmTl = buildTimeline(state.sfen, state.noMudaaiRaw.trim() ? state.noMudaaiRaw : state.strictRaw);
+        document.getElementById("cntStrict").textContent = strictTl.length - 1;
+        document.getElementById("cntNoMudaai").textContent = nmTl.length - 1;
+        state.timeline = state.activeTab === "strict" ? strictTl : nmTl;
+        if (state.ply >= state.timeline.length) state.ply = 0;
+        document.getElementById("tabStrict").classList.toggle("active", state.activeTab === "strict");
+        document.getElementById("tabNoMudaai").classList.toggle("active", state.activeTab === "nomudaai");
+        document.getElementById("cliBox").textContent = `./kagero_tsume --sfen "${state.sfen}" --shortest --threads 4 --tt-mb 256`;
+        renderMoveList(); renderBoard();
+      } catch (e) { errEl.textContent = e.message || String(e); }
+    }
+    document.getElementById("tabStrict").addEventListener("click", () => { state.activeTab = "strict"; state.ply = 0; loadActiveTimeline(); });
+    document.getElementById("tabNoMudaai").addEventListener("click", () => { state.activeTab = "nomudaai"; state.ply = 0; loadActiveTimeline(); });
+    document.getElementById("btnApply").addEventListener("click", () => {
+      state.presetId = ""; state.sfen = document.getElementById("sfenInput").value.trim();
+      state.strictRaw = document.getElementById("pvStrictInput").value.trim();
+      state.noMudaaiRaw = document.getElementById("pvNoMudaaiInput").value.trim();
+      state.ply = 0; renderPresets(); loadActiveTimeline();
+    });
+    document.getElementById("btnCopyCli").addEventListener("click", () => {
+      const text = document.getElementById("cliBox").textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {});
+      else { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); document.body.removeChild(ta); }
+      const toast = document.getElementById("toast"); toast.classList.add("show"); setTimeout(() => toast.classList.remove("show"), 1600);
+    });
+    document.getElementById("btnFirst").addEventListener("click", () => { state.ply = 0; renderBoard(); });
+    document.getElementById("btnPrev").addEventListener("click", () => { if (state.ply > 0) { state.ply--; renderBoard(); } });
+    document.getElementById("btnNext").addEventListener("click", () => { if (state.ply < state.timeline.length - 1) { state.ply++; renderBoard(); } });
+    document.getElementById("btnLast").addEventListener("click", () => { state.ply = state.timeline.length - 1; renderBoard(); });
+    document.addEventListener("keydown", (e) => {
+      if (["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+      if (e.key === "ArrowLeft" && state.ply > 0) { state.ply--; renderBoard(); }
+      if (e.key === "ArrowRight" && state.ply < state.timeline.length - 1) { state.ply++; renderBoard(); }
+    });
+    document.getElementById("sfenInput").value = state.sfen;
+    document.getElementById("pvStrictInput").value = state.strictRaw;
+    document.getElementById("pvNoMudaaiInput").value = state.noMudaaiRaw;
+    renderPresets(); loadActiveTimeline();
+  </script>
+</body>
+</html>

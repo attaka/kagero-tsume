@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -131,11 +132,11 @@ struct VerificationResult {
     std::string message;
     uint64_t verified_nodes = 0;
     uint64_t verified_edges = 0;
-    SatBound proven_lower_bound = SatBound::finite_unchecked(0u);
+    SatBound proven_lower_bound = SatBound::zero();
     uint32_t proven_upper_bound = 0;
 
     static VerificationResult make_valid(uint64_t nodes = 0, uint64_t edges = 0,
-                                         SatBound lb = SatBound::finite_unchecked(0u),
+                                         SatBound lb = SatBound::zero(),
                                          uint32_t ub = 0) {
         return VerificationResult{
             VerificationStatus::VALID,
@@ -155,7 +156,7 @@ struct VerificationResult {
             std::move(msg),
             0,
             0,
-            SatBound::finite_unchecked(0u),
+            SatBound::zero(),
             0
         };
     }
@@ -452,11 +453,12 @@ inline SfenParseResult parse_sfen_checked(
         for (char ch : ply_str) {
             if (ch < '0' || ch > '9') return malformed("non-numeric ply token");
         }
-        try {
-            long long mv = std::stoll(ply_str);
-            if (mv < 1) return malformed("ply token must be >= 1");
-        } catch (...) {
-            return malformed("ply token out of range");
+        uint64_t mv = 0;
+        const char* first = ply_str.data();
+        const char* last = first + ply_str.size();
+        auto [ptr, ec] = std::from_chars(first, last, mv);
+        if (ec != std::errc() || ptr != last || mv < 1) {
+            return malformed("ply token invalid or out of range");
         }
         if (iss >> extra_tok) return malformed("unexpected extra SFEN token");
     }

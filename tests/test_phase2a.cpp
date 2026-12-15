@@ -6,14 +6,31 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <type_traits>
 #include <unordered_map>
 
 using namespace kagero::proof;
+
+// Verify SatBound cannot be aggregate-constructed externally with invalid values.
+static_assert(!std::is_aggregate_v<SatBound>, "SatBound must not be an aggregate");
 
 static void test_board_key() {
     ExactBoardKey a{};
     ExactBoardKey b{};
     assert(a == b);
+    assert(a.is_normalized());
+
+    // Hash equality invariance
+    ExactBoardKeyHash hasher;
+    assert(hasher(a) == hasher(b));
+
+    // Unused hand slot 0 normalization
+    a.set_hand_count(Color::BLACK, PieceType::KING, 1); // ignored for index 0
+    assert(a.is_normalized());
+    a.black_hand[0] = 5;
+    assert(!a.is_normalized());
+    a.normalize_unused_slots();
+    assert(a.is_normalized());
 
     // Same 81-square board, different black hand -> distinct keys (ADV-04A / ADV-06C foundation)
     a.black_hand[static_cast<size_t>(PieceType::PAWN)] = 1;
@@ -44,8 +61,16 @@ static void test_sat_bound() {
     assert(!SatBound::finite(UMAX).has_value());
     auto max_f = SatBound::finite(SatBound::MAX_FINITE);
     assert(max_f.has_value());
+    assert(*max_f == SatBound::max_finite());
     assert(!max_f->is_infinite());
     assert(max_f->value == UMAX - 1u);
+
+    // MAX_FINITE - 1 + 1 == MAX_FINITE without overflow
+    auto near_max = SatBound::finite(SatBound::MAX_FINITE - 1u);
+    assert(near_max.has_value());
+    auto plus_one = sat_add1(*near_max);
+    assert(!plus_one.overflow);
+    assert(plus_one.bound == SatBound::max_finite());
 
     auto inf = SatBound::infinite();
     assert(inf.is_infinite());
@@ -53,6 +78,7 @@ static void test_sat_bound() {
     // sat_add1 on MAX_FINITE must overflow and NEVER promote to Infinite (ADV-08D)
     auto ov = sat_add1(*max_f);
     assert(ov.overflow);
+    assert(ov.bound == SatBound::max_finite());
 
     // sat_add1 on Infinite stays Infinite without overflow
     auto inf_plus = sat_add1(inf);
@@ -60,10 +86,10 @@ static void test_sat_bound() {
     assert(inf_plus.bound.is_infinite());
 
     // Normal increment
-    auto three = SatBound::finite_unchecked(3u);
+    auto three = *SatBound::finite(3u);
     auto four = sat_add1(three);
     assert(!four.overflow);
-    assert(four.bound == SatBound::finite_unchecked(4u));
+    assert(four.bound == *SatBound::finite(4u));
 
     // Ordering: Finite < Infinite
     assert(three < inf);
@@ -72,8 +98,13 @@ static void test_sat_bound() {
     assert(sat_min(three, four.bound) == three);
     assert(sat_max(three, four.bound) == four.bound);
 
-    // meets_lower_bound
+    // BOUND_EXHAUSTED_LB == Finite(0) and d=0 / d+1 threshold consistency
+    assert(BOUND_EXHAUSTED_LB == SatBound::zero());
+    assert(meets_lower_bound(BOUND_EXHAUSTED_LB, 0u));
+    assert(!meets_lower_bound(BOUND_EXHAUSTED_LB, 1u));
     assert(meets_lower_bound(inf, 100u));
+    assert(meets_lower_bound(inf, SatBound::MAX_FINITE));
+    assert(!meets_lower_bound(inf, UMAX)); // invalid required_bound_plies
     assert(meets_lower_bound(four.bound, 4u));
     assert(meets_lower_bound(four.bound, 3u));
     assert(!meets_lower_bound(three, 4u));
@@ -228,17 +259,22 @@ static void test_header_validation() {
     }
 }
 
-static void test_parse_sfen_pre03a() {
+static void test_parse_sfen_pre03a_and_adversarial() {
     Ruleset core = Ruleset::core_v1();
     Ruleset dual = core;
     dual.king_mode = KingMode::DUAL_KING;
 
+    auto expect_invalid = [&](const std::string& sfen, const Ruleset& r = Ruleset::core_v1(), Color atk = Color::BLACK) {
+        auto res = parse_sfen_checked(sfen, r, atk);
+        assert(res.status.status == VerificationStatus::INVALID);
+        assert(res.status.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+    };
+
     // 1. Valid single_king SFEN (Black attacker)
     {
-        // Board: 1 white king, 1 black pawn. Hand: 1 black gold.
-        // Remaining white hand: 18-1=17 pawns, 4 lances, 4 knights, 4 silvers, 4-1=3 golds, 2 bishops, 2 rooks.
         auto res = parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/9 b G 1", core, Color::BLACK);
         assert(res.status.status == VerificationStatus::VALID);
+        assert(res.key.is_normalized());
         assert(res.key.turn == Color::BLACK);
         assert(res.key.black_hand[static_cast<size_t>(PieceType::GOLD)] == 1);
         assert(res.key.white_hand[static_cast<size_t>(PieceType::GOLD)] == 3);
@@ -250,6 +286,7 @@ static void test_parse_sfen_pre03a() {
     {
         auto res = parse_sfen_checked("9/9/9/9/9/9/4p4/9/4K4 w g 1", core, Color::WHITE);
         assert(res.status.status == VerificationStatus::VALID);
+        assert(res.key.is_normalized());
         assert(res.key.turn == Color::WHITE);
         assert(res.key.white_hand[static_cast<size_t>(PieceType::GOLD)] == 1);
         assert(res.key.black_hand[static_cast<size_t>(PieceType::GOLD)] == 3);
@@ -257,49 +294,58 @@ static void test_parse_sfen_pre03a() {
     }
 
     // 3. King mode mismatch (ADV-11C)
-    {
-        // Dual king SFEN under SINGLE_KING -> INVALID
-        auto r1 = parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/4K4 b G 1", core, Color::BLACK);
-        assert(r1.status.status == VerificationStatus::INVALID);
-        assert(r1.status.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+    expect_invalid("4k4/9/4P4/9/9/9/9/9/4K4 b G 1", core, Color::BLACK);
+    expect_invalid("4k4/9/4P4/9/9/9/9/9/9 b G 1", dual, Color::BLACK);
+    assert(parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/4K4 b G 1", dual, Color::BLACK).status.status == VerificationStatus::VALID);
 
-        // Single king SFEN under DUAL_KING -> INVALID
-        auto r2 = parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/9 b G 1", dual, Color::BLACK);
-        assert(r2.status.status == VerificationStatus::INVALID);
-        assert(r2.status.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+    // 4. PRE-03a per-piece-type limits (<= 40 total pieces, but exceeding piece type cap)
+    expect_invalid("4k4/9/4G4/9/9/9/9/9/9 b 2G2g 1");  // 5 golds
+    expect_invalid("4k4/9/4R4/9/9/9/9/9/9 b Rr 1");    // 3 rooks
+    expect_invalid("4k4/9/4B4/9/9/9/9/9/9 b Bb 1");    // 3 bishops
+    expect_invalid("4k4/9/4P4/9/9/9/9/9/9 b 18P 1");   // 19 pawns
 
-        // Dual king SFEN under DUAL_KING -> VALID
-        auto r3 = parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/4K4 b G 1", dual, Color::BLACK);
-        assert(r3.status.status == VerificationStatus::VALID);
-    }
+    // 5. Non-mover king already in check at P_0
+    expect_invalid("4k4/4P4/9/9/9/9/9/9/9 b - 1");     // pawn check
+    expect_invalid("4k4/9/6B2/9/9/9/9/9/9 b - 1");     // bishop check
+    expect_invalid("4k4/9/5N3/9/9/9/9/9/9 b - 1");     // knight check
 
-    // 4. PRE-03a total piece overflow: 5 golds (1 on board + 2 black + 2 white) -> INVALID
-    {
-        auto r = parse_sfen_checked("4k4/9/4G4/9/9/9/9/9/9 b 2G2g 1", core, Color::BLACK);
-        assert(r.status.status == VerificationStatus::INVALID);
-        assert(r.status.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
-    }
+    // 6. Dead-end pieces (both Black & White) & initial nifu
+    expect_invalid("4k3P/9/9/9/9/9/9/9/9 b - 1");      // black pawn on rank 1
+    expect_invalid("4k3L/9/9/9/9/9/9/9/9 b - 1");      // black lance on rank 1
+    expect_invalid("4k4/3N5/9/9/9/9/9/9/9 b - 1");     // black knight on rank 2
+    expect_invalid("4k4/9/9/9/9/9/9/9/4p4 b - 1");     // white pawn on rank 9
+    expect_invalid("4k4/9/9/9/9/9/9/9/4l4 b - 1");     // white lance on rank 9
+    expect_invalid("4k4/9/9/9/9/9/9/4n4/9 b - 1");     // white knight on rank 8
+    expect_invalid("4k4/9/4P4/9/4P4/9/9/9/9 b - 1");   // black nifu
 
-    // 5. Non-mover king already in check at P_0 -> INVALID
-    {
-        // Black pawn on 5b directly in front of white king on 5a
-        auto r1 = parse_sfen_checked("4k4/4P4/9/9/9/9/9/9/9 b - 1", core, Color::BLACK);
-        assert(r1.status.status == VerificationStatus::INVALID);
+    // 7. Malformed board tokens (+K, +G, ++P, trailing +, +1, 0, consecutive digits, wrong ranks)
+    expect_invalid("4+k4/9/9/9/9/9/9/9/9 b - 1");
+    expect_invalid("4k4/9/4+G4/9/9/9/9/9/9 b - 1");
+    expect_invalid("4k4/9/4++P4/9/9/9/9/9/9 b - 1");
+    expect_invalid("4k4/9/8+/9/9/9/9/9/9 b - 1");
+    expect_invalid("4k4/9/9/9/9/9/9/9/8+ b - 1");
+    expect_invalid("4k4/9/+1P7/9/9/9/9/9/9 b - 1");
+    expect_invalid("4k4/9/09/9/9/9/9/9/9 b - 1");
+    expect_invalid("4k4/9/45/9/9/9/9/9/9 b - 1");
+    expect_invalid("4k4/9/9/9/9/9/9/9 b - 1");         // 8 ranks
 
-        // Black bishop on 3c giving diagonal check to white king on 5a
-        auto r2 = parse_sfen_checked("4k4/9/6B2/9/9/9/9/9/9 b - 1", core, Color::BLACK);
-        assert(r2.status.status == VerificationStatus::INVALID);
+    // 8. Malformed hand tokens (0P, 1P, overflow, trailing digit, +P, K, duplicate)
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b 0P 1");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b 1P 1");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b 99999999999P 1");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b 2 1");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b +P 1");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b K 1");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b P2P 1");
+    // Out-of-order valid hand string (white pawn, black rook)
+    assert(parse_sfen_checked("4k4/9/9/9/9/9/9/9/9 b pR 1", core, Color::BLACK).status.status == VerificationStatus::VALID);
 
-        // Black knight on 4c giving check to white king on 5a
-        auto r3 = parse_sfen_checked("4k4/9/5N3/9/9/9/9/9/9 b - 1", core, Color::BLACK);
-        assert(r3.status.status == VerificationStatus::INVALID);
-    }
-
-    // 6. Dead-end piece & initial nifu -> INVALID
-    {
-        assert(parse_sfen_checked("4k3P/9/9/9/9/9/9/9/9 b - 1", core, Color::BLACK).status.status == VerificationStatus::INVALID);
-        assert(parse_sfen_checked("4k4/9/4P4/9/4P4/9/9/9/9 b - 1", core, Color::BLACK).status.status == VerificationStatus::INVALID);
-    }
+    // 9. Extra tokens, bad ply, turn mismatch
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b - 1 extra");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b - 0");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b - abc");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 b - 99999999999999999999999");
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 w - 1", core, Color::BLACK);
 }
 
 int main() {
@@ -307,7 +353,7 @@ int main() {
     test_sat_bound();
     test_failure_status_mapping();
     test_header_validation();
-    test_parse_sfen_pre03a();
+    test_parse_sfen_pre03a_and_adversarial();
     std::cout << "test_phase2a: ALL PASSED\n";
     return 0;
 }

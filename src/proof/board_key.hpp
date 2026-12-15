@@ -106,7 +106,26 @@ struct ExactBoardKey {
         if (c == Color::BLACK) black_hand[idx] = count;
         else white_hand[idx] = count;
     }
+
+    constexpr void normalize_unused_slots() {
+        black_hand[0] = 0;
+        white_hand[0] = 0;
+    }
+
+    constexpr bool is_normalized() const {
+        if (black_hand[0] != 0 || white_hand[0] != 0) return false;
+        if (turn != Color::BLACK && turn != Color::WHITE) return false;
+        for (Piece p : board) {
+            if (p == EMPTY_PIECE) continue;
+            uint8_t pt_raw = p & 0x0Fu;
+            if (pt_raw < 1 || pt_raw > 14) return false;
+            if ((p & 0xE0u) != 0) return false;
+        }
+        return true;
+    }
 };
+
+static_assert(sizeof(ExactBoardKey) == 98, "ExactBoardKey must be 98 bytes with zero padding");
 
 // Hash functor for unordered_map bucket indexing only; equality always uses ExactBoardKey::operator==.
 struct ExactBoardKeyHash {

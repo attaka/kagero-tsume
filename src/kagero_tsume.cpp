@@ -2029,6 +2029,7 @@ struct SolverConfig {
     int max_depth = 200;
     int num_threads = 1;
     double max_time_ms = 0.0; // <= 0 means unlimited
+    bool force_deadline_expired = false; // deterministic test hook: sets deadline strictly in the past
     std::atomic<bool>* external_stop = nullptr;
     bool find_shortest = false;
     bool verify_proof = true;
@@ -2167,8 +2168,10 @@ public:
         aborted_ = false;
         abort_reason_ = AbortReason::NONE;
         external_stop_ = cfg.external_stop;
-        has_deadline_ = (cfg.max_time_ms > 0.0);
-        if (has_deadline_) {
+        has_deadline_ = (cfg.force_deadline_expired || cfg.max_time_ms > 0.0);
+        if (cfg.force_deadline_expired) {
+            deadline_ = t0 - std::chrono::seconds(1);
+        } else if (has_deadline_) {
             deadline_ = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                 std::chrono::duration<double, std::milli>(cfg.max_time_ms));
         }
@@ -9059,7 +9062,7 @@ inline int run_self_test(bool verbose_stats = false) {
                 DfPnSolver::Config ctime;
                 ctime.max_nodes = 500000;
                 ctime.num_threads = nthreads;
-                ctime.max_time_ms = 1e-6; // immediate deadline expiry
+                ctime.force_deadline_expired = true; // deterministic past deadline (clock-tick independent)
                 auto rt = sb.solve(p11, ctime);
 
                 // Also verify minimize_strict_pv honors external_stop (once on 1T)

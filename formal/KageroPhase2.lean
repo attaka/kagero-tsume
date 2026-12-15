@@ -1119,7 +1119,7 @@ def IsGreatestSafeOn (C : List (Pos × Pos)) (p0 p : Pos → Pos → Nat) (root 
 
 def simCands : List (Nat × Nat) := [(1, 3), (2, 3)]
 
-private theorem sim_safe_not_both_zero {p : Nat → Nat → Nat}
+theorem sim_safe_not_both_zero {p : Nat → Nat → Nat}
     (hsafe : IsSafeReductionOn simGame simCands unitPrice p 0 2) :
     p 1 3 ≥ 1 ∨ p 2 3 ≥ 1 := by
   apply Classical.byContradiction
@@ -2106,7 +2106,7 @@ mutual
     | c :: cs => depSet c ++ depSetList cs
 end
 
-private theorem mem_depSetList {Pos : Type} [DecidableEq Pos] {c : LBTree Pos}
+theorem mem_depSetList {Pos : Type} [DecidableEq Pos] {c : LBTree Pos}
     {cs : List (LBTree Pos)} {x : Pos} (hc : c ∈ cs) (hx : x ∈ depSet c) :
     x ∈ depSetList cs := by
   induction cs with
@@ -2307,5 +2307,158 @@ end Task69GhiAdversarial
 
 #print axioms thm_69_unsound_lb_sharing_without_depset
 #print axioms thm_69_unsound_ub_sharing_cross_history
+
+-- Complete #print axioms audit for all 14 helper theorems (TASK-74)
+#print axioms leOptNat_of_succ
+#print axioms leOptNat_of_add1
+#print axioms leOptNat_min_left
+#print axioms leOptNat_min_right
+#print axioms leOptNat_lbFold_mem
+#print axioms whistB_not_mem_hist
+#print axioms list_max_witness
+#print axioms sim_unit_wins_2
+#print axioms sim_exact_2_unit
+#print axioms sim_exact_2_zero1
+#print axioms sim_exact_2_zero2
+#print axioms sim_safe_not_both_zero
+#print axioms normalizeCell_idempotent
+#print axioms mem_depSetList
+
+section Task71To75Obligations
+
+/-- TASK-71: Upper bound U + Lower bound (U - 1) certifies ShortestPos at U. -/
+theorem thm_71_shortest_from_ub_lb {Pos : Type} (G : Game Pos) {root : Pos} {U : Nat}
+    (_hU : 1 ≤ U) (hub : WPos G U root) (hlb : ¬ WPos G (U - 1) root) :
+    ShortestPos G root U := by
+  refine ⟨hub, fun n hn => ?_⟩
+  have hle : n ≤ U - 1 := Nat.le_pred_of_lt hn
+  intro hwn
+  exact hlb (wpos_mono G hle hwn)
+
+/-- TASK-71: Fail-Closed verification gate: UNKNOWN/INVALID never satisfy Soundness. -/
+inductive CertStatus | valid | invalid | unknown
+deriving DecidableEq, Repr
+
+theorem thm_71_fail_closed_gate (st : CertStatus) (sound : Prop)
+    (_hgate : st = .valid → sound) (hnot : st ≠ .valid) : ¬ (st = .valid ∧ sound) := by
+  intro ⟨hv, _⟩
+  exact hnot hv
+
+/-- TASK-72: Dual-king defender uchifuzume model (`forbid` vs `allow`). -/
+def dualKingEvasions {State : Type}
+    (hasAtkKing : Bool)
+    (isInCheckAfter : State → Turn → Bool)
+    (pseudoEvasions : State → List (Bool × State))
+    (tier0AtkChecks : State → List State)
+    (forbidDefUchifuzume : Bool)
+    (s : State) : List State :=
+  ((pseudoEvasions s).filter fun m =>
+    !isInCheckAfter m.2 Turn.def &&
+    !(forbidDefUchifuzume && hasAtkKing && m.1 && isInCheckAfter m.2 Turn.atk &&
+      (tier0AtkChecks m.2).isEmpty)
+  ).map Prod.snd
+
+/-- TASK-72: In SINGLE_KING (`hasAtkKing = false`), `forbid` and `allow` are observationally identical. -/
+theorem thm_72_single_king_obs_equiv {State : Type}
+    (isInCheckAfter : State → Turn → Bool)
+    (pseudoEvasions : State → List (Bool × State))
+    (tier0AtkChecks : State → List State)
+    (s : State) :
+    dualKingEvasions false isInCheckAfter pseudoEvasions tier0AtkChecks true s =
+    dualKingEvasions false isInCheckAfter pseudoEvasions tier0AtkChecks false s := by
+  simp [dualKingEvasions]
+
+/-- TASK-72: In DUAL_KING (`hasAtkKing = true`), a defender pawn-drop counter-check
+    with no attacker replies separates `forbid` (empty) from `allow` (non-empty). -/
+theorem thm_72_dual_king_uchifuzume_separation :
+    let chk := fun (_ : Nat) (t : Turn) => match t with | .atk => true | .def => false
+    dualKingEvasions true chk (fun _ => [(true, 1)]) (fun _ => []) true 0 = [] ∧
+    dualKingEvasions true chk (fun _ => [(true, 1)]) (fun _ => []) false 0 = [1] := by
+  decide
+
+/-- TASK-73: PRE-03a complement override collision witness:
+    Two distinct explicit defender hand counts (0 vs 1) with identical board & attacker hand
+    produce the exact same BoardKeySpec when defender hand is computed as complement. -/
+def pre03aComplementKey (boardPawn atkPawn _defPawn : Nat) : BoardKeySpec where
+  board _ := boardPawn
+  blackHand i := if i.val = 1 then atkPawn else 0
+  whiteHand i := if i.val = 1 then (18 - boardPawn - atkPawn) else 0
+  turn := Turn.atk
+
+theorem thm_73_pre03a_hand_collision_witness :
+    pre03aComplementKey 0 1 0 = pre03aComplementKey 0 1 1 := rfl
+
+/-- TASK-74: Concrete non-vacuity witness for `GlobalSolverBundle` using a 1-ply mate bridge. -/
+def mate1Bridge : ShogiRulesetBridge Nat Nat where
+  turn n := if n = 0 then Turn.atk else Turn.def
+  isInCheck n t := decide (n = 1 ∧ t = Turn.def)
+  legalChecks n := if n = 0 then [1] else []
+  legalEvasions _ := []
+  applyMove _ m := m
+
+theorem thm_74_global_bundle_nonvacuous :
+    Nonempty (GlobalSolverBundle mate1Bridge mate1Bridge (fun a b => a = b)
+      0 0 1 0 (fun _ _ => 1) [] 1 0 1) := by
+  refine ⟨{
+    bridge := ?_
+    rel := rfl
+    upper_mate := ?_
+    lb_tree := LBTree.boundExhausted 0
+    lb_pos := rfl
+    lb_valid := ?_
+    lb_bound := by simp [lbVal, leOptNat]
+    mudaai_chain := trivial
+    mudaai_exact := ?_
+    sakui_short := ?_
+    sakui_cook := ?_
+  }⟩
+  · refine ⟨fun _ _ h => by subst h; rfl, fun _ _ h => by subst h; rfl, ?_, ?_, ?_, ?_⟩
+    · intro s1 s2 h _ m1 hm1; subst h; exact ⟨m1, hm1, rfl⟩
+    · intro s1 s2 h _ m2 hm2; subst h; exact ⟨m2, hm2, rfl⟩
+    · intro s1 s2 h _ m1 hm1; subst h; exact ⟨m1, hm1, rfl⟩
+    · intro s1 s2 h _ m2 hm2; subst h; exact ⟨m2, hm2, rfl⟩
+  · refine Or.inr (Or.inl ⟨rfl, 1, by simp [mate1Bridge, ShogiRulesetBridge.toGame], ?_⟩)
+    exact ⟨rfl, by simp [mate1Bridge, ShogiRulesetBridge.toGame]⟩
+  · simp [ValidLBTree, mate1Bridge, ShogiRulesetBridge.toGame]
+  · refine ⟨⟨1, PriceWins.atk (k := 0) (q := 1) rfl (by simp [mate1Bridge, ShogiRulesetBridge.toGame])
+      (PriceWins.mated rfl (by simp [mate1Bridge, ShogiRulesetBridge.toGame])) (by decide)⟩,
+      fun n hn h hw => ?_⟩
+    have hn0 : n = 0 := by omega
+    subst hn0
+    cases hw with
+    | mated ht _ => simp [mate1Bridge, ShogiRulesetBridge.toGame] at ht
+    | atk _ _ _ hcost => simp [lastPrice] at hcost
+    | defender hdef _ _ _ _ => simp [mate1Bridge, ShogiRulesetBridge.toGame] at hdef
+  · refine ⟨?_, fun n hn => ?_⟩
+    · refine Or.inr (Or.inl ⟨rfl, 1, by simp [mate1Bridge, ShogiRulesetBridge.toGame], ?_⟩)
+      exact ⟨rfl, by simp [mate1Bridge, ShogiRulesetBridge.toGame]⟩
+    · have hn0 : n = 0 := by omega
+      subst hn0
+      intro ⟨ht, _⟩
+      simp [mate1Bridge, ShogiRulesetBridge.toGame] at ht
+  · refine ⟨rfl, by simp [mate1Bridge, ShogiRulesetBridge.toGame], ?_, ?_⟩
+    · exact ⟨rfl, by simp [mate1Bridge, ShogiRulesetBridge.toGame]⟩
+    · intro m' hm' hne
+      simp [mate1Bridge, ShogiRulesetBridge.toGame] at hm'
+      exact absurd hm' hne
+
+/-- TASK-75: UNKNOWN (e.g. budget exhaustion) does not imply absence of cooks (`CookFreeAt`). -/
+theorem thm_75_unknown_not_defect_free :
+    ∃ (G : Game Nat) (p m : Nat) (st : CertStatus),
+      st = .unknown ∧ ¬ CookFreeAt G p 0 m := by
+  refine ⟨varCookGame, 3, 4, .unknown, rfl, ?_⟩
+  intro hc
+  have h4 := hc.2.2.2 5 (by simp [varCookGame]) (by decide)
+  exact h4 ⟨rfl, by simp [varCookGame]⟩
+
+end Task71To75Obligations
+
+#print axioms thm_71_shortest_from_ub_lb
+#print axioms thm_71_fail_closed_gate
+#print axioms thm_72_single_king_obs_equiv
+#print axioms thm_72_dual_king_uchifuzume_separation
+#print axioms thm_73_pre03a_hand_collision_witness
+#print axioms thm_74_global_bundle_nonvacuous
+#print axioms thm_75_unknown_not_defect_free
 
 end KageroPhase2

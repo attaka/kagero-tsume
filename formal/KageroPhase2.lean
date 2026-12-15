@@ -575,4 +575,162 @@ end SatBoundThreshold
 #print axioms thm_17_unguarded_lb_hist_requires_d_plus_1
 #print axioms thm_17_unguarded_lb_root_requires_d_plus_1
 
+section MudaaiTheory
+
+variable {Pos : Type} (G : Game Pos)
+
+/-- Edge-priced finite forced-mate predicate (TASK-23):
+    `PriceWins G price h n p` means attacker can force mate from `p`
+    with strategy-tree height ≤ `h` and total edge cost ≤ `n`. -/
+inductive PriceWins (price : Pos → Pos → Nat) : Nat → Nat → Pos → Prop where
+  | mated {h n p} :
+      G.turn p = Turn.def → G.isMated p = true →
+      PriceWins price h n p
+  | atk {h n k p q} :
+      G.turn p = Turn.atk → q ∈ G.succ p →
+      PriceWins price h k q → price p q + k ≤ n →
+      PriceWins price (h + 1) n p
+  | defender {h n p} :
+      G.turn p = Turn.def → G.isMated p = false →
+      (∃ q, q ∈ G.succ p) →
+      (∀ q ∈ G.succ p, price p q ≤ n) →
+      (∀ q ∈ G.succ p, PriceWins price h (n - price p q) q) →
+      PriceWins price (h + 1) n p
+
+/-- Monotonicity: lowering edge prices and raising budget preserves winning (V_T ≤ V_S) -/
+theorem thm_23_price_wins_mono {p1 p2 : Pos → Pos → Nat} {h n1 n2 : Nat} {s : Pos}
+    (hw : PriceWins G p1 h n1 s) (hn : n1 ≤ n2)
+    (hp : ∀ x y, p2 x y ≤ p1 x y) :
+    PriceWins G p2 h n2 s := by
+  induction hw generalizing n2 with
+  | mated ht hm =>
+      exact PriceWins.mated ht hm
+  | @atk h n k p q hatk hmem _ hcost ih =>
+      have hle := hp p q
+      exact PriceWins.atk hatk hmem (ih (Nat.le_refl k)) (by omega)
+  | @defender h n p hdef hm hex hcap hall ih =>
+      refine PriceWins.defender hdef hm hex (fun q hmem => ?_) (fun q hmem => ?_)
+      · have hle := hp p q
+        have hc := hcap q hmem
+        omega
+      · have hle := hp p q
+        exact ih q hmem (by omega)
+
+/-- Local parent-value preservation iff (SEMANTICS.md §4.3, TASK-23) -/
+theorem thm_23_local_preservation_iff (B K v : Nat) :
+    Nat.max B (Nat.min K (2 + v)) = Nat.max B (Nat.min K (1 + v)) ↔
+    (Nat.min K (2 + v) ≤ B ∨ Nat.min K (2 + v) = Nat.min K (1 + v)) := by
+  simp only [Nat.max_def, Nat.min_def]
+  by_cases h1 : K ≤ 2 + v <;> by_cases h2 : K ≤ 1 + v <;>
+    by_cases h3 : B ≤ 2 + v <;> by_cases h4 : B ≤ 1 + v <;>
+    by_cases h5 : B ≤ K <;>
+    simp [h1, h2, h3, h4, h5] <;> omega
+
+/-- Simultaneous reduction non-preservation counterexample (TASK-23):
+    4-node game: 0(def) -> [1, 2], 1(atk) -> [3], 2(atk) -> [3], 3(def, mated).
+    Each single capture zeroing preserves parent value 2,
+    but zeroing both drops parent value to 1 (< 2). -/
+def simGame : Game Nat where
+  turn n := if n = 1 ∨ n = 2 then Turn.atk else Turn.def
+  succ n := match n with
+    | 0 => [1, 2]
+    | 1 => [3]
+    | 2 => [3]
+    | _ => []
+  isMated n := n == 3
+
+def unitPrice : Nat → Nat → Nat := fun _ _ => 1
+def zero1Price : Nat → Nat → Nat := fun x y => if x = 1 ∧ y = 3 then 0 else 1
+def zero2Price : Nat → Nat → Nat := fun x y => if x = 2 ∧ y = 3 then 0 else 1
+def zeroBothPrice : Nat → Nat → Nat := fun x y => if (x = 1 ∨ x = 2) ∧ y = 3 then 0 else 1
+
+theorem sim_unit_not_1 : ∀ h, ¬ PriceWins simGame unitPrice h 1 0 := by
+  intro h hw
+  cases hw with
+  | mated _ hm => simp [simGame] at hm
+  | atk hatk _ _ _ => simp [simGame] at hatk
+  | defender _ _ _ _ hall =>
+      have h1 := hall 1 (by simp [simGame])
+      cases h1 with
+      | mated _ hm => simp [simGame] at hm
+      | @atk _ _ _ _ q' _ hmem _ hcost =>
+          have hq3 : q' = 3 := by simpa [simGame] using hmem
+          subst hq3
+          simp [unitPrice] at hcost
+      | defender hdef _ _ _ _ => simp [simGame] at hdef
+
+theorem sim_zero1_not_1 : ∀ h, ¬ PriceWins simGame zero1Price h 1 0 := by
+  intro h hw
+  cases hw with
+  | mated _ hm => simp [simGame] at hm
+  | atk hatk _ _ _ => simp [simGame] at hatk
+  | defender _ _ _ _ hall =>
+      have h2 := hall 2 (by simp [simGame])
+      cases h2 with
+      | mated _ hm => simp [simGame] at hm
+      | @atk _ _ _ _ q' _ hmem _ hcost =>
+          have hq3 : q' = 3 := by simpa [simGame] using hmem
+          subst hq3
+          simp [zero1Price] at hcost
+      | defender hdef _ _ _ _ => simp [simGame] at hdef
+
+theorem sim_zero2_not_1 : ∀ h, ¬ PriceWins simGame zero2Price h 1 0 := by
+  intro h hw
+  cases hw with
+  | mated _ hm => simp [simGame] at hm
+  | atk hatk _ _ _ => simp [simGame] at hatk
+  | defender _ _ _ _ hall =>
+      have h1 := hall 1 (by simp [simGame])
+      cases h1 with
+      | mated _ hm => simp [simGame] at hm
+      | @atk _ _ _ _ q' _ hmem _ hcost =>
+          have hq3 : q' = 3 := by simpa [simGame] using hmem
+          subst hq3
+          simp [zero2Price] at hcost
+      | defender hdef _ _ _ _ => simp [simGame] at hdef
+
+theorem sim_zeroBoth_wins_1 : PriceWins simGame zeroBothPrice 2 1 0 := by
+  refine PriceWins.defender rfl rfl ⟨1, by simp [simGame]⟩ (fun q hq => ?_) (fun q hq => ?_)
+  · have h12 : q = 1 ∨ q = 2 := by simpa [simGame] using hq
+    rcases h12 with rfl | rfl <;> simp [zeroBothPrice]
+  · have h12 : q = 1 ∨ q = 2 := by simpa [simGame] using hq
+    rcases h12 with rfl | rfl
+    · exact PriceWins.atk (k := 0) (q := 3) (by simp [simGame]) (by simp [simGame])
+        (PriceWins.mated rfl rfl) (by simp [zeroBothPrice])
+    · exact PriceWins.atk (k := 0) (q := 3) (by simp [simGame]) (by simp [simGame])
+        (PriceWins.mated rfl rfl) (by simp [zeroBothPrice])
+
+/-- S5 Path Monotonicity (Soundness of `P_now ⊆ P_proof` cache guard, TASK-23) -/
+theorem thm_23_s5_path_monotone_subset :
+    ∀ d p hist1 hist2, (∀ q, q ∈ hist1 → q ∈ hist2) →
+      WHistB G d p hist2 → WHistB G d p hist1 := by
+  intro d
+  induction d with
+  | zero =>
+      intro p hist1 hist2 hsub ⟨hnot2, ht, hm⟩
+      exact ⟨fun h1 => hnot2 (hsub p h1), ht, hm⟩
+  | succ d ih =>
+      intro p hist1 hist2 hsub hw
+      rcases hw with h0 | ⟨hnot2, hstep⟩
+      · exact Or.inl (ih p hist1 hist2 hsub h0)
+      · have hnot1 : ¬(p ∈ hist1) := fun h1 => hnot2 (hsub p h1)
+        have hsub' : ∀ q, q ∈ (p :: hist1) → q ∈ (p :: hist2) := by
+          intro q hq
+          rcases List.mem_cons.mp hq with rfl | htail
+          · exact List.mem_cons_self
+          · exact List.mem_cons_of_mem p (hsub q htail)
+        rcases hstep with ⟨hatk, q, hmem, hq⟩ | ⟨hdef, hall⟩
+        · exact Or.inr ⟨hnot1, Or.inl ⟨hatk, q, hmem, ih q (p :: hist1) (p :: hist2) hsub' hq⟩⟩
+        · exact Or.inr ⟨hnot1, Or.inr ⟨hdef, fun q hmem => ih q (p :: hist1) (p :: hist2) hsub' (hall q hmem)⟩⟩
+
+end MudaaiTheory
+
+#print axioms thm_23_price_wins_mono
+#print axioms thm_23_local_preservation_iff
+#print axioms sim_unit_not_1
+#print axioms sim_zero1_not_1
+#print axioms sim_zero2_not_1
+#print axioms sim_zeroBoth_wins_1
+#print axioms thm_23_s5_path_monotone_subset
+
 end KageroPhase2

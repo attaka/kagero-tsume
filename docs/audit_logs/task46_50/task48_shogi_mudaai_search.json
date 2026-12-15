@@ -1,0 +1,47 @@
+{
+  "schema_version": "kagero.task48_shogi_mudaai_search.v1",
+  "search_bounds": {
+    "max_depth_plies": 3,
+    "max_perm_edges": 4,
+    "interposition_filter": "strict_genuine_interposition_only (non-king drop or move to empty square)",
+    "total_candidates_generated": 60,
+    "total_legal_9x9_positions_evaluated": 60,
+    "multi_interpose_nodes_permutation_checked": 14
+  },
+  "class_breakdown": {
+    "移動合": {
+      "legal_positions": 12,
+      "mate_found_d3": 0,
+      "multi_interpose_nodes": 0,
+      "non_confluent_found": 0
+    },
+    "中合": {
+      "legal_positions": 12,
+      "mate_found_d3": 0,
+      "multi_interpose_nodes": 0,
+      "non_confluent_found": 0
+    },
+    "連続合": {
+      "legal_positions": 12,
+      "mate_found_d3": 0,
+      "multi_interpose_nodes": 0,
+      "non_confluent_found": 0
+    },
+    "持駒枯渇": {
+      "legal_positions": 12,
+      "mate_found_d3": 8,
+      "multi_interpose_nodes": 8,
+      "non_confluent_found": 0
+    },
+    "打ち歩詰め複合": {
+      "legal_positions": 12,
+      "mate_found_d3": 6,
+      "multi_interpose_nodes": 6,
+      "non_confluent_found": 0
+    }
+  },
+  "non_confluent_counterexamples_found": 0,
+  "counterexamples": [],
+  "unverified_scope": "depth >= 5 plies, deep hand-depletion chains (>3 plies), and >4 simultaneous mutually-exclusive interpositions remain UNVERIFIED",
+  "epistemic_status": "未発見（有界探索範囲内・不存在証明としては扱わない）"
+}

@@ -1,0 +1,186 @@
+{
+  "schema_version": "kagero.stage2cd_live_audit.v1",
+  "target_commit": "f7d0236b1b52e48e09ed5a2e3c56dbc7cd862987",
+  "isolation_mode": "git_archive_hermetic",
+  "asan_ubsan_clean": true,
+  "iut_cases": {
+    "total": 18,
+    "pass": 17,
+    "fail": 1,
+    "details": {
+      "G2C-01": "PASS",
+      "G2C-02": "PASS",
+      "G2C-03": "PASS",
+      "G2C-04": "PASS",
+      "G2C-05": "PASS",
+      "G2C-06": "FAIL",
+      "G2C-07": "PASS",
+      "G2C-08": "PASS",
+      "G2D-01": "PASS",
+      "G2D-02": "PASS",
+      "G2D-03": "PASS",
+      "G2D-04": "PASS",
+      "G2CD-01": "PASS",
+      "G2CD-02": "PASS",
+      "G2CD-03": "PASS",
+      "G2CD-04": "PASS",
+      "G2CD-05": "PASS",
+      "G2CD-06": "PASS"
+    },
+    "raw_stdout": "=== 1. Stage 2C (G-2C) MateDagExtractor Independent Audit ===\n[PASS] G2C-01 : 1-ply MATE extract + JSON + IndependentVerifier (ub=1)\n[PASS] G2C-02 : 3-ply VALUE_UPPER_BOUND(3) with DEFEND_AND branching (ub=3)\n[PASS] G2C-03 : VALUE_UPPER_BOUND(1) on 3-ply mate rejected (status=UNKNOWN/VERIFY_NODE_LIMIT)\n[PASS] G2C-04 : Uchifuzume-only position rejected (status=UNKNOWN/VERIFY_NODE_LIMIT)\n[PASS] G2C-05 : Odd initial history MATE extract + verify (status=VALID)\n[FAIL] G2C-06 : Two kings under single_king ruleset rejected (status=VALID/NONE)\n[PASS] G2C-07 : ProofStore::save_json_atomic simulate_failure=true returns ok=false\n[PASS] G2C-08 : Budget fail-closed (time=VERIFY_TIME_LIMIT, stop=VERIFY_EXTERNAL_STOP)\n\n=== 2. Stage 2D (G-2D & G-2CD-MIN) LowerBoundDagExtractor & ShortestProofIntegrator Audit ===\n[PASS] G2D-01 : bound_plies=0 on 1-ply mateable position -> VALID (lb=0)\n[PASS] G2D-02 : bound_plies=1 on 1-ply mateable position rejected (status=UNKNOWN/INVALID_TERMINAL)\n[PASS] G2D-03 : 3-ply boundary sweep: d=1:VALID d=2:VALID d=3:UNKNOWN d=4:UNKNOWN\n[PASS] G2D-04 : MAX_FINITE valid (NO_CHECKS->Inf) & UINT32_MAX rejected (MALFORMED_HEADER_OR_SFEN)\n[PASS] G2CD-01 : UB(3) + LB(2) -> SHORTEST_CERTIFIED(3) (struct & JSON)\n[PASS] G2CD-02 : UB(3) only -> UB_ONLY (shortest_certified=false)\n[PASS] G2CD-03 : LB(2) only -> LB_ONLY (shortest_certified=false)\n[PASS] G2CD-04 : UB(3) + LB(0) -> UNDETERMINED_GAP\n[PASS] G2CD-05 : Mismatched root SFEN & ruleset fail-closed (UNDETERMINED_VERIFICATION_FAILED, UNDETERMINED_VERIFICATION_FAILED)\n[PASS] G2CD-06 : Empty / malformed JSON fail-closed\n\nSummary: PASS=17 FAIL=1\n"
+  },
+  "independent_python_ref_cross_check": {
+    "total_emitted_certs": 6,
+    "agreed_valid": 6,
+    "details": [
+      {
+        "cert_file": "G2C-01_mate_1ply.json",
+        "certificate_kind": "mate",
+        "kt_extractor_emitted": true,
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "python_ref_derived_plies": 1,
+        "independent_agreement": true
+      },
+      {
+        "cert_file": "G2C-02_ub_3ply.json",
+        "certificate_kind": "value_upper_bound",
+        "kt_extractor_emitted": true,
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "python_ref_derived_plies": 3,
+        "independent_agreement": true
+      },
+      {
+        "cert_file": "G2C-05_odd_hist.json",
+        "certificate_kind": "mate",
+        "kt_extractor_emitted": true,
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "python_ref_derived_plies": 1,
+        "independent_agreement": true
+      },
+      {
+        "cert_file": "G2D-01_lb0_1ply.json",
+        "certificate_kind": "value_lower_bound",
+        "kt_extractor_emitted": true,
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "python_ref_derived_plies": 0,
+        "independent_agreement": true
+      },
+      {
+        "cert_file": "G2D-03_lb2_3ply.json",
+        "certificate_kind": "value_lower_bound",
+        "kt_extractor_emitted": true,
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "python_ref_derived_plies": 2,
+        "independent_agreement": true
+      },
+      {
+        "cert_file": "G2D-04_lb_maxfinite.json",
+        "certificate_kind": "value_lower_bound",
+        "kt_extractor_emitted": true,
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "python_ref_derived_plies": 4294967294,
+        "independent_agreement": true
+      }
+    ]
+  },
+  "live_12_mutants": {
+    "total": 12,
+    "killed": 12,
+    "survived": 0,
+    "preexisting": 0,
+    "unverifiable": 0,
+    "details": [
+      {
+        "mutant_id": "M2C-01_SKIP_DEPTH_LIMIT",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2C-03"
+        ]
+      },
+      {
+        "mutant_id": "M2C-02_SKIP_DEADLINE_BUDGET",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2C-08"
+        ]
+      },
+      {
+        "mutant_id": "M2C-03_SKIP_EXTERNAL_STOP",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2C-08"
+        ]
+      },
+      {
+        "mutant_id": "M2C-04_SHARED_UCHIFUZUME_BYPASS",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2C-04"
+        ]
+      },
+      {
+        "mutant_id": "M2C-05_SKIP_ATOMIC_SAVE_SIM_FAIL",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2C-07"
+        ]
+      },
+      {
+        "mutant_id": "M2C-06_CONFLATE_ODD_HIST_START_TURN",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2C-05"
+        ]
+      },
+      {
+        "mutant_id": "M2D-01_ALLOW_MATED_AS_BOUND_EXHAUSTED",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2D-02",
+          "G2D-03"
+        ]
+      },
+      {
+        "mutant_id": "M2D-02_SKIP_BOUND_MAX_FINITE_CHECK",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2D-04"
+        ]
+      },
+      {
+        "mutant_id": "M2D-03_CONFLATE_UB_ONLY_AS_SHORTEST",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2CD-02"
+        ]
+      },
+      {
+        "mutant_id": "M2D-04_SKIP_HEADERS_COMPATIBLE",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2CD-05"
+        ]
+      },
+      {
+        "mutant_id": "M2D-05_ALLOW_GAP_AS_SHORTEST",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2CD-04"
+        ]
+      },
+      {
+        "mutant_id": "M2D-06_CONFLATE_LB_ONLY_AS_SHORTEST",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2CD-03"
+        ]
+      }
+    ]
+  }
+}

@@ -1739,6 +1739,22 @@ public:
 
     explicit DfPnSolver(size_t tt_clusters = (1u << 17)) : tt_(tt_clusters) {}
 
+    bool test_bounded_proof_hand_regression(Position p_mate, Position p_nomate, int num_threads) {
+        stats_ = SolveStats{};
+        max_nodes_ = 200000;
+        max_depth_ = 200;
+        aborted_ = false;
+        btt_thread_safe_ = (num_threads > 1);
+        init_bounded_tt();
+        BoundedOutcome r1 = (num_threads > 1)
+            ? solve_bounded_parallel(p_mate, 3, num_threads)
+            : mid_bounded(p_mate, INF_PN - 1, INF_PN - 1, 3);
+        BoundedOutcome r2 = (num_threads > 1)
+            ? solve_bounded_parallel(p_nomate, 3, num_threads)
+            : mid_bounded(p_nomate, INF_PN - 1, INF_PN - 1, 3);
+        return (r1.pn == 0 && r2.dn == 0 && r2.pn != 0 && !aborted_);
+    }
+
     SolveResult solve(Position pos, const Config& cfg = Config{}) {
         auto t0 = std::chrono::steady_clock::now();
         SolveResult res;
@@ -3721,10 +3737,14 @@ private:
             for (Move m : moves) {
                 pos.do_move(m);
                 bool mated = !pos.has_any_evasion(WHITE);
+                Hand child_ph = HAND_EMPTY;
+                if (mated) {
+                    child_ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
+                }
                 pos.undo_move(m);
                 if (mated) {
                     stats_.mate1_hits++;
-                    Hand ph = backprop_proof_or(pos, m, HAND_EMPTY);
+                    Hand ph = backprop_proof_or(pos, m, child_ph);
                     if (btt_store(bhash, ph, 1, 0, INF_PN, m, ST_PROVEN))
                         bproof_store(bhash, BLACK, ph, 1, m);
                     return {0, INF_PN, m, ph};
@@ -3737,20 +3757,12 @@ private:
             }
         } else {
             pos.generate_evasions(moves);
+            has_interpose_sq = has_interpose_square(pos);
             if (moves.empty()) {
-                if (btt_store(bhash, HAND_EMPTY, 0, 0, INF_PN, Move::none(), ST_PROVEN))
-                    bproof_store(bhash, WHITE, HAND_EMPTY, 0, Move::none());
-                return {0, INF_PN, Move::none(), HAND_EMPTY};
-            }
-            Square checkers[2];
-            int nchk = pos.find_checkers(WHITE, checkers);
-            if (nchk == 1) {
-                int d = geom().dir_between[pos.king_sq[WHITE]][checkers[0]];
-                if (d >= 0) {
-                    int dist = std::max(std::abs(sq_x(pos.king_sq[WHITE]) - sq_x(checkers[0])),
-                                        std::abs(sq_y(pos.king_sq[WHITE]) - sq_y(checkers[0])));
-                    if (dist >= 2) has_interpose_sq = true;
-                }
+                Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_sq);
+                if (btt_store(bhash, ph, 0, 0, INF_PN, Move::none(), ST_PROVEN))
+                    bproof_store(bhash, WHITE, ph, 0, Move::none());
+                return {0, INF_PN, Move::none(), ph};
             }
         }
 
@@ -4043,10 +4055,14 @@ private:
             for (Move m : moves) {
                 pos.do_move(m);
                 bool mated = !pos.has_any_evasion(WHITE);
+                Hand child_ph = HAND_EMPTY;
+                if (mated) {
+                    child_ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
+                }
                 pos.undo_move(m);
                 if (mated) {
                     lst.mate1_hits++;
-                    Hand ph = backprop_proof_or(pos, m, HAND_EMPTY);
+                    Hand ph = backprop_proof_or(pos, m, child_ph);
                     if (btt_store(bhash, ph, 1, 0, INF_PN, m, ST_PROVEN))
                         bproof_store(bhash, BLACK, ph, 1, m);
                     return {0, INF_PN, m, ph};
@@ -4059,20 +4075,12 @@ private:
             }
         } else {
             pos.generate_evasions(moves);
+            has_interpose_sq = has_interpose_square(pos);
             if (moves.empty()) {
-                if (btt_store(bhash, HAND_EMPTY, 0, 0, INF_PN, Move::none(), ST_PROVEN))
-                    bproof_store(bhash, WHITE, HAND_EMPTY, 0, Move::none());
-                return {0, INF_PN, Move::none(), HAND_EMPTY};
-            }
-            Square checkers[2];
-            int nchk = pos.find_checkers(WHITE, checkers);
-            if (nchk == 1) {
-                int d = geom().dir_between[pos.king_sq[WHITE]][checkers[0]];
-                if (d >= 0) {
-                    int dist = std::max(std::abs(sq_x(pos.king_sq[WHITE]) - sq_x(checkers[0])),
-                                        std::abs(sq_y(pos.king_sq[WHITE]) - sq_y(checkers[0])));
-                    if (dist >= 2) has_interpose_sq = true;
-                }
+                Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_sq);
+                if (btt_store(bhash, ph, 0, 0, INF_PN, Move::none(), ST_PROVEN))
+                    bproof_store(bhash, WHITE, ph, 0, Move::none());
+                return {0, INF_PN, Move::none(), ph};
             }
         }
 
@@ -6773,6 +6781,20 @@ inline int run_self_test(bool verbose_stats = false) {
                       << " nodes=" << std::setw(6) << (r1.stats.nodes + r2.stats.nodes)
                       << " ms=" << std::fixed << std::setprecision(2) << std::setw(6)
                       << (r1.stats.elapsed_ms + r2.stats.elapsed_ms) << "\n";
+            if (ok) extra_passed++;
+        }
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver reg_solver(1u << 14);
+            Position p_mate, p_nomate;
+            bool ok = p_mate.parse_sfen(sfen_white_empty_3ply) &&
+                      p_nomate.parse_sfen(sfen_white_has_pawn_nomate) &&
+                      reg_solver.test_bounded_proof_hand_regression(p_mate, p_nomate, nthreads);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T19_bdom_distant_m1_1T" : "T20_bdom_distant_m1_4T")
+                      << " " << std::setw(7) << (ok ? "NO_MATE" : "FAIL")
+                      << " plies=3  ver=" << (ok ? "OK" : "NG") << "\n";
             if (ok) extra_passed++;
         }
     }

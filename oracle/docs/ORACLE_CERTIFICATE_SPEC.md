@@ -121,7 +121,33 @@
 
 ### 7.2 `oracle.cert.v1` $\to$ `positional.nomate.v1` 正規化変換器（TASK-08）
 - `oracle/verifier/cert_normalizer.py` を新規実装し、空履歴ルート（`prefix_moves == []`、`history_contract == "contract_b"`、`rep_key == "exact"`）の `UNBOUNDED_NO_MATE_PROOF` を位置的不詰み証明書 `positional.nomate.v1`（各 `ExactKey` に一意の `state_id`、OR 状態は全王手遷移を被覆、AND 状態は単一の合法応手 `chosen_move` と遷移先を保持）へ正規化する。
-- **Collapse Lemma 正規化アルゴリズム `[PROVEN]`**: DFS 証明木内の同一 AND `ExactKey` に複数応手が現れた場合、最小深度（または最初に現れた合法閉包）の単一選択へ縮約し、ルートからの BFS 到達可能状態のみを残すことで位置戦略の閉性を保存する。
+- **Collapse Lemma 正規化アルゴリズム `[PROVEN]`**: DFS 証明木内の同一 AND `ExactKey` に複数応手が現れた場合、最小深度（または最初に現れた合法閉包）の単一選択へ縮約し、ルートからの BFS 到達可能状態のみを残すことで位置戦略の閉性を保存する（TASK-18 にて Lean 4 定理 `thm_positional_nomate_sound` / `thm_collapse_tree_to_positional` として機械証明済み）。
 - **ゼロトラスト独立検査器 `verify_positional_nomate` 結果**:
   - 敵対的改竄テスト（`N01`–`N07`: 正常受理、ルート欠落、OR 王手欠落、AND 非合法応手、閉包外遷移、到達不能孤立サイクル、重複 `ExactKey`）: **7/7 PASS**（`EMPIRICALLY_VERIFIED`）。
   - **G5 全件回帰テスト（23 件の複数選択 AND 事例を含む）**: **152/152** の `UNBOUNDED_NO_MATE_PROOF` すべてが `positional.nomate.v1` へ正規化され、ゼロトラスト独立検証を **失敗 0 件** で通過（`oracle/results/cert_normalizer_g5.json`、`EMPIRICALLY_VERIFIED`）。
+
+---
+
+## 8. 最短証明厳格化と作意手順証明書 `sakui.cert.v1`（TASK-14・TASK-17・TASK-18）
+
+### 8.1 TASK-14：`shorter_refutation` 厳格検査と敵対的テスト `T16`–`T21` `[PROVEN]` / `[EMPIRICALLY_VERIFIED]`
+- `cert_checker.py` に対し以下の厳格検査を追加し、`--test-adversarial` を **21/21 PASS** へ拡充した：
+  - `T16_policy_mismatch_in_shorter_refutation`: 随伴証明の `policy`（例：`white_hand` や `rep_key`）改竄を拒否。
+  - `T17_prefix_mismatch_in_shorter_refutation`: 随伴証明の `prefix_moves` 不一致を拒否。
+  - `T18_sfen_mismatch_in_shorter_refutation`: 随伴証明の `initial_sfen` 不一致を拒否。
+  - `T19_unbounded_nomate_as_shorter_refutation`: `UNBOUNDED_NO_MATE_PROOF` を随伴証明として偽装する攻撃を拒否。
+  - `T20_valid_and_root_2ply_even_shortest_mate`: 玉方手番（AND ルート）からの 2 手最短詰み＋`d=0` `BOUNDED_NO_MATE_PROOF` を正当受理。
+  - `T21_non_null_shorter_refutation_on_1ply_mate`: $h = 1$（自明最短）での不要な随伴証明添付を拒否。
+- `inferior_hand` で生成した `REPETITION` 葉を `exact` 証明書へ密輸する攻撃も `cert_checker.py` により拒否される（TASK-15 で確認済み）。
+
+### 8.2 TASK-17：作意手順認証バンドル `sakui.cert.v1` `[PROVEN]` / `[EMPIRICALLY_VERIFIED]`
+- `oracle/verifier/mudaai_sakui_oracle.py` にて、GMN-01 `TASK-34`（`CookFreeAt` 定理）に基づく作意手順証明書スキーマ `sakui.cert.v1` および独立ゼロトラスト検査器 `verify_sakui_certificate` を実装した。
+- **構成要素**:
+  1. `mainline`: 申告作意手順 $[a_1, d_1, \dots, a_m]$ の全合法性（攻方王手・玉方応手・終端 `MATED`）および `leftover_hand`（余り駒フラグ）。
+  2. `mainline_defense_certificates`: 各攻方手 $a_i$ 後の全合法応手に対する強制詰み `oracle.cert.v1`（`MATE_PROOF`）。
+  3. `alternative_attack_refutations`: 作意上の各攻方節点 $s_i$ における作意手 $a_i$ 以外の**全合法王手** $a' \neq a_i$ に対し、残余手数 $B_i = (2m - 1) - 2i$ 以内で詰まないことを独立証明する `BOUNDED_NO_MATE_PROOF` または `UNBOUNDED_NO_MATE_PROOF`。
+- **判定値**: `COOK_FREE_CLEAN`（余詰めなし・余り駒なし）／`COOK_FREE_WITH_LEFTOVER`（余詰めなし・余り駒あり）／`COOKED`（代替王手で詰みあり）／`UNKNOWN`（資源制限等で未確定）。
+- **実測結果**: 作意認証 5/5 PASS、敵対的改竄テスト（`SAKUI_ADV_01..04`: 正常受理、代替王手反駁欠落拒否、余り駒フラグ偽造拒否、予算不足の代替証明拒否）**4/4 PASS**（詳細は `oracle/docs/MUDAAI_SAKUI_ORACLE_REPORT.md`）。
+
+### 8.3 TASK-18：Lean 4 による検査器中核論理の形式検証
+- 従来のセクション 6 で `UNPROVEN` としていた検査器中核論理について、`oracle/formal/OracleVerifierSoundness.lean` にて最短手数二重証明・位置的不詰み縮約・DAG 詰み健全性の抽象定理を Lean 4 で機械証明した（`PROVEN`）。Python 実装層（パーサ・合法手生成・JSON 走査）の完全形式検証は引き続き `UNPROVEN`（TCB として明示隔離）。

@@ -271,22 +271,42 @@ def verify_certificate(cert: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
     if cert_kind == "MATE_PROOF" and height > max_plies:
         return False, {"error": f"verified mate height {height} exceeds max_plies {max_plies}", "stats": stats}
 
+    def normalized_policy(pol: Any) -> Dict[str, Any]:
+        if not isinstance(pol, dict):
+            return {}
+        return {
+            "white_hand": pol.get("white_hand", "remaining"),
+            "def_uchifuzume": pol.get("def_uchifuzume", "forbid"),
+            "history_contract": pol.get("history_contract", "contract_b"),
+            "rep_threshold": int(pol.get("rep_threshold", 2)),
+            "rep_key": pol.get("rep_key", "exact"),
+            "terminal_order": pol.get("terminal_order", "rep_first"),
+        }
+
+    if cert_kind == "MATE_PROOF":
+        # TASK-14: Root-turn parity invariant (MATED is always side='w', edges flip turn)
+        if pos.side == "b" and (height % 2 != 1):
+            return False, {"error": f"OR-root MATE_PROOF has invalid even height={height}", "stats": stats}
+        if pos.side == "w" and (height % 2 != 0):
+            return False, {"error": f"AND-root MATE_PROOF has invalid odd height={height}", "stats": stats}
+
     claimed_shortest = bool(cert.get("claimed_shortest_guaranteed", False))
     verified_shortest = False
     shorter_ref_stats = None
 
     if cert_kind == "MATE_PROOF" and claimed_shortest:
         claimed_plies = cert.get("claimed_plies")
-        if isinstance(claimed_plies, int) and claimed_plies != height:
+        if not isinstance(claimed_plies, int) or isinstance(claimed_plies, bool) or claimed_plies != height:
             return False, {
-                "error": f"claimed_shortest_guaranteed=true but claimed_plies ({claimed_plies}) != verified_height ({height})",
+                "error": f"claimed_shortest_guaranteed=true requires claimed_plies ({claimed_plies}) == verified_height ({height})",
                 "stats": stats,
             }
-        if height == 0:
-            verified_shortest = True
-        elif height == 1:
-            if pos.side != "b":
-                return False, {"error": "height==1 shortest mate claim invalid for non-OR root", "stats": stats}
+        if (pos.side == "w" and height == 0) or (pos.side == "b" and height == 1):
+            if cert.get("shorter_refutation") is not None:
+                return False, {
+                    "error": f"trivial shortest mate (side={pos.side}, height={height}) must have shorter_refutation=null",
+                    "stats": stats,
+                }
             verified_shortest = True
         else:
             ref = cert.get("shorter_refutation")
@@ -295,23 +315,32 @@ def verify_certificate(cert: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
                     "error": f"claimed_shortest_guaranteed=true for height={height} requires non-null shorter_refutation",
                     "stats": stats,
                 }
+            if ref.get("schema") != "oracle.cert.v1":
+                return False, {"error": f"shorter_refutation invalid schema: {ref.get('schema')}", "stats": stats}
             if ref.get("cert_kind") != "BOUNDED_NO_MATE_PROOF":
                 return False, {
                     "error": f"shorter_refutation must be BOUNDED_NO_MATE_PROOF, got {ref.get('cert_kind')}",
                     "stats": stats,
                 }
-            if ref.get("initial_sfen") != cert.get("initial_sfen") or ref.get("prefix_moves", []) != cert.get("prefix_moves", []):
-                return False, {"error": "shorter_refutation position/prefix_moves mismatch", "stats": stats}
-            if ref.get("policy") != cert.get("policy"):
+            if ref.get("claimed_shortest_guaranteed") is True or ref.get("shorter_refutation") is not None:
+                return False, {
+                    "error": "shorter_refutation must not carry nested shortest claims or refutations",
+                    "stats": stats,
+                }
+            if ref.get("initial_sfen") != cert.get("initial_sfen"):
+                return False, {"error": "shorter_refutation initial_sfen mismatch", "stats": stats}
+            if ref.get("prefix_moves", []) != cert.get("prefix_moves", []):
+                return False, {"error": "shorter_refutation prefix_moves mismatch", "stats": stats}
+            if normalized_policy(ref.get("policy")) != normalized_policy(policy):
                 return False, {"error": "shorter_refutation policy mismatch", "stats": stats}
             ref_bound = ref.get("max_plies")
-            if pos.side == "b" and height % 2 == 1:
-                allowed_bounds = (height - 2, height - 1)
-            else:
-                allowed_bounds = (height - 1,)
-            if ref_bound not in allowed_bounds:
+            # TASK-14: Both OR-root (odd height >= 3) and AND-root (even height >= 2)
+            # cannot have a mate at height - 1 due to parity; thus max_plies in {h-2, h-1}
+            # is necessary and sufficient to refute all shorter forced mates.
+            allowed_bounds = (height - 2, height - 1)
+            if not isinstance(ref_bound, int) or isinstance(ref_bound, bool) or ref_bound not in allowed_bounds:
                 return False, {
-                    "error": f"shorter_refutation max_plies={ref_bound} does not cover all shorter mates for height={height} (expected in {allowed_bounds})",
+                    "error": f"shorter_refutation max_plies={ref_bound} does not cover all shorter mates for side={pos.side}, height={height} (expected in {allowed_bounds})",
                     "stats": stats,
                 }
             ref_ok, ref_info = verify_certificate(ref)
@@ -461,6 +490,68 @@ def run_adversarial_tamper_tests(oracle_bin: Path) -> Tuple[int, int, List[str]]
     expect(
         "T15_accept_any_mate_without_shortest_claim",
         ok and c_any.get("claimed_shortest_guaranteed") is False and info["verified_shortest_guaranteed"] is False,
+        str(info),
+    )
+
+    # 16. Tamper K (TASK-14): Policy mismatch in shorter_refutation (explicit vs remaining) -> MUST REJECT
+    t = copy.deepcopy(c_mate)
+    t["shorter_refutation"]["policy"]["white_hand"] = "explicit"
+    ok, info = verify_certificate(t)
+    expect(
+        "T16_reject_shortest_policy_mismatch",
+        not ok and "policy mismatch" in info.get("error", ""),
+        str(info),
+    )
+
+    # 17. Tamper L (TASK-14): Prefix history mismatch in shorter_refutation -> MUST REJECT
+    t = copy.deepcopy(c_mate)
+    t["shorter_refutation"]["prefix_moves"] = ["R*1a"]
+    ok, info = verify_certificate(t)
+    expect(
+        "T17_reject_shortest_prefix_mismatch",
+        not ok and "prefix_moves mismatch" in info.get("error", ""),
+        str(info),
+    )
+
+    # 18. Tamper M (TASK-14): SFEN mismatch in shorter_refutation -> MUST REJECT
+    t = copy.deepcopy(c_mate)
+    t["shorter_refutation"] = emit_cert("7k1/9/9/8R/9/9/9/9/9 b G 1", 1)
+    ok, info = verify_certificate(t)
+    expect(
+        "T18_reject_shortest_sfen_mismatch",
+        not ok and "initial_sfen mismatch" in info.get("error", ""),
+        str(info),
+    )
+
+    # 19. Tamper N (TASK-14): Contradictory UNBOUNDED_NO_MATE_PROOF as shorter_refutation -> MUST REJECT
+    t = copy.deepcopy(c_mate)
+    t["shorter_refutation"] = copy.deepcopy(c_unm)
+    t["shorter_refutation"]["initial_sfen"] = c_mate["initial_sfen"]
+    t["shorter_refutation"]["max_plies"] = 1
+    ok, info = verify_certificate(t)
+    expect(
+        "T19_reject_shortest_unbounded_contradiction",
+        not ok and "must be BOUNDED_NO_MATE_PROOF" in info.get("error", ""),
+        str(info),
+    )
+
+    # 20. Valid AND-root even-ply shortest mate (TASK-14): 2-ply mate with shorter_refutation at d=0 -> MUST ACCEPT
+    c_and2 = emit_cert("7kl/9/7G1/9/9/9/9/9/9 b RP 1", 2, ["--prefix-moves", c_mate["root"]["move"]])
+    ok, info = verify_certificate(c_and2)
+    expect(
+        "T20_valid_and_root_even_ply_shortest",
+        ok and info["verified_height"] == 2 and info["verified_shortest_guaranteed"] is True,
+        str(info),
+    )
+
+    # 21. Tamper O (TASK-14): Trivial h=1 OR-root mate carrying a non-null shorter_refutation -> MUST REJECT
+    c_mate1 = emit_cert("4k4/9/4G4/9/9/9/9/9/9 b G 1", 1)
+    t = copy.deepcopy(c_mate1)
+    t["shorter_refutation"] = copy.deepcopy(c_bnm)
+    ok, info = verify_certificate(t)
+    expect(
+        "T21_reject_trivial_h1_nonnull_refutation",
+        not ok and "must have shorter_refutation=null" in info.get("error", ""),
         str(info),
     )
 

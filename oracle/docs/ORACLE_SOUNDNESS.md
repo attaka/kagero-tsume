@@ -162,3 +162,29 @@
 - 従来の `MATE_PROOF` は「$d$ 手以内の詰み存在（上界）」のみを独立証明し、`claimed_shortest_guaranteed = true` の真偽は探索器自己申告に依存していた。
 - 本改修により、オラクルが `MATE` かつ `shortest_guaranteed = true`（手数 $h \ge 2$）の証明書を出力する際、随伴探索（OR ルート奇数手詰みは `max_plies = h - 2`、それ以外は `h - 1`）を実行し、独立した `BOUNDED_NO_MATE_PROOF` を `shorter_refutation` フィールドに埋め込む仕様とした。随伴証明が構築できない場合（資源枯渇等）は `claimed_shortest_guaranteed` を必ず `false` へ降格する。
 - ゼロトラスト検査器 `cert_checker.py` は、`claimed_shortest_guaranteed == true` かつ検証高さ $h \ge 2$ の場合、`shorter_refutation` の存在・同一局面/履歴/ポリシー・`max_plies` の厳密一致・および `shorter_refutation` 自身の再帰的ゼロトラスト検証を必須とした。敵対的テスト `T12`〜`T15`（欠落・上限偽装・改竄・正当な `--any-mate`）を含め 15/15 PASS（`EMPIRICALLY_VERIFIED`）。
+
+---
+
+## 8. 追加研究・健全性強化の追記（TASK-14・TASK-15・TASK-18）
+
+### 8.1 TASK-14：最短手数証明（`h-2` / `h-1` 偶奇・開始手番・随伴一致性）の厳密化 `[PROVEN]` / `[EMPIRICALLY_VERIFIED]`
+- **偶奇と開始手番による厳密下界規則（`PROVEN`、Lean 4 定理 `thm_shortest_dual_h_minus_1` / `thm_shortest_dual_or_h_minus_2` / `thm_shortest_dual_and_h_minus_2` / `thm_or_1_auto_shortest` で機械検証済み）**:
+  - 攻方手番（OR ルート）から開始する詰み木は常に奇数手数 $h = 2k+1$ となるため、より短い詰みの上限は $h - 2$（$h = 1$ のときは自明に最短で随伴証明書は必ず `null`）。
+  - 玉方手番（AND ルート）から開始する詰み木は常に偶数手数 $h = 2k$ となるため、より短い詰みの上限は $h - 2$（$h = 2$ では $d = 0$ の `BOUNDED_NO_MATE_PROOF` により即座に `MATED` でないこと＝応手存在を独立証明する）。
+  - 手番整合性に違反する奇偶の `MATE_PROOF` は `cert_checker.py` が構造的に拒否する。
+- **随伴証明書（`shorter_refutation`）の厳格一致性検査**:
+  - 主証明と随伴証明で `initial_sfen`、`prefix_moves`、および `policy` 全 7 項目（`history_contract`, `rep_threshold`, `rep_key`, `white_hand`, `def_uchifuzume`, `terminal_order`, `model`）の完全一致を要求。
+  - `shorter_refutation.cert_kind` は `BOUNDED_NO_MATE_PROOF` のみを許可し、`UNBOUNDED_NO_MATE_PROOF` の流用は拒否する（`MATE` が存在する局面で `UNBOUNDED_NO_MATE_PROOF` は論理矛盾）。
+  - `h <= 1` で非 `null` の `shorter_refutation` を添付する偽装も拒否する。
+- **検証結果**: `tsume_oracle --self-test` Release / ASan+UBSan **15/15 PASS**、`cert_checker.py --test-adversarial` 敵対的テスト（`T16`〜`T21` 追加）**21/21 PASS**（`EMPIRICALLY_VERIFIED`）。
+
+### 8.2 TASK-15：`inferior_hand` の空履歴／非空履歴および探索利用／証明利用の厳密分離
+- **非空履歴での不健全性 (`PROVEN` / `EMPIRICALLY_VERIFIED`)**: `oracle/tests/inferior_hand_research.py` 実験 C にて単玉・双玉 × `remaining`/`explicit` の **4/4 具体 9×9 反例**（`C01..C04`、`4k4/9/r3G4/9/9/9/9/9/9 b 3G 1` 等＋4 手前置 `G*8c 9c8c G*9c 8c9c`）を構成し、`exact` では 1 手 `MATE` なのに `inferior_hand` が `UNBOUNDED_NO_MATE` を返すことを確認した。
+- **空履歴ルートでの探索利用 vs 証明利用の分離**:
+  - 抽象持駒単調性を仮定した条件付き定理は Lean 4 で機械証明済み（`thm_hand_monotone_win`, `thm_inferior_hand_empty_root_sound`, `PROVEN`）。
+  - 9×9 実将棋における 1 手合法手単調性は 806/806（違反 0）、空履歴ルート比較は 120/120（不一致 0）で `EMPIRICALLY_VERIFIED` だが、双玉・`remaining`・打ち歩詰めを含む 9×9 全空間での無条件一般証明は `UNPROVEN`。
+  - したがって未証明の最適化である `inferior_hand` を `exact` 証明書の `REPETITION` 葉根拠として受理することは禁止し、密輸試行が `cert_checker.py` で拒否されることを確認済み。
+
+### 8.3 TASK-18：独立検査器自身の形式検証（Lean 4）と TCB 境界
+- `oracle/formal/OracleVerifierSoundness.lean`（Lean `v4.36.0`、`sorry` 0 件・カスタム公理 0 件・警告 0 件）にて、最短手数二重証明、位置的不詰み縮約（Collapse Lemma）、非巡回 DAG 詰み証明書健全性、および抽象持駒単調性下の `inferior_hand` 空履歴ルート健全性の全 9 定理を機械証明した（`PROVEN`）。
+- Python 実装全体（SFEN パーサ・9×9 合法手生成器・JSON 走査器）は TCB（信頼計算基盤）として残るため、抽象定理の機械証明と実装全体の形式検証を厳密に区別する（詳細は `oracle/docs/FORMAL_VERIFICATION_REPORT.md`）。

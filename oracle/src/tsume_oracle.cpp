@@ -2039,17 +2039,22 @@ int main(int argc, char** argv) {
         OracleResult ref_res;
         bool has_shorter_ref = false;
         if (r.verdict == OracleVerdict::MATE && emit_shortest && r.plies >= 2) {
-            ref_bound = (p.side == Color::BLACK && (r.plies % 2 == 1)) ? (r.plies - 2) : (r.plies - 1);
-            OracleConfig rcfg = cfg;
-            rcfg.max_plies = ref_bound;
-            rcfg.build_cert = true;
-            rcfg.exact_shortest = true;
-            ref_res = oracle.solve(p, rcfg, hist);
-            if (ref_res.verdict == OracleVerdict::BOUNDED_NO_MATE && ref_res.cert) {
-                has_shorter_ref = true;
-            } else {
-                // Never emit an unbacked shortest_guaranteed=true claim
+            const bool parity_ok = (p.side == Color::BLACK) ? ((r.plies % 2) == 1) : ((r.plies % 2) == 0);
+            if (!parity_ok) {
                 emit_shortest = false;
+            } else {
+                ref_bound = r.plies - 2;
+                OracleConfig rcfg = cfg;
+                rcfg.max_plies = ref_bound;
+                rcfg.build_cert = true;
+                rcfg.exact_shortest = true;
+                ref_res = oracle.solve(p, rcfg, hist);
+                if (ref_res.verdict == OracleVerdict::BOUNDED_NO_MATE && ref_res.cert) {
+                    has_shorter_ref = true;
+                } else {
+                    // Never emit an unbacked shortest_guaranteed=true claim
+                    emit_shortest = false;
+                }
             }
         }
 

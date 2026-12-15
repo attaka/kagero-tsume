@@ -131,3 +131,27 @@ GMN-01 / `MATHEMATICAL_MODEL.md` の `OPEN-01`（「閉じた位置戦略 `NoMat
   4. **`non_empty_history_isolation_G2`（非空履歴での判定反転の隔離確認）**: 非空履歴（祖先がより多い攻方持駒を保持）では、`exact` が `MATE(1)` を返す部分局面に対し `inferior_hand` が `UNBOUNDED_NO_MATE` を返すことを確認（`PROVEN`：非空履歴では不健全）。
 - **未証明事項の厳格隔離（`UNPROVEN`）**:
   - 上記 277 件の空履歴ルート比較および 400 件の補題検査で反例は 0 件であったが、**双玉・`remaining` 持駒補完・打ち歩詰め・二歩を含む 9×9 全合法局面における `inferior_hand` 空履歴ルート健全性の一般証明は未完了（`UNPROVEN`）** である。特に双玉局面では、攻方持駒減少に伴い `remaining` 補完下の玉方持駒が増加し、玉方歩打ち合駒の打ち歩詰め判定（`def_uchifuzume = forbid`）と相互作用する境界条件の形式的機械証明が未実施であるため、`core.v1` の証明書規則では GMN-00 (`b4d88dc` / `ADV-06C`) と整合して `inferior_hand` を `REPETITION` 葉として受理しない方針を維持する。
+
+---
+
+## 6. `inferior_hand` 一般健全性の深掘り研究（TASK-15・TASK-18）
+
+`oracle/tests/inferior_hand_research.py`（実測結果 `oracle/results/inferior_hand_research.json`）および Lean 4 形式化（`oracle/formal/OracleVerifierSoundness.lean`）により、空履歴／非空履歴・探索利用／証明利用の 4 象限を厳格分離した。
+
+### 6.1 実験 A：1 手合法手集合の持駒単調性（双玉・`remaining`・打ち歩詰め境界を含む） `[EMPIRICALLY_VERIFIED]`
+- 単玉／双玉 × `remaining`/`explicit` × `def_uchifuzume=forbid/allow` の全組合せ（打ち歩詰め境界局面を含む）に対し、攻方持駒単調性 $H_1 \le H_2 \implies \text{Checks}(B, H_1) \subseteq \text{Checks}(B, H_2)$ および玉方応手逆単調性を検査。
+- **実測結果**: **806/806 チェック、違反 0 件**。
+
+### 6.2 実験 B：空履歴ルートでの `exact` vs `inferior_hand` 探索比較 `[EMPIRICALLY_VERIFIED]`
+- 単玉・双玉・`remaining`/`explicit` 混在の 120 9×9 局面で空履歴ルート探索を比較。
+- **実測結果**: **120/120 一致（`MATE` 有無・手数の不一致 0 件、有界不詰みから無界不詰みへの不正昇格 0 件）**。
+
+### 6.3 実験 C：非空履歴における 9×9 具体的反例 `C01..C04` `[PROVEN]` / `[EMPIRICALLY_VERIFIED]`
+- 単玉・双玉 × `remaining`/`explicit` の 4 条件すべてにおいて、`exact` が 1 手 `MATE` を証明する部分局面で `inferior_hand` が偽の `UNBOUNDED_NO_MATE` を返す具体的 9×9 反例を構成した：
+  - `C01` / `C02`（単玉、`remaining` / `explicit`）：SFEN `4k4/9/r3G4/9/9/9/9/9/9 b 3G 1`＋前置 4 手 `G*8c 9c8c G*9c 8c9c` $\implies$ `exact`: `MATE(1)`、`inferior_hand`: `UNBOUNDED_NO_MATE`。
+  - `C03` / `C04`（双玉、`remaining` / `explicit`）：SFEN `4k4/9/r3G4/9/9/9/9/9/4K4 b 3G 1`＋前置 4 手 `G*8c 9c8c G*9c 8c9c` $\implies$ `exact`: `MATE(1)`、`inferior_hand`: `UNBOUNDED_NO_MATE`。
+- **証明利用の拒否確認**: `inferior_hand` で生成した `REPETITION` 葉を `exact` 証明書へ偽装密輸したケースは `cert_checker.py` により確実に拒否される（`EMPIRICALLY_VERIFIED`）。
+
+### 6.4 抽象条件付き定理（Lean 4）と 9×9 実盤面の境界
+- **証明済み (`PROVEN`)**: 抽象ゲーム上で持駒単調性仮定（攻方手集合の単調性・玉方手集合の逆単調性・遷移の単調性）が成立するならば、空履歴ルートにおける `inferior_hand` 打ち切りは詰み存在および最短性を保存する（Lean 4 定理 `thm_hand_monotone_win`, `thm_inferior_hand_empty_root_sound`）。
+- **未証明 (`UNPROVEN`)**: 双玉・`remaining`・二歩・打ち歩詰めを含む 9×9 将棋実規則全体が上記抽象仮定を全合法局面で無条件に満たすことの形式証明は未完了である。したがって、`inferior_hand` は探索時の経験的最適化（空履歴ルート限定）と位置付け、証明書 (`oracle.cert.v1` / `kagero.cert.v1`) の正当化根拠としては一切受理しない。

@@ -4822,20 +4822,29 @@ private:
                     s1.max_nodes_ = std::max(s1.nodes_ + 1000, (max_nodes * 3) / 4);
                     s1.max_ms_ = max_ms * 0.75;
                 }
-                for (int d = best_len - 2; d >= 1; d -= 2) {
+                int lb = 1;
+                int improvements = 0;
+                while (best_len > 1 && best_len - 2 > lb) {
+                    int d = best_len - 2;
+                    if (improvements >= 1 && best_len - lb > 8) {
+                        d = lb + ((best_len - lb) / 2);
+                        if ((d & 1) == 0) --d;
+                        if (d < lb + 2) d = lb + 2;
+                        if (d > best_len - 2) d = best_len - 2;
+                    }
                     Eval cand;
                     int r = try_depth(d, cand);
                     if (r == 1) {
                         best_ev = std::move(cand);
                         best_len = static_cast<int>(best_ev.pv.size());
+                        ++improvements;
                         cur_sur = compute_pv_surplus_count(root, best_ev.pv);
                         if (cur_sur == 0) {
                             s1.max_nodes_ = max_nodes;
                             s1.max_ms_ = max_ms;
                         }
-                        d = best_len; // loop decrements by 2 -> best_len - 2
                     } else if (r == 0) {
-                        break; // exact minimum D_nominal length proven
+                        lb = std::max(lb, d);
                     } else {
                         break; // budget exhausted; keep verified best_ev
                     }
@@ -5007,7 +5016,7 @@ private:
             uint8_t pad = 0;
         };
         static constexpr size_t NTT_WAYS = 4;
-        static constexpr size_t NTT_CLUSTERS = (1u << 14); // 65536 entries (2 MB, L2-friendly), lazy-allocated
+        static constexpr size_t NTT_CLUSTERS = (1u << 17); // 524288 entries (16 MB), lazy-allocated
         static constexpr size_t NTT_MASK = NTT_CLUSTERS - 1;
         struct alignas(128) NTTCluster {
             NominalTTEntry e[NTT_WAYS];
@@ -5270,7 +5279,12 @@ private:
             uint16_t c_pl[MoveList::CAP];
             uint8_t c_pdep[MoveList::CAP];
             const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
-            Move hint = (plies_left >= 5) ? lookup_hint_move(pos, plies_left) : Move::none();
+            Move hint = (plies_left >= 3) ? lookup_hint_move(pos, plies_left) : Move::none();
+            if (!hint.is_none()) {
+                for (size_t i = 1; i < n; ++i) {
+                    if (checks[i] == hint) { std::swap(checks[0], checks[i]); break; }
+                }
+            }
 
             for (size_t i = 0; i < n; ++i) {
                 c_pdep[i] = 0;
@@ -5290,7 +5304,7 @@ private:
                     c_pn[i] = INF_PN; c_dn[i] = 0;
                 } else {
                     auto init = hint_solver_ ? hint_solver_->initial_pndn(pos, checks[i]) : std::pair<uint32_t, uint32_t>{1u, 1u};
-                    c_pn[i] = (checks[i] == hint) ? 1u : init.first;
+                    c_pn[i] = (checks[i] == hint) ? 1u : (!hint.is_none() ? init.first + 1u : init.first);
                     c_dn[i] = init.second;
                 }
             }
@@ -5403,6 +5417,12 @@ private:
             uint8_t c_is_cap[MoveList::CAP];
             uint8_t c_pdep[MoveList::CAP];
 
+            Move hint = (norm_child_pl >= 2) ? lookup_hint_move(pos, std::max(norm_child_pl, cap_budget) + 1) : Move::none();
+            bool has_prio = !hint.is_none();
+            for (size_t i = 0; i < n; ++i) {
+                if (!checks[i].is_drop() && checks[i].to() == d.to()) { has_prio = true; break; }
+            }
+
             for (size_t i = 0; i < n; ++i) {
                 c_pdep[i] = 0;
                 bool is_cap = (!checks[i].is_drop() && checks[i].to() == d.to());
@@ -5425,7 +5445,8 @@ private:
                     c_pn[i] = INF_PN; c_dn[i] = 0;
                 } else {
                     auto init = hint_solver_ ? hint_solver_->initial_pndn(pos, checks[i]) : std::pair<uint32_t, uint32_t>{1u, 1u};
-                    c_pn[i] = is_cap ? 1u : init.first;
+                    bool prio = is_cap || (checks[i] == hint);
+                    c_pn[i] = prio ? 1u : (has_prio ? init.first + 1u : init.first);
                     c_dn[i] = init.second;
                 }
             }

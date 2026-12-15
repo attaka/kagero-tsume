@@ -1,0 +1,207 @@
+{
+  "schema_version": "kagero.task54_deep_shogi_mudaai_search.v1",
+  "elapsed_seconds": 55.257,
+  "search_bounds": {
+    "max_depth_plies": 5,
+    "algorithm": "bitmask_state_space_dp_with_tt_memoization",
+    "max_bitmask_edges_per_node": 6,
+    "interposition_filter": "strict_genuine_interposition_only (non-king drop or move to empty square)",
+    "total_candidates_generated": 90,
+    "total_legal_9x9_positions_evaluated": 89,
+    "total_mate_positions_within_d5": 17,
+    "total_exact_5ply_mate_positions": 0,
+    "multi_interpose_nodes_dp_checked": 11,
+    "ge5_interpose_nodes_dp_checked": 11,
+    "total_dp_subset_evaluations": 691
+  },
+  "class_breakdown": {
+    "移動合": {
+      "legal_positions": 18,
+      "mate_found_d5": 0,
+      "mate_d5_exact": 0,
+      "multi_interpose_nodes": 0,
+      "ge5_interpose_nodes": 0,
+      "non_confluent_found": 0,
+      "sakui_change_found": 0
+    },
+    "中合": {
+      "legal_positions": 16,
+      "mate_found_d5": 0,
+      "mate_d5_exact": 0,
+      "multi_interpose_nodes": 0,
+      "ge5_interpose_nodes": 0,
+      "non_confluent_found": 0,
+      "sakui_change_found": 0
+    },
+    "連続合": {
+      "legal_positions": 16,
+      "mate_found_d5": 0,
+      "mate_d5_exact": 0,
+      "multi_interpose_nodes": 0,
+      "ge5_interpose_nodes": 0,
+      "non_confluent_found": 0,
+      "sakui_change_found": 0
+    },
+    "持駒枯渇": {
+      "legal_positions": 16,
+      "mate_found_d5": 11,
+      "mate_d5_exact": 0,
+      "multi_interpose_nodes": 8,
+      "ge5_interpose_nodes": 8,
+      "non_confluent_found": 0,
+      "sakui_change_found": 0
+    },
+    "打ち歩詰め複合": {
+      "legal_positions": 12,
+      "mate_found_d5": 6,
+      "mate_d5_exact": 0,
+      "multi_interpose_nodes": 3,
+      "ge5_interpose_nodes": 3,
+      "non_confluent_found": 2,
+      "sakui_change_found": 0
+    },
+    "双玉逆王手複合": {
+      "legal_positions": 11,
+      "mate_found_d5": 0,
+      "mate_d5_exact": 0,
+      "multi_interpose_nodes": 0,
+      "ge5_interpose_nodes": 0,
+      "non_confluent_found": 0,
+      "sakui_change_found": 0
+    }
+  },
+  "non_confluent_counterexamples_found": 2,
+  "sakui_set_change_cases_found": 0,
+  "counterexamples": [
+    {
+      "class": "打ち歩詰め複合",
+      "tag": "uchifu_9_PR",
+      "sfen": "7lk/R8/9/9/9/9/9/9/9 b PR 1",
+      "check_move": "R*1c",
+      "base_v": 1,
+      "candidate_interpositions": [
+        "B*1b",
+        "G*1b",
+        "L*1b",
+        "N*1b",
+        "P*1b",
+        "S*1b"
+      ],
+      "distinct_maximal_safe_sets": [
+        [
+          "B*1b",
+          "G*1b",
+          "L*1b",
+          "N*1b",
+          "P*1b"
+        ],
+        [
+          "B*1b",
+          "G*1b",
+          "L*1b",
+          "N*1b",
+          "S*1b"
+        ],
+        [
+          "B*1b",
+          "G*1b",
+          "L*1b",
+          "P*1b",
+          "S*1b"
+        ],
+        [
+          "B*1b",
+          "G*1b",
+          "N*1b",
+          "P*1b",
+          "S*1b"
+        ],
+        [
+          "B*1b",
+          "L*1b",
+          "N*1b",
+          "P*1b",
+          "S*1b"
+        ],
+        [
+          "G*1b",
+          "L*1b",
+          "N*1b",
+          "P*1b",
+          "S*1b"
+        ]
+      ],
+      "sakui_changed": false
+    },
+    {
+      "class": "打ち歩詰め複合",
+      "tag": "uchifu_6l2_PR",
+      "sfen": "7lk/R8/6l2/9/9/9/9/9/9 b PR 1",
+      "check_move": "R*1c",
+      "base_v": 1,
+      "candidate_interpositions": [
+        "B*1b",
+        "G*1b",
+        "L*1b",
+        "N*1b",
+        "P*1b",
+        "S*1b"
+      ],
+      "distinct_maximal_safe_sets": [
+        [
+          "B*1b",
+          "G*1b",
+          "L*1b",
+          "N*1b",
+          "P*1b"
+        ],
+        [
+          "B*1b",
+          "G*1b",
+          "L*1b",
+          "N*1b",
+          "S*1b"
+        ],
+        [
+          "B*1b",
+          "G*1b",
+          "L*1b",
+          "P*1b",
+          "S*1b"
+        ],
+        [
+          "B*1b",
+          "G*1b",
+          "N*1b",
+          "P*1b",
+          "S*1b"
+        ],
+        [
+          "B*1b",
+          "L*1b",
+          "N*1b",
+          "P*1b",
+          "S*1b"
+        ],
+        [
+          "G*1b",
+          "L*1b",
+          "N*1b",
+          "P*1b",
+          "S*1b"
+        ]
+      ],
+      "sakui_changed": false
+    }
+  ],
+  "gmn01_math_correspondence": {
+    "abstract_non_confluence_status": "PROVEN_IN_ABSTRACT_GRAPHS (TASK-44 P1..P4: P1+P3+P4 hold while P2 fails on k=2 symmetric mutex)",
+    "real_shogi_9x9_status": "FOUND",
+    "sufficient_confluence_conditions": [
+      "Monotonicity + Downward-Closure + Unique-Maximal-Safe-Set (equivalent to P2 preservation)",
+      "Non-empty remaining defender evasion set prevents simultaneous removal of all interpositions at a single check"
+    ]
+  },
+  "unverified_scope": "depth >= 7 plies (7/9/11+ ply deep hand-depletion chains), cross-ply simultaneous interposition coupling across distinct AND nodes, and >6 simultaneous mutually-exclusive interpositions remain UNVERIFIED",
+  "epistemic_status": "実測済み（真の無駄合非合流反例発見）"
+}

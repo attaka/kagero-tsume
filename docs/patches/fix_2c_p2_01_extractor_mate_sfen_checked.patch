@@ -1,0 +1,28 @@
+diff --git a/src/proof/extractor_mate.cpp b/src/proof/extractor_mate.cpp
+index 1111111..2222222 100644
+--- a/src/proof/extractor_mate.cpp
++++ b/src/proof/extractor_mate.cpp
+@@ -273,17 +273,18 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
+     const Color start_turn = ((hdr.initial_history_moves.size() % 2u) == 0u)
+                                  ? hdr.attacker
+                                  : opp(hdr.attacker);
+-    auto sfen_opt = parse_sfen_to_exact_key(hdr.initial_sfen, start_turn);
+-    if (!sfen_opt.has_value()) {
++    auto sfen_res = parse_sfen_checked(
++        hdr.initial_sfen, hdr.ruleset, hdr.attacker, ProfileScope::KAGERO_INTERNAL, start_turn);
++    if (sfen_res.status.status != VerificationStatus::VALID) {
+         out.status = VerificationStatus::UNKNOWN;
+-        out.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
+-        out.message = "failed to parse initial_sfen";
++        out.failure_kind = sfen_res.status.failure_kind;
++        out.message = sfen_res.status.message;
+         return out;
+     }
+ 
+     std::vector<ExactBoardKey> prefix_states;
+     prefix_states.reserve(hdr.initial_history_moves.size() + 1);
+-    ExactBoardKey cur = *sfen_opt;
++    ExactBoardKey cur = sfen_res.key;
+     prefix_states.push_back(cur);
+ 
+     for (const auto& mv_str : hdr.initial_history_moves) {

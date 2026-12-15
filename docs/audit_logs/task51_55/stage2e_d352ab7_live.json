@@ -1,0 +1,186 @@
+{
+  "schema_version": "kagero.stage2e_and_cross_stage_audit.v1",
+  "target_commit": "d352ab70de424604a955ffd2f3e5a3625498800c",
+  "isolation_mode": "git_archive_hermetic",
+  "asan_ubsan_clean": true,
+  "cases": {
+    "total": 19,
+    "pass": 17,
+    "fail": 2,
+    "details": {
+      "G2E-01": {
+        "status": "PASS",
+        "detail": "True NO_MATE (NO_CHECKS) extract + JSON + IndependentVerifier"
+      },
+      "G2E-02": {
+        "status": "PASS",
+        "detail": "True NO_MATE (ATTACK_ALL + DEFEND_CHOICE) nodes=3"
+      },
+      "G2E-03": {
+        "status": "PASS",
+        "detail": "1-ply mate rejected by NoMateDagExtractor (UNKNOWN/INVALID_TERMINAL)"
+      },
+      "G2E-04": {
+        "status": "PASS",
+        "detail": "3-ply mate rejected by NoMateDagExtractor (UNKNOWN/INVALID_TERMINAL)"
+      },
+      "G2E-05": {
+        "status": "PASS",
+        "detail": "Budget fail-closed (time=VERIFY_TIME_LIMIT, stop=VERIFY_EXTERNAL_STOP, depth=VERIFY_NODE_LIMIT)"
+      },
+      "G2E-06": {
+        "status": "PASS",
+        "detail": "Dual-king true NO_MATE extract + verify"
+      },
+      "G2E-07": {
+        "status": "PASS",
+        "detail": "strict_hint_only illegal hint fail-closed"
+      },
+      "G2E-08": {
+        "status": "PASS",
+        "detail": "Genuine cyclic closed-graph NO_MATE nodes=1679 has_cycle=true"
+      },
+      "XIN-01": {
+        "status": "FAIL",
+        "detail": "single_king + dual-king SFEN | 2C=VALID(CONTRACT_VIOL) 2D=UNKNOWN 2E=UNKNOWN"
+      },
+      "XIN-02": {
+        "status": "FAIL",
+        "detail": "dual_king + single-king SFEN | 2C=VALID(CONTRACT_VIOL) 2D=UNKNOWN 2E=UNKNOWN"
+      },
+      "XIN-03": {
+        "status": "PASS",
+        "detail": "missing defender king | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN"
+      },
+      "XIN-04": {
+        "status": "PASS",
+        "detail": "duplicate defender king | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN"
+      },
+      "XIN-05": {
+        "status": "PASS",
+        "detail": "excess hand (>18 pawns) | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN"
+      },
+      "XIN-06": {
+        "status": "PASS",
+        "detail": "uppercase turn 'B' | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN"
+      },
+      "XIN-07": {
+        "status": "PASS",
+        "detail": "unsupported defender_hand_mode=explicit | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN"
+      },
+      "XIN-08": {
+        "status": "PASS",
+        "detail": "unsupported mudaai_mode=99 | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN"
+      },
+      "XCON-01": {
+        "status": "PASS",
+        "detail": "MATE and NO_MATE never simultaneously VALID across 4 positions"
+      },
+      "XCON-02": {
+        "status": "PASS",
+        "detail": "UB(3) VALID and LB(3) rejected on V*=3 (no UB/LB contradiction)"
+      },
+      "XCON-03": {
+        "status": "PASS",
+        "detail": "Cross-history (non-empty vs empty) composition rejected fail-closed"
+      }
+    },
+    "raw_stdout": "=== 1. Stage 2E (G-2E) NoMateDagExtractor Live Audit ===\n[PASS] G2E-01 : True NO_MATE (NO_CHECKS) extract + JSON + IndependentVerifier\n[PASS] G2E-02 : True NO_MATE (ATTACK_ALL + DEFEND_CHOICE) nodes=3\n[PASS] G2E-03 : 1-ply mate rejected by NoMateDagExtractor (UNKNOWN/INVALID_TERMINAL)\n[PASS] G2E-04 : 3-ply mate rejected by NoMateDagExtractor (UNKNOWN/INVALID_TERMINAL)\n[PASS] G2E-05 : Budget fail-closed (time=VERIFY_TIME_LIMIT, stop=VERIFY_EXTERNAL_STOP, depth=VERIFY_NODE_LIMIT)\n[PASS] G2E-06 : Dual-king true NO_MATE extract + verify\n[PASS] G2E-07 : strict_hint_only illegal hint fail-closed\n[PASS] G2E-08 : Genuine cyclic closed-graph NO_MATE nodes=1679 has_cycle=true\n\n=== 2. TASK-52 Cross-Stage Input Validation & Generator-Success Contract Matrix (2C / 2D / 2E) ===\n[FAIL] XIN-01 : single_king + dual-king SFEN | 2C=VALID(CONTRACT_VIOL) 2D=UNKNOWN 2E=UNKNOWN\n[FAIL] XIN-02 : dual_king + single-king SFEN | 2C=VALID(CONTRACT_VIOL) 2D=UNKNOWN 2E=UNKNOWN\n[PASS] XIN-03 : missing defender king | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN\n[PASS] XIN-04 : duplicate defender king | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN\n[PASS] XIN-05 : excess hand (>18 pawns) | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN\n[PASS] XIN-06 : uppercase turn 'B' | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN\n[PASS] XIN-07 : unsupported defender_hand_mode=explicit | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN\n[PASS] XIN-08 : unsupported mudaai_mode=99 | 2C=UNKNOWN 2D=UNKNOWN 2E=UNKNOWN\n\n=== 3. TASK-53 Inter-Certificate Consistency & Contradiction Audit ===\n[PASS] XCON-01 : MATE and NO_MATE never simultaneously VALID across 4 positions\n[PASS] XCON-02 : UB(3) VALID and LB(3) rejected on V*=3 (no UB/LB contradiction)\n[PASS] XCON-03 : Cross-history (non-empty vs empty) composition rejected fail-closed\n\nSummary: PASS=17 FAIL=2\n"
+  },
+  "independent_python_ref_cross_check": {
+    "total_emitted_certs": 4,
+    "agreed_valid": 4,
+    "details": [
+      {
+        "cert_file": "G2E-01_nomate_nochecks.json",
+        "certificate_kind": "no_mate",
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "independent_agreement": true
+      },
+      {
+        "cert_file": "G2E-02_nomate_attack_all.json",
+        "certificate_kind": "no_mate",
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "independent_agreement": true
+      },
+      {
+        "cert_file": "G2E-06_nomate_dual_king.json",
+        "certificate_kind": "no_mate",
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "independent_agreement": true
+      },
+      {
+        "cert_file": "G2E-08_nomate_cyclic.json",
+        "certificate_kind": "no_mate",
+        "python_ref_status": "VALID",
+        "python_ref_failure_kind": "NONE",
+        "independent_agreement": true
+      }
+    ]
+  },
+  "live_6_mutants_2e": {
+    "total": 7,
+    "killed": 6,
+    "survived": 1,
+    "preexisting": 0,
+    "unverifiable": 0,
+    "details": [
+      {
+        "mutant_id": "M2E-01_ALLOW_MATED_AS_NOMATE",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2E-03",
+          "G2E-04"
+        ]
+      },
+      {
+        "mutant_id": "M2E-02_SKIP_SFEN_CHECKED",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "XIN-03",
+          "XIN-06"
+        ]
+      },
+      {
+        "mutant_id": "M2E-03_SKIP_DEADLINE_BUDGET",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2E-05"
+        ]
+      },
+      {
+        "mutant_id": "M2E-04_SKIP_EXTERNAL_STOP",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2E-05"
+        ]
+      },
+      {
+        "mutant_id": "M2E-05_SKIP_ATTACK_ALL_COMPLETENESS",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2E-03",
+          "G2E-04"
+        ]
+      },
+      {
+        "mutant_id": "M2E-06_SKIP_HEADER_VALIDATE",
+        "status": "SURVIVED",
+        "tested_killers": [
+          "XIN-07",
+          "XIN-08"
+        ]
+      },
+      {
+        "mutant_id": "M2E-07_DISABLE_CYCLE_BACK_EDGE",
+        "status": "IUT-KILLED",
+        "killed_by": [
+          "G2E-08"
+        ]
+      }
+    ]
+  }
+}

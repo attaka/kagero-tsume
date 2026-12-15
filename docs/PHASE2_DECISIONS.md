@@ -1,6 +1,6 @@
 # Kagero-Tsume Phase 2 設計判断・外部成果受入台帳（PHASE2_DECISIONS）
 
-本書は、Phase 2 における基準点固定、主要アーキテクチャ決定、数学的追加確認事項の確定記録、および外部担当（GMN-01〜04）からの成果受入判定（採用／不採用／修正採用）を記録する台帳である。
+本書は、Phase 2 における基準点固定、主要アーキテクチャ決定、数学的追加確認事項、および外部担当（GMN-01〜04）からの成果受入判定（採用／不採用／修正採用）を記録する台帳である。
 
 ---
 
@@ -8,9 +8,10 @@
 
 | 項目 | 参照先 | 状態 |
 | --- | --- | --- |
-| ローカル `main` | `f986517`（Phase 1 `70e47bd` + Step 0 決定的 `T42` 修正 `96aea62`） | **固定・凍結** |
-| Phase 2 仕様候補 | `docs/phase2-proof-spec` 上の `fd196e2`（5 仕様書一式） | **暫定承認（未凍結・未マージ）** |
-| 並列開発計画文書 | `docs/PHASE2_TASKS.md`, `docs/PHASE2_CONTRACTS.md`, `docs/PHASE2_DECISIONS.md` | 並列体制準備用 |
+| Kagero ローカル `main` | `f986517`（Phase 1 `70e47bd` + Step 0 `96aea62`） | **固定・凍結** |
+| Kagero Phase 2 仕様候補 | `docs/phase2-proof-spec` 上の `fd196e2` | **未凍結・改訂候補作成待ち** |
+| 相互運用研究文書（5 本） | `docs/phase2-proof-spec` 上の `f4f1691`（`docs/interop/*`） | **条件付き受入・統合監査中** |
+| RT 開発基準点 | `/Users/ataka/rust-tsume/rust-tsume` @ `c3ead9d` | **本体未変更・維持** |
 
 ---
 
@@ -18,42 +19,20 @@
 
 | ID | 決定事項 | 根拠・背景 | 状態 |
 | --- | --- | --- | --- |
-| **AD-01** | **Zero-Trust 3 コンポーネント分離**（`DfPnSolver` / `CertificateExtractor` / `IndependentVerifier`） | 探索 TT・`pn/dn`・優越関係・宣言フラグ `path_dependent` を一切信用せず、検証器単独で数学的正当性を保証するため。 | 暫定承認 |
-| **AD-02** | **`src/kagero_tsume.cpp` の単一所有者（GMN-00）原則** | 単一巨大ファイルへの複数担当同時編集によるマージ競合と探索ホットパス退行を防止するため。証明書・検証器・テスト・オラクルは `src/proof/`, `tests/`, `tools/` へ分離。 | 運用確定 |
-| **AD-03** | **共有 TCB の 3 層防御** | 探索器と検証器が `Position` 合法手生成を共有することによる共倒れを防ぐため、TCB 単体差分テスト（GMN-02）＋全幅オラクル＋`rust-tsume` 相互照合（GMN-03）を必須化。 | 暫定承認 |
-| **AD-04** | **`NoMateCertificate` の位置不変戦略への純化** | サイクル×経路依存 `REPETITION` 葉の混在による Soundness 破綻を防ぐため、無制限不詰みは閉じた位置不変戦略のみを受理し、純粋経路依存逃れは `UNKNOWN` へ安全降格する。 | 暫定承認 |
-| **AD-05** | **`kagero.cert.v1` 正準 JSON を一次形式に採用** | 可読性、デバッグ性、および `rust-tsume`（GMN-03）との相互変換アダプタ実装を容易にするため。 | 暫定承認 |
+| **AD-01** | **Zero-Trust 3 コンポーネント分離**（`DfPnSolver` / `CertificateExtractor` / `IndependentVerifier`） | 探索 TT・`pn/dn`・優越・`path_dependent` フラグを一切信用せず、検証器単独で正当性を保証するため（`THM-01`〜`THM-12`）。 | 暫定承認 |
+| **AD-02** | **`src/kagero_tsume.cpp` の単一所有者（GMN-00）原則** | 複数担当の同時編集競合と探索ホットパス退行を防止するため。 | 運用確定 |
+| **AD-03** | **共有 TCB の 3 層防御** | 素朴合法手差分（GMN-02）＋全幅オラクル（`225e241`）＋RT 相互照合（GMN-03）で共倒れを防止。 | 暫定承認 |
+| **AD-04** | **`NoMateCertificate` の位置不変戦略への純化** | `BOUND_EXHAUSTED`・`REPETITION` 葉を全面禁止し、閉じた位置不変戦略グラフのみ受理（`THM-08`, `ADV-03A`, `ADV-03B`）。 | 暫定承認 |
+| **AD-05** | **`kagero.cert.v1`（内部検証用）と `tsume.cert.v1`（外部交換用）の責務分離** | 内部 Phase 2 検証器は `kagero.cert.v1` を対象とし、`tsume.cert.v1` 3 層分離は外部アダプタで対応。未対応表現は `UNKNOWN`。 | 監査反映 |
+| **AD-06** | **劣勢持駒ループカットの証明書非混入契約** | `DfPnSolver` の `hand_ge` カットは `REPETITION`（`ExactBoardKey` 一致）と異なるため（`ADV-06C`）、抽出不能時は `UNKNOWN` へ降格する（`BLK-04`）。 | 監査反映 |
 
 ---
 
-## 3. 数学的仕様の追加確認記録（GMN-00 精査）
+## 3. 外部担当成果受入ログ（GMN-01〜04）
 
-以下、ユーザー指示の 5 論点に対する定理・仮定・適用範囲の整理結果（GMN-01 の独立研究結果到着後に最終照合・必要に応じ仕様正本へ反映する）。
-
-1. **最短性証明における $n-2$ 有界不詰みの十分条件（攻方番・玉方番・0手詰み）**
-   - **攻方番ルート**（$\text{turn}=ATK$、$\neg\text{InCheck}_{\text{def}}$）：王手と応手が交互に続くため強制詰み手数 $L^*(P_0)$ は常に**奇数**（$1, 3, 5, \dots$）。$n=1$（1手詰）では下界証明は自明不要（$L^* \ge 1$）。$n \ge 3$（奇数）では $\text{NoMate}_{\le n-2}(P_0)$ により $L^* > n-2$、奇偶性から $L^* \ge n$ が導かれる（十分条件）。$n-3$ 以下では不十分。
-   - **玉方番局面**（$\text{turn}=DEF$、$\text{InCheck}_{\text{def}}$）：詰み手数は**偶数**（$0, 2, 4, \dots$）。**0手詰み**（$n=0$、$\text{Legal}_{\text{def}}=\emptyset$）は下界不要で即最短確定。$n \ge 2$（偶数）では $\text{NoMate}_{\le n-2}$ により $L^* \ge n$ が導かれる。Phase 2 外部証明書のルートは攻方番に限定するため $n \ge 1$ 奇数のみ対象。
-2. **位置不変戦略グラフによる無制限不詰み証明の健全性と完全性**
-   - **健全性**：初期包含・OR 閉包・AND 存在・詰み不在を満たす有限位置不変戦略 $W = W_{\text{OR}} \cup W_{\text{AND}}$ が存在すれば、ContractA / ContractB いずれの下でも有限強制詰み木は存在しない（無限回避または千日手反復が可能）。
-   - **完全性（非完全）**：位置不変戦略は一般に**完全ではない**。ある局面 $P$ が「経路上に祖先 $X$ を含むときのみ千日手により逃れられ、$X$ を含まない別経路からは詰む」ような**真の経路依存不詰み**では、純粋局面キー上の位置不変戦略は存在しない。この場合は健全性を優先し、Phase 2 では `UNKNOWN` とする。
-3. **履歴依存戦略を位置不変戦略へ還元可能となる条件**
-   - 履歴拡張状態空間 $\widetilde{W} \subseteq P \times \mathcal{P}(P)$ 上の逃れ戦略が純粋局面空間 $P$ の位置不変戦略へ射影可能となる十分条件は、(a) 同一局面 $P$ に対して履歴に依存しない共通の合法逃れ手 $\sigma(P)$ が存在すること（選択の一貫性）、および (b) `REPETITION` 葉が参照する祖先局面がすべて射影後のグラフ $W$ 内に含まれ、閉じたサイクルとして表現できること。
-4. **`AncUnion` による DAG 共有検証の健全性および保守性**
-   - 対象を「サイクルを含まず、`STATE_MISMATCH` がない確定済み `ProofDag`」とする。各ノード $u$ について根からの全到達経路上の記録祖先和集合 $\text{AncUnion}(u) = \bigcup_{\pi: \text{root} \leadsto u} \text{Rec}(\pi)$ を定義すると、積と和集合の分配律より
-     $$\forall v \in V.\; \text{AncUnion}(v) \cap \text{Reach}(v) = \emptyset \iff \forall u \in V.\; \text{node\_state}[u] \notin \text{AncUnion}(u)$$
-     が成り立ち、これは**「当該 `ProofDag` 内のどの根葉経路にも履歴再到達（千日手）が存在しない」ことの必要十分条件**である（DAG 固定の下では保守的近似ではない）。
-   - 一方、「同一局面でも別経路でたまたま祖先と交差する共有を禁止し、ノード複製で回避する」運用基準として見た場合は、共有可否に対する**十分条件（保守的制限）**として機能する。またメモリ予算保護のため `AncUnion` を上界近似する場合も保守的十分条件（健全性は維持）となる。
-5. **ContractA / ContractB と証明規則の整合性**
-   - `initial_history_moves`（$P_{\text{start}} \to \dots \to P_r = P_0$）を含め、$\text{Rec}_B(\pi) = \{P_{\text{start}}, P_1, \dots, P_{k-1}\}$、$\text{Rec}_A(\pi) = \{P_1, \dots, P_{k-1}\}$ と定義。
-   - 詰み証明ではルート $P_0 \notin \text{Rec}(\pi_0)$ を前提とし、ContractB では $P_{\text{start}}$ への最初の帰還も `HISTORY_REVISIT`（攻方不詰み）、ContractA ではインデックス 0 の $P_{\text{start}}$ への最初の帰還のみ許容し、$i \ge 1$ への帰還を `HISTORY_REVISIT` とする。位置不変 `NoMate` は両契約で無条件に健全。
-
----
-
-## 4. 外部担当成果受入ログ（GMN-01〜04）
-
-| 提出物ID | 担当 | 受領日 | 照合対象仕様 | 判定（採用／不採用／修正採用） | 判定理由・記録 | 反映コミット |
-| --- | --- | --- | --- | --- | --- | --- |
-| `IN-GMN01-01` | GMN-01 | *未受領* | `PROOF_MODEL.md` | *待機中* | 数学的独立研究（5 論点・反例探索）待ち | — |
-| `IN-GMN02-01` | GMN-02 | *未受領* | `PHASE2_SPEC.md` §2.2, `PHASE2_TEST_PLAN.md` | *待機中* | 独立オラクル（TCB 差分＋全幅 AND/OR）待ち | — |
-| `IN-GMN03-01` | GMN-03 | *未受領* | `CERTIFICATE_FORMAT.md` §4 | *待機中* | `rust-tsume` 互換性・JSON アダプタ調査待ち | — |
-| `IN-GMN04-01` | GMN-04 | *未受領* | `PHASE2_TEST_PLAN.md` カテゴリ B | *待機中* | 反例・敵対的改ざんスイート待ち | — |
+| 提出物ID | 担当 | 対象成果物 / コミット | 照合対象仕様 | 判定 | 判定理由・根拠（定理ID / 反例ID / テストID） |
+| --- | --- | --- | --- | --- | --- |
+| **`IN-GMN01-01`** | GMN-01 | `PHASE2_THEORY_REPORT.md`（v2） | `PROOF_MODEL.md`, `CERTIFICATE_FORMAT.md` (`fd196e2`) | **修正採用（反映予定）** | `PRE-01`〜`06`, `THM-01`〜`12`, `COR-01`〜`02`, `CNT-01`〜`08`, `REJ-01`〜`16` を全面採用。`GAP-01`〜`04`（空初期履歴前提・`ContractA` 分離・双玉駒保存則・$O(\|V\|)$ 簡約）を `BLK-01`〜`05` として仕様改訂へ反映予定。9×9 実盤面 `THM-01` は `[UNPROVEN]` (`OPEN-01`) として隔離。 |
+| **`IN-GMN02-01`** | GMN-02 | `/Users/ataka/kagero-tsume-oracle/oracle/` (`feat/independent-oracle` @ `225e241`) | `PHASE2_SPEC.md` §2.2, `PHASE2_TEST_PLAN.md` | **採用（継続拡張）** | 独立 9×9 ルール・全幅探索オラクルとして採用。`O01`〜`O14`（ASan+UBSan 含む）、キュレーション 32/32、網羅 242 局面（PV 84/84）、対 Kagero `f986517` 396 実行 0 不一致を確認。`S3`（`exact` vs `inferior_hand`）等の比較機能を今後の `INTEROP-01` / `2G` へ統合。 |
+| **`IN-GMN03-01`** | GMN-03 | `/Users/ataka/gmn03_interop/`（4 文書 + Schema + `TV-01`〜`14`） | `CERTIFICATE_FORMAT.md`, `docs/interop/*` (`f4f1691`) | **条件付き採用** | 3 層分離（Layer 1/2/3）と RT 実コード（`c3ead9d` / PR-1〜4）解析を採用。`tsume.cert.v1` の `payload.positional_envelope.v1` は Phase 2 初期では未対応（`UNKNOWN` 返却）とし、双方向変換性は未証明仮説（`BLK-06`）として契約に混入させない。 |
+| **`IN-GMN04-01`** | GMN-04 | `docs/PHASE2_ADVERSARIAL_TESTS.md` + `docs/phase2_adversarial_dataset/`（44 件 + 12 シナリオ） | `PHASE2_TEST_PLAN.md`, `CERTIFICATE_FORMAT.md` | **採用** | `BASE-01`〜`04` ＋ `ADV-01A`〜`11E`（全 44 件）および `SOL-01`〜`12` を Phase 2B/2F/2G の公式受入スイートとして採用。特に `G-1`（`ADV-06C` 劣勢持駒カット）、`G-2`（`ADV-07A/B` 不使用持駒）、`G-4`（`ADV-08D` 飽和算術、`ADV-03C` 空 `ATTACK_ALL`）、`G-5`（`SOL-11` 1T/4T 異証人）を `BLK-04`/`BLK-05` へ反映。 |

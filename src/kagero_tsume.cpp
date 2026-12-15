@@ -4584,10 +4584,47 @@ private:
         uint64_t rep_events_ = 0;
         uint64_t undecided_events_ = 0;
         bool aborted_ = false;
-        std::unordered_map<uint64_t, int> fail_memo_;
+        struct alignas(64) FailCluster {
+            uint64_t key[4] = {0, 0, 0, 0};
+            int16_t plies[4] = {0, 0, 0, 0};
+        };
+        static constexpr size_t FAIL_CLUSTERS = (1u << 15); // 131072 entries (2 MB), lazy-allocated
+        static constexpr size_t FAIL_MASK = FAIL_CLUSTERS - 1;
+        std::unique_ptr<FailCluster[]> fail_table_;
+        Move killer_def_[128][2] = {};
         std::unordered_map<uint64_t, MateEntry> mate_memo_;
         std::unordered_map<FutileKey, FutileEntry, FutileKeyHash> futile_cache_;
         std::unordered_map<StateKey, bool, StateKeyHash> modulo_memo_;
+
+        bool fail_probe(uint64_t key, int plies_left) const {
+            if (key == 0) return false;
+            if (futility_oracle_ != nullptr && futility_oracle_->fail_probe(key, plies_left)) return true;
+            if (!fail_table_) return false;
+            const auto& cl = fail_table_[key & FAIL_MASK];
+            for (int i = 0; i < 4; ++i) {
+                if (cl.key[i] == key) return cl.plies[i] >= plies_left;
+            }
+            return false;
+        }
+
+        void fail_store(uint64_t key, int plies_left) {
+            if (key == 0 || plies_left <= 0) return;
+            if (!fail_table_) fail_table_ = std::make_unique<FailCluster[]>(FAIL_CLUSTERS);
+            const int16_t pl = static_cast<int16_t>(std::min(plies_left, 30000));
+            auto& cl = fail_table_[key & FAIL_MASK];
+            int victim = 0;
+            int16_t min_pl = 32767;
+            for (int i = 0; i < 4; ++i) {
+                if (cl.key[i] == key) {
+                    if (cl.plies[i] < pl) cl.plies[i] = pl;
+                    return;
+                }
+                if (cl.key[i] == 0) { victim = i; break; }
+                if (cl.plies[i] < min_pl) { min_pl = cl.plies[i]; victim = i; }
+            }
+            cl.key[victim] = key;
+            cl.plies[victim] = pl;
+        }
 
         void reset_budget(uint64_t max_nodes, double max_ms) {
             max_nodes_ = max_nodes;
@@ -4597,16 +4634,36 @@ private:
             t0_ = std::chrono::steady_clock::now();
         }
 
-        bool is_strictly_disproven(const Position& pos) const {
-            if (!hint_solver_ || hint_solver_->stats_.loop_cuts != 0) return false;
-            auto lr = hint_solver_->tt_.probe(pos.board_hash, pos.hand[BLACK]);
+        // TT only stores globally path-independent ST_DISPROVEN (!any_path_dep or moves.empty())
+        bool is_strictly_disproven(uint64_t bhash, Hand bhand) const {
+            if (!hint_solver_) return false;
+            auto lr = hint_solver_->tt_.probe(bhash, bhand);
             return lr.found && lr.status == ST_DISPROVEN;
         }
 
+        bool is_strictly_disproven(const Position& pos) const {
+            return is_strictly_disproven(pos.board_hash, pos.hand[BLACK]);
+        }
+
+        static inline uint64_t nominal_key(uint64_t bhash, Hand bhand, Color side) {
+            return bhash ^
+                   (static_cast<uint64_t>(bhand) * 0x9E3779B97F4A7C15ULL) ^
+                   (side == WHITE ? 0xD6E8FEB86659FD93ULL : 0ULL);
+        }
+
         static inline uint64_t nominal_key(const Position& pos) {
-            return pos.board_hash ^
-                   (static_cast<uint64_t>(pos.hand[BLACK]) * 0x9E3779B97F4A7C15ULL) ^
-                   (pos.side == WHITE ? 0xD6E8FEB86659FD93ULL : 0ULL);
+            return nominal_key(pos.board_hash, pos.hand[BLACK], pos.side);
+        }
+
+        static inline bool has_distant_slider_check(const Position& pos) {
+            Square checkers[2];
+            int nchk = pos.find_checkers(WHITE, checkers);
+            if (nchk != 1) return false;
+            Square wk = pos.king_sq[WHITE];
+            if (geom().dir_between[wk][checkers[0]] < 0) return false;
+            int dist = std::max(std::abs(sq_x(wk) - sq_x(checkers[0])),
+                                std::abs(sq_y(wk) - sq_y(checkers[0])));
+            return dist >= 2;
         }
 
         static bool path_contains(const std::vector<uint64_t>& path, uint64_t k) {
@@ -4706,13 +4763,7 @@ private:
 
         void note_fail(uint64_t key, int plies_left, uint64_t rep0, uint64_t und0) {
             if (!aborted_ && plies_left > 0 && rep_events_ == rep0 && undecided_events_ == und0) {
-                auto it = fail_memo_.find(key);
-                if (it != fail_memo_.end()) {
-                    if (it->second < plies_left) it->second = plies_left;
-                } else {
-                    if (fail_memo_.size() >= MAX_MEMO_ENTRIES) fail_memo_.clear();
-                    fail_memo_[key] = plies_left;
-                }
+                fail_store(key, plies_left);
             }
         }
 
@@ -4760,12 +4811,9 @@ private:
                 return {};
             }
             uint64_t key0 = nominal_key(pos);
-            {
-                auto it = fail_memo_.find(key0);
-                if (it != fail_memo_.end() && it->second >= plies_left) return {};
-            }
-            if (is_strictly_disproven(pos)) {
-                fail_memo_[key0] = std::max(fail_memo_[key0], plies_left);
+            if (fail_probe(key0, plies_left)) return {};
+            if (plies_left >= 3 && is_strictly_disproven(pos)) {
+                fail_store(key0, 30000);
                 return {};
             }
             {
@@ -4784,16 +4832,70 @@ private:
 
             MoveList checks;
             pos.generate_checks(checks);
+
+            // Fast-path for plies_left == 1: avoid recursive defender/memo overhead on non-sliding leaves
+            if (plies_left == 1) {
+                for (Move m : checks) {
+                    pos.do_move(m);
+                    if (!pos.has_any_evasion(WHITE)) {
+                        int sur_r = hand_total(pos.hand[BLACK]);
+                        pos.undo_move(m);
+                        if (max_surplus_ >= 0 && static_cast<int>(path.size()) >= target_len_ && sur_r > max_surplus_) {
+                            continue;
+                        }
+                        Eval best;
+                        best.mated = true;
+                        best.plies = 1;
+                        best.surplus_count = sur_r;
+                        best.pv.push_back(m);
+                        path.pop_back();
+                        note_mate(key0, 1, sur_r, best.pv, rep0, und0);
+                        return best;
+                    }
+                    if (has_distant_slider_check(pos)) {
+                        uint64_t ck = nominal_key(pos);
+                        if (path_contains(path, ck)) {
+                            rep_events_++;
+                            pos.undo_move(m);
+                            continue;
+                        }
+                        Eval sub = search_excl_defender(pos, 0, path);
+                        pos.undo_move(m);
+                        if (aborted_) {
+                            path.pop_back();
+                            return {};
+                        }
+                        if (sub.mated) {
+                            Eval best;
+                            best.mated = true;
+                            best.plies = 1;
+                            best.surplus_count = sub.surplus_count;
+                            best.pv.push_back(m);
+                            path.pop_back();
+                            note_mate(key0, 1, best.surplus_count, best.pv, rep0, und0);
+                            return best;
+                        }
+                    } else {
+                        pos.undo_move(m);
+                    }
+                }
+                path.pop_back();
+                note_fail(key0, 1, rep0, und0);
+                return {};
+            }
+
             prioritize_hint(checks, pos, plies_left);
 
             for (Move m : checks) {
-                pos.do_move(m);
-                uint64_t ck = nominal_key(pos);
+                uint64_t chash = pos.child_board_hash(m);
+                Hand chand = pos.child_black_hand(m);
+                uint64_t ck = nominal_key(chash, chand, WHITE);
+                if (fail_probe(ck, plies_left - 1)) continue;
                 if (path_contains(path, ck)) {
                     rep_events_++;
-                    pos.undo_move(m);
                     continue;
                 }
+                pos.do_move(m);
                 Eval sub = search_excl_defender(pos, plies_left - 1, path);
                 pos.undo_move(m);
                 if (aborted_) {
@@ -4939,6 +5041,13 @@ private:
                 for (Move cap : checks) {
                     if (cap.is_drop() || cap.to() != d.to()) continue;
                     pos.do_move(cap);
+                    if (!pos.has_any_evasion(WHITE)) {
+                        pos.undo_move(cap);
+                        path.pop_back();
+                        pos.undo_move(d);
+                        note_futile(key0, d, 0, path, rep0, und0);
+                        return {InterKind::FUTILE, {}};
+                    }
                     uint64_t ck = nominal_key(pos);
                     if (path_contains(path, ck)) {
                         rep_events_++;
@@ -5056,9 +5165,10 @@ private:
             uint64_t rep0 = rep_events_;
             uint64_t und0 = undecided_events_;
 
-            {
-                auto it = fail_memo_.find(key0);
-                if (it != fail_memo_.end() && it->second >= plies_left) return {};
+            if (fail_probe(key0, plies_left)) return {};
+            if (plies_left >= 4 && is_strictly_disproven(pos)) {
+                fail_store(key0, 30000);
+                return {};
             }
             {
                 auto it = mate_memo_.find(key0);
@@ -5113,27 +5223,77 @@ private:
             bool has_best = false;
             Eval best;
 
-            // Pass 1: real defences (king moves & captures of checking piece)
-            for (Move d : real) {
-                pos.do_move(d);
-                if (is_strictly_disproven(pos)) {
-                    pos.undo_move(d);
+            // Pass 1: single-pass fail-fast pre-scan + btt/killer ordering over real defences
+            const size_t nreal = real.size();
+            size_t order[MoveList::CAP];
+            int score[MoveList::CAP];
+            const size_t ply_slot = path.size() & 127u;
+            const Move k0 = killer_def_[ply_slot][0];
+            const Move k1 = killer_def_[ply_slot][1];
+            const bool has_btt = (hint_solver_ != nullptr && hint_solver_->btt_ != nullptr);
+            const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
+
+            for (size_t i = 0; i < nreal; ++i) {
+                Move d = real[i];
+                uint64_t dhash = pos.child_board_hash(d);
+                Hand dhand = pos.child_black_hand(d);
+                uint64_t dk = nominal_key(dhash, dhand, BLACK);
+                if (fail_probe(dk, plies_left - 1)) {
                     path.pop_back();
                     note_fail(key0, plies_left, rep0, und0);
                     return {};
                 }
-                uint64_t dk = nominal_key(pos);
                 if (path_contains(path, dk)) {
                     rep_events_++;
-                    pos.undo_move(d);
                     path.pop_back();
                     return {};
                 }
+                if (plies_left >= 4 && is_strictly_disproven(dhash, dhand)) {
+                    fail_store(dk, 30000);
+                    path.pop_back();
+                    note_fail(key0, plies_left, rep0, und0);
+                    return {};
+                }
+                order[i] = i;
+                int sc = 0;
+                if (d == k0) sc += 5000;
+                else if (d == k1) sc += 4000;
+                if (!d.is_drop() && d.moved_pt() == KING) sc += 500;
+                if (plies_left >= 4 && has_btt) {
+                    BoundedOutcome co;
+                    if (hint_solver_->btt_probe(full_state_key(dhash, dhand), child_pl, co)) {
+                        if (co.dn == 0) sc += 10000;
+                        else if (co.pn == 0) sc -= 2000;
+                        else if (co.pn > co.dn) sc += 200;
+                    }
+                }
+                score[i] = sc;
+            }
+            for (size_t i = 1; i < nreal; ++i) {
+                size_t oi = order[i];
+                int si = score[oi];
+                size_t j = i;
+                while (j > 0 && score[order[j - 1]] < si) {
+                    order[j] = order[j - 1];
+                    --j;
+                }
+                order[j] = oi;
+            }
+
+            for (size_t idx = 0; idx < nreal; ++idx) {
+                Move d = real[order[idx]];
+                pos.do_move(d);
                 Eval sub = search_excl_attacker(pos, plies_left - 1, path);
                 pos.undo_move(d);
                 if (aborted_ || !sub.mated) {
+                    if (!aborted_) {
+                        if (killer_def_[ply_slot][0] != d) {
+                            killer_def_[ply_slot][1] = killer_def_[ply_slot][0];
+                            killer_def_[ply_slot][0] = d;
+                        }
+                        note_fail(key0, plies_left, rep0, und0);
+                    }
                     path.pop_back();
-                    if (!aborted_) note_fail(key0, plies_left, rep0, und0);
                     return {};
                 }
                 int cand_plies = sub.plies + 1;

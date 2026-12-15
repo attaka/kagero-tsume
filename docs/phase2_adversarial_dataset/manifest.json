@@ -4,8 +4,8 @@
   "generated_by": "GMN-04",
   "total_cases": 61,
   "maturity_counts": {
-    "confirmed": 59,
-    "provisional": 1,
+    "confirmed": 60,
+    "provisional": 0,
     "open": 1
   },
   "cases": [
@@ -786,10 +786,10 @@
       "expected_failure_kind": "NONE",
       "expected_cli_exit_code": 0,
       "expected_derived_plies": 1,
-      "spec_maturity": "provisional",
+      "spec_maturity": "confirmed",
       "budget_override": null,
       "test_plan_ref": "B-21",
-      "derivation_basis": "b4d88dc PROOF_MODEL §4.2 vs 169b25a SPEC_DIFF_FINAL_AUDIT §3 (SatBound d vs d+1 オフセット確認待ち)",
+      "derivation_basis": "206e95c SATBOUND_THRESHOLD_RULING §4.2: proven_lb(root)=Finite(2) for bound_plies=1; VALID invariant under both lb>=Finite(d) (Option 1 with P0 ¬IsMated guard) and lb>=Finite(d+1).",
       "invariants": {
         "initial_position_well_formed": true,
         "piece_conservation_ok": true,
@@ -1489,5 +1489,7 @@
   },
   "aligned_spec_commit": "b4d88dc8be74c35c0d031b3e0f5e3eceb0409e25",
   "aligned_theory_commit": "169b25a9ebefaafbb44e9b428c623df25b88f617",
-  "aligned_oracle_commit": "9ad2e9f1bd02b73e4ba969381a3d1c1dd691a69c"
+  "aligned_oracle_commit": "9ad2e9f1bd02b73e4ba969381a3d1c1dd691a69c",
+  "aligned_theory_ruling_commit": "206e95c88df1084c46bae8d6287b8ba83af2bba2",
+  "aligned_freeze_record_commit": "5faf98828b2c7b3aeae359be2da163f0b1fcb76f"
 }

@@ -1,0 +1,89 @@
+{
+  "schema_version": "kagero.native_direct_gate.v1",
+  "aligned_spec_commit": "b4d88dc8be74c35c0d031b3e0f5e3eceb0409e25",
+  "policy": "STRICT_NATIVE_DIRECT_NO_COMPAT_ADAPTER",
+  "total_cases": 9,
+  "cases": [
+    {
+      "case_id": "NAT-01",
+      "file": "NAT-01_valid_native_mate.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "VALID",
+      "expected_failure_kind": "NONE",
+      "expected_cli_exit_code": 0,
+      "description": "b4d88dc完全準拠ネイティブmate証明書（直接入力）"
+    },
+    {
+      "case_id": "NAT-02",
+      "file": "NAT-02_missing_claim_scope.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "expected_cli_exit_code": 1,
+      "description": "claim_scope欠落の生入力（互換アダプタ非経由で拒否必須）"
+    },
+    {
+      "case_id": "NAT-03",
+      "file": "NAT-03_missing_defender_hand_mode.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "expected_cli_exit_code": 1,
+      "description": "defender_hand_mode欠落の生入力（互換アダプタ非経由で拒否必須）"
+    },
+    {
+      "case_id": "NAT-04",
+      "file": "NAT-04_unknown_extra_field.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "expected_cli_exit_code": 1,
+      "description": "未知フィールド混入（additionalProperties: false強制）"
+    },
+    {
+      "case_id": "NAT-05",
+      "file": "NAT-05_nonempty_hist_positional_scope.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "expected_cli_exit_code": 1,
+      "description": "非空履歴+positional_and_history矛盾（b4d88dc ADV-11F）"
+    },
+    {
+      "case_id": "NAT-06",
+      "file": "NAT-06_explicit_defender_hand_unknown.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "UNKNOWN",
+      "expected_failure_kind": "UNSUPPORTED_PROFILE",
+      "expected_cli_exit_code": 2,
+      "description": "defender_hand_mode=explicitのFail-Closed UNKNOWN"
+    },
+    {
+      "case_id": "NAT-07",
+      "file": "NAT-07_eval_order_version_precedence.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "UNKNOWN",
+      "expected_failure_kind": "UNSUPPORTED_FORMAT_VERSION",
+      "expected_cli_exit_code": 2,
+      "description": "複数違反同時投入時のStep1(format_version)最優先評価順序"
+    },
+    {
+      "case_id": "NAT-BE-01",
+      "file": "NAT-BE-01_bound_exhausted_on_mated_leaf.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "INVALID",
+      "expected_failure_kind": "INVALID_TERMINAL",
+      "expected_cli_exit_code": 1,
+      "description": "1手詰み局面(G*2bで詰み)の詰み葉をBOUND_EXHAUSTED偽装（M10 ¬IsMated検査必須）"
+    },
+    {
+      "case_id": "NAT-08",
+      "file": "NAT-08_truncated_raw_json.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "expected_cli_exit_code": 1,
+      "description": "切断JSON生入力に対するパーサ耐性直接確認"
+    }
+  ]
+}

@@ -1,0 +1,451 @@
+{
+  "format_version": "kagero.cert.v1",
+  "certificate_kind": "value_lower_bound",
+  "ruleset": {
+    "king_mode": "single_king",
+    "history_contract": "contract_b",
+    "mudaai_mode": "none_base_model",
+    "uchifuzume": "forbidden"
+  },
+  "initial_sfen": "7k1/9/9/8R/9/9/9/9/9 b G 1",
+  "initial_history_moves": [],
+  "attacker": "black",
+  "bound_plies": 1,
+  "claim": "mate_lower_bound",
+  "dag": {
+    "root": 0,
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "attack_all",
+        "path_dependent": true,
+        "edges": [
+          {
+            "move": "1d1a",
+            "child": 1
+          },
+          {
+            "move": "1d1a+",
+            "child": 3
+          },
+          {
+            "move": "1d1b+",
+            "child": 5
+          },
+          {
+            "move": "1d2d",
+            "child": 7
+          },
+          {
+            "move": "G*1a",
+            "child": 9
+          },
+          {
+            "move": "G*1b",
+            "child": 11
+          },
+          {
+            "move": "G*2b",
+            "child": 13
+          },
+          {
+            "move": "G*3a",
+            "child": 15
+          },
+          {
+            "move": "G*3b",
+            "child": 17
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a1a",
+            "child": 2
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 3,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a1a",
+            "child": 4
+          }
+        ]
+      },
+      {
+        "id": 4,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 5,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a1b",
+            "child": 6
+          }
+        ]
+      },
+      {
+        "id": 6,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 7,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a1a",
+            "child": 8
+          }
+        ]
+      },
+      {
+        "id": 8,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 9,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a2b",
+            "child": 10
+          }
+        ]
+      },
+      {
+        "id": 10,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 11,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a3a",
+            "child": 12
+          }
+        ]
+      },
+      {
+        "id": 12,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 13,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a2b",
+            "child": 14
+          }
+        ]
+      },
+      {
+        "id": 14,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 15,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a2b",
+            "child": 16
+          }
+        ]
+      },
+      {
+        "id": 16,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 17,
+        "kind": "defend_choice",
+        "path_dependent": true,
+        "edges": [
+          {
+            "move": "2a3b",
+            "child": 18
+          }
+        ]
+      },
+      {
+        "id": 18,
+        "kind": "attack_all",
+        "path_dependent": true,
+        "edges": [
+          {
+            "move": "1d1b",
+            "child": 19
+          },
+          {
+            "move": "1d1b+",
+            "child": 21
+          },
+          {
+            "move": "1d3d",
+            "child": 23
+          }
+        ]
+      },
+      {
+        "id": 19,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "3b2a",
+            "child": 20
+          }
+        ]
+      },
+      {
+        "id": 20,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 21,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "3b3a",
+            "child": 22
+          }
+        ]
+      },
+      {
+        "id": 22,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 23,
+        "kind": "defend_choice",
+        "path_dependent": true,
+        "edges": [
+          {
+            "move": "3b2a",
+            "child": 24
+          }
+        ]
+      },
+      {
+        "id": 24,
+        "kind": "attack_all",
+        "path_dependent": true,
+        "edges": [
+          {
+            "move": "3d2d",
+            "child": 25
+          },
+          {
+            "move": "3d3a",
+            "child": 35
+          },
+          {
+            "move": "3d3a+",
+            "child": 37
+          },
+          {
+            "move": "3d3b+",
+            "child": 39
+          }
+        ]
+      },
+      {
+        "id": 25,
+        "kind": "defend_choice",
+        "path_dependent": true,
+        "edges": [
+          {
+            "move": "2a1a",
+            "child": 26
+          }
+        ]
+      },
+      {
+        "id": 26,
+        "kind": "attack_all",
+        "path_dependent": true,
+        "edges": [
+          {
+            "move": "2d1d",
+            "child": 27
+          },
+          {
+            "move": "2d2a",
+            "child": 29
+          },
+          {
+            "move": "2d2a+",
+            "child": 31
+          },
+          {
+            "move": "2d2b+",
+            "child": 33
+          }
+        ]
+      },
+      {
+        "id": 27,
+        "kind": "defend_choice",
+        "path_dependent": true,
+        "edges": [
+          {
+            "move": "1a2a",
+            "child": 28
+          }
+        ]
+      },
+      {
+        "id": 28,
+        "kind": "repetition",
+        "path_dependent": true,
+        "edges": []
+      },
+      {
+        "id": 29,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "1a1b",
+            "child": 30
+          }
+        ]
+      },
+      {
+        "id": 30,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 31,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "1a2a",
+            "child": 32
+          }
+        ]
+      },
+      {
+        "id": 32,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 33,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "1a2b",
+            "child": 34
+          }
+        ]
+      },
+      {
+        "id": 34,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 35,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a1b",
+            "child": 36
+          }
+        ]
+      },
+      {
+        "id": 36,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 37,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a1b",
+            "child": 38
+          }
+        ]
+      },
+      {
+        "id": 38,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 39,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a1a",
+            "child": 40
+          }
+        ]
+      },
+      {
+        "id": 40,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      }
+    ]
+  },
+  "claim_scope": "positional_and_history"
+}

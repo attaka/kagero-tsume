@@ -4,7 +4,14 @@ TARGET   := kagero_tsume
 SRC      := src/kagero_tsume.cpp
 PROFDATA := kagero.profdata
 
-.PHONY: all pgo test bench clean
+PROOF_SRC   := $(wildcard src/proof/*.cpp)
+PROOF_HDR   := $(wildcard src/proof/*.hpp)
+PHASE2_TEST := build/phase2_test
+ADV_DIR     ?= tests/data/adversarial_47
+SAN_FLAGS   ?= -O1 -g -std=c++20 -Wall -Wextra -Werror -pthread \
+               -fsanitize=address,undefined -fno-omit-frame-pointer
+
+.PHONY: all pgo test test-phase2 test-asan test-all bench clean
 
 all: $(TARGET)
 
@@ -21,8 +28,30 @@ pgo: $(SRC)
 test: $(TARGET)
 	./$(TARGET) --self-test
 
+$(PHASE2_TEST): tests/phase2_test.cpp $(PROOF_SRC) $(PROOF_HDR)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/phase2_test.cpp $(PROOF_SRC)
+
+test-phase2: $(PHASE2_TEST)
+	./$(PHASE2_TEST) $(ADV_DIR)
+
+build/kagero_tsume_asan: $(SRC)
+	@mkdir -p build
+	$(CXX) $(SAN_FLAGS) -o $@ $<
+
+build/phase2_test_asan: tests/phase2_test.cpp $(PROOF_SRC) $(PROOF_HDR)
+	@mkdir -p build
+	$(CXX) $(SAN_FLAGS) -Isrc -o $@ tests/phase2_test.cpp $(PROOF_SRC)
+
+test-asan: build/kagero_tsume_asan build/phase2_test_asan
+	./build/kagero_tsume_asan --self-test
+	./build/phase2_test_asan $(ADV_DIR)
+
+test-all: test test-phase2
+
 bench: $(TARGET)
 	./$(TARGET) --bench
 
 clean:
-	rm -f $(TARGET) $(TARGET).profgen kagero_*.profraw $(PROFDATA)
+	rm -f $(TARGET) $(TARGET).profgen kagero_*.profraw $(PROFDATA) \
+	      $(PHASE2_TEST) build/kagero_tsume_asan build/phase2_test_asan

@@ -1755,6 +1755,25 @@ public:
         return (r1.pn == 0 && r2.dn == 0 && r2.pn != 0 && !aborted_);
     }
 
+    // Regression: verify NominalExclusionSolver::select_nominal_pv descends from incumbent 3-ply
+    // down to 1-ply nominal mate (requires lb = -1 in descend_from_best) and matches end-to-end solve.
+    bool test_nominal_descend_3to1_regression(Position pos, int num_threads) {
+        Config cfg;
+        cfg.max_nodes = 200000;
+        cfg.num_threads = num_threads;
+        cfg.find_shortest = true;
+        cfg.verify_proof = true;
+        cfg.find_nominal = true;
+        auto res = solve(pos, cfg);
+        if (res.verdict != Verdict::MATE || !res.verified || res.verified_max_plies != 3 || !res.shortest_proven) {
+            return false;
+        }
+        if (res.mudaai_excluded_plies != 1) return false;
+        // Force start_depth = 3 (as when incumbent is 3-ply) so descend_from_best must test d = 1.
+        auto nom = NominalExclusionSolver::select_nominal_pv(pos, res.pv, 3, 200000, 2000.0, this);
+        return (nom.found && nom.pv.size() == 1);
+    }
+
     SolveResult solve(Position pos, const Config& cfg = Config{}) {
         auto t0 = std::chrono::steady_clock::now();
         SolveResult res;
@@ -4822,7 +4841,7 @@ private:
                     s1.max_nodes_ = std::max(s1.nodes_ + 1000, (max_nodes * 3) / 4);
                     s1.max_ms_ = max_ms * 0.75;
                 }
-                int lb = 1;
+                int lb = -1;
                 int improvements = 0;
                 while (best_len > 1 && best_len - 2 > lb) {
                     int d = best_len - 2;
@@ -5280,9 +5299,14 @@ private:
             uint8_t c_pdep[MoveList::CAP];
             const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
             Move hint = (plies_left >= 3) ? lookup_hint_move(pos, plies_left) : Move::none();
+            bool has_hint = false;
             if (!hint.is_none()) {
-                for (size_t i = 1; i < n; ++i) {
-                    if (checks[i] == hint) { std::swap(checks[0], checks[i]); break; }
+                for (size_t i = 0; i < n; ++i) {
+                    if (checks[i] == hint) {
+                        if (i != 0) std::swap(checks[0], checks[i]);
+                        has_hint = true;
+                        break;
+                    }
                 }
             }
 
@@ -5304,7 +5328,7 @@ private:
                     c_pn[i] = INF_PN; c_dn[i] = 0;
                 } else {
                     auto init = hint_solver_ ? hint_solver_->initial_pndn(pos, checks[i]) : std::pair<uint32_t, uint32_t>{1u, 1u};
-                    c_pn[i] = (checks[i] == hint) ? 1u : (!hint.is_none() ? init.first + 1u : init.first);
+                    c_pn[i] = (has_hint && i == 0) ? 1u : (has_hint ? init.first + 1u : init.first);
                     c_dn[i] = init.second;
                 }
             }
@@ -5389,6 +5413,7 @@ private:
                 }
             }
             if (plies_left == 1 && cap_budget == 0) {
+                bool any_undecided = false;
                 for (Move m : checks) {
                     pos.do_move(m);
                     bool slider = has_distant_slider_check(pos);
@@ -5403,9 +5428,12 @@ private:
                         }
                         return {0, INF_PN, 1, m, false};
                     }
+                    if (mv < 0) any_undecided = true;
                 }
-                ntt_store(key0, 1, INF_PN, 0, Move::none(), ST_DISPROVEN);
-                return {INF_PN, 0, 1, Move::none(), false};
+                if (!any_undecided && !aborted_) {
+                    ntt_store(key0, 1, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                }
+                return {INF_PN, 0, 1, Move::none(), any_undecided};
             }
 
             path.push_back(key0);
@@ -5418,9 +5446,12 @@ private:
             uint8_t c_pdep[MoveList::CAP];
 
             Move hint = (norm_child_pl >= 2) ? lookup_hint_move(pos, std::max(norm_child_pl, cap_budget) + 1) : Move::none();
-            bool has_prio = !hint.is_none();
+            bool has_prio = false;
             for (size_t i = 0; i < n; ++i) {
-                if (!checks[i].is_drop() && checks[i].to() == d.to()) { has_prio = true; break; }
+                if ((!checks[i].is_drop() && checks[i].to() == d.to()) || (!hint.is_none() && checks[i] == hint)) {
+                    has_prio = true;
+                    break;
+                }
             }
 
             for (size_t i = 0; i < n; ++i) {
@@ -6816,6 +6847,21 @@ inline int run_self_test(bool verbose_stats = false) {
                       << (nthreads == 1 ? "T19_bdom_distant_m1_1T" : "T20_bdom_distant_m1_4T")
                       << " " << std::setw(7) << (ok ? "NO_MATE" : "FAIL")
                       << " plies=3  ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
+        // Regression: NominalExclusionSolver descend_from_best must test d=1 from best_len=3.
+        const char* sfen_nominal_3to1 = "7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1";
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver reg_solver(1u << 14);
+            Position p_nom;
+            bool ok = p_nom.parse_sfen(sfen_nominal_3to1) &&
+                      reg_solver.test_nominal_descend_3to1_regression(p_nom, nthreads);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T21_nominal_3to1_1T" : "T22_nominal_3to1_4T")
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " plies=1  ver=" << (ok ? "OK" : "NG") << "\n";
             if (ok) extra_passed++;
         }
     }

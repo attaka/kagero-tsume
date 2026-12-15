@@ -1,4 +1,4 @@
-// Kagero-Tsume (陽炎詰) v0.6.2 (M2 NEON + #222 Nominal) - Standalone Zero-Dependency C++20 Tsume-Shogi Solver
+// Kagero-Tsume (陽炎詰) v0.6.3 (M2 NEON + #222 Nominal + REQ-003 Eval) - Standalone Zero-Dependency C++20 Tsume-Shogi Solver
 // Architecture:
 //   - Bit-packed 28-bit Hand with O(1) dominance check (superiority/inferiority)
 //   - Exact Tsume-Shogi rule engine (uchifuzume, nifu, pins, double-check, white remaining hand)
@@ -1797,6 +1797,203 @@ public:
         }
         ures.elapsed_ms = elapsed_ms(t0);
         return ures;
+    }
+
+    // ========================================================================
+    // REQ-003 Composition Convention Evaluation Layer
+    // (mid-line yozume, final-move non-uniqueness, same-length surplus, variable-length defences)
+    // ========================================================================
+    enum class SameLengthSurplusPolicy { Defect, AllowedNote };
+    enum class VariableLengthPolicy { Undetermined };
+
+    struct ConventionRuleset {
+        SameLengthSurplusPolicy same_length_surplus_hand = SameLengthSurplusPolicy::Defect;
+        VariableLengthPolicy variable_length_defence = VariableLengthPolicy::Undetermined;
+
+        std::string describe() const {
+            if (same_length_surplus_hand == SameLengthSurplusPolicy::AllowedNote) {
+                return "tsume-convention-surplus-note@1.0 (same_length_surplus=allowed_note, variable_length=undetermined, author_intent=false)";
+            }
+            return "tsume-convention-default@1.0 (same_length_surplus=defect, variable_length=undetermined, author_intent=false)";
+        }
+    };
+
+    struct AltFinding {
+        int ply = 0;           // 1-indexed ply along evaluated line
+        Color side = BLACK;
+        Move move = Move::none();
+        int alt_plies = 0;     // remaining plies of alternative line
+        int main_rem = 0;      // remaining plies of main line at this ply
+        bool alt_surplus = false;
+        std::string kind;
+    };
+
+    struct CompositionEvalResult {
+        std::string claim = "composition_evaluated_candidate";
+        std::string ruleset_desc;
+        bool main_surplus = false;
+        int shorter_yozume = 0;
+        int same_len_yozume = 0;
+        int final_non_unique = 0;
+        int same_len_surplus = 0;
+        int better_no_surplus = 0;
+        int variable_len_defences = 0;
+        int unknown_branches = 0;
+        bool complete = false;
+        std::vector<AltFinding> findings;
+        double elapsed_ms = 0.0;
+    };
+
+    CompositionEvalResult evaluate_composition(Position root_pos,
+                                               const std::vector<Move>& main_pv,
+                                               const ConventionRuleset& rules,
+                                               uint64_t branch_max_nodes = 200000) {
+        auto t0 = std::chrono::steady_clock::now();
+        CompositionEvalResult eres;
+        eres.ruleset_desc = rules.describe();
+        if (main_pv.empty() || root_pos.side != BLACK || root_pos.king_sq[WHITE] == SQ_NONE) {
+            eres.elapsed_ms = elapsed_ms(t0);
+            return eres;
+        }
+        eres.main_surplus = compute_pv_surplus(root_pos, main_pv);
+
+        Position cur = root_pos;
+        MoveList legal;
+        for (size_t k = 0; k < main_pv.size(); ++k) {
+            int rem = static_cast<int>(main_pv.size() - k);
+            int ply1 = static_cast<int>(k + 1);
+            Move main_m = main_pv[k];
+
+            if (cur.side == BLACK) {
+                cur.generate_checks(legal);
+                bool main_ok = false;
+                for (Move m : legal) {
+                    if (m == main_m) { main_ok = true; break; }
+                }
+                if (!main_ok) {
+                    eres.unknown_branches++;
+                    break;
+                }
+
+                if (rem == 1) {
+                    for (Move m : legal) {
+                        if (m == main_m) continue;
+                        cur.do_move(m);
+                        bool mated = !cur.has_any_evasion(WHITE);
+                        bool sur = (cur.hand[BLACK] != HAND_EMPTY);
+                        cur.undo_move(m);
+                        if (mated) {
+                            if (!sur && eres.main_surplus) {
+                                eres.better_no_surplus++;
+                                eres.findings.push_back({ply1, BLACK, m, 1, 1, false, "better_no_surplus"});
+                            } else {
+                                eres.final_non_unique++;
+                                eres.findings.push_back({ply1, BLACK, m, 1, 1, sur, "final_move_non_unique"});
+                            }
+                        }
+                    }
+                } else {
+                    for (Move m : legal) {
+                        if (m == main_m) continue;
+                        cur.do_move(m);
+                        if (!cur.has_any_evasion(WHITE)) {
+                            bool sur = (cur.hand[BLACK] != HAND_EMPTY);
+                            cur.undo_move(m);
+                            eres.shorter_yozume++;
+                            eres.findings.push_back({ply1, BLACK, m, 1, rem, sur, "shorter_yozume"});
+                            continue;
+                        }
+                        init_bounded_tt();
+                        stats_ = SolveStats{};
+                        max_nodes_ = branch_max_nodes;
+                        aborted_ = false;
+                        BoundedOutcome bo = mid_bounded(cur, INF_PN - 1, INF_PN - 1, rem - 1);
+                        if (bo.pn == 0) {
+                            auto vr = verify_from_bounded_tt(cur, rem - 1);
+                            if (vr.ok) {
+                                int alt_plies = vr.plies + 1;
+                                if (alt_plies < rem) {
+                                    eres.shorter_yozume++;
+                                    eres.findings.push_back({ply1, BLACK, m, alt_plies, rem, vr.surplus, "shorter_yozume"});
+                                } else if (alt_plies == rem) {
+                                    if (vr.surplus && !eres.main_surplus) {
+                                        eres.same_len_surplus++;
+                                        std::string kind = (rules.same_length_surplus_hand == SameLengthSurplusPolicy::Defect)
+                                            ? "same_length_surplus_defect" : "same_length_surplus_note";
+                                        eres.findings.push_back({ply1, BLACK, m, alt_plies, rem, true, std::move(kind)});
+                                    } else if (!vr.surplus && eres.main_surplus) {
+                                        eres.better_no_surplus++;
+                                        eres.findings.push_back({ply1, BLACK, m, alt_plies, rem, false, "better_no_surplus"});
+                                    } else {
+                                        eres.same_len_yozume++;
+                                        eres.findings.push_back({ply1, BLACK, m, alt_plies, rem, vr.surplus, "same_length_yozume"});
+                                    }
+                                }
+                            } else {
+                                eres.unknown_branches++;
+                            }
+                        } else if (bo.dn != 0 || aborted_) {
+                            eres.unknown_branches++;
+                        }
+                        cur.undo_move(m);
+                    }
+                }
+            } else {
+                cur.generate_evasions(legal);
+                bool main_ok = false;
+                for (Move d : legal) {
+                    if (d == main_m) { main_ok = true; break; }
+                }
+                if (!main_ok) {
+                    eres.unknown_branches++;
+                    break;
+                }
+                // Check non-interposition alternative defences for variable-length (変長: alt_plies > rem)
+                for (Move d : legal) {
+                    if (d == main_m) continue;
+                    if (is_interposition(cur, d)) continue;
+                    cur.do_move(d);
+                    init_bounded_tt();
+                    stats_ = SolveStats{};
+                    max_nodes_ = branch_max_nodes;
+                    aborted_ = false;
+                    BoundedOutcome bo = mid_bounded(cur, INF_PN - 1, INF_PN - 1, rem - 1);
+                    if (bo.pn == 0) {
+                        // Mates within <= rem plies (not variable-length)
+                    } else if (bo.dn == 0 && !aborted_) {
+                        // Cannot mate within rem-1 plies: check if it mates in > rem plies (変長)
+                        tt_.new_search();
+                        stats_ = SolveStats{};
+                        max_nodes_ = branch_max_nodes;
+                        max_depth_ = 200;
+                        aborted_ = false;
+                        path_.clear();
+                        path_.push_back({cur.board_hash, cur.hand[BLACK], BLACK});
+                        NodeOutcome no = mid(cur, INF_PN - 1, INF_PN - 1, 0);
+                        if (no.pn == 0) {
+                            auto vr = verify_from_tt(cur);
+                            if (vr.ok && vr.plies + 1 > rem) {
+                                eres.variable_len_defences++;
+                                eres.findings.push_back({ply1, WHITE, d, vr.plies + 1, rem, vr.surplus, "variable_length_defence"});
+                            } else if (!vr.ok) {
+                                eres.unknown_branches++;
+                            }
+                        } else if (no.dn != 0 || aborted_) {
+                            eres.unknown_branches++;
+                        }
+                    } else {
+                        eres.unknown_branches++;
+                    }
+                    cur.undo_move(d);
+                }
+            }
+
+            cur.do_move(main_m);
+        }
+
+        eres.complete = (eres.unknown_branches == 0);
+        eres.elapsed_ms = elapsed_ms(t0);
+        return eres;
     }
 
 private:
@@ -3953,7 +4150,7 @@ inline int run_self_test(bool verbose_stats = false) {
     uint64_t total_nodes = 0, total_tt = 0, total_mudaai = 0, total_tca = 0;
     double total_ms = 0.0;
 
-    std::cout << "=== Kagero-Tsume v0.6.2 (M2 NEON + #222 Nominal) Self-Test & Benchmark ===\n";
+    std::cout << "=== Kagero-Tsume v0.6.3 (M2 NEON + #222 Nominal + REQ-003 Eval) Self-Test & Benchmark ===\n";
     for (const auto& tc : suite) {
         Position pos;
         if (!pos.parse_sfen(tc.sfen)) {
@@ -4058,16 +4255,29 @@ int main(int argc, char** argv) {
         std::string sfen = argv[2];
         bool shortest = false;
         bool unique = false;
+        bool run_eval = false;
         bool find_nominal = true;
         uint64_t max_nodes = 10000000;
         uint64_t nominal_nodes = 1000000;
+        uint64_t eval_nodes = 200000;
         double nominal_ms = 3000.0;
+        DfPnSolver::ConventionRuleset rules;
         int threads = 1;
         size_t tt_mb = 64;
         for (int i = 3; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--shortest") shortest = true;
             else if (arg == "--unique") unique = true;
+            else if (arg == "--eval") run_eval = true;
+            else if (arg == "--surplus-policy" && i + 1 < argc) {
+                std::string pol = argv[++i];
+                if (pol == "note" || pol == "allowed_note") {
+                    rules.same_length_surplus_hand = DfPnSolver::SameLengthSurplusPolicy::AllowedNote;
+                } else {
+                    rules.same_length_surplus_hand = DfPnSolver::SameLengthSurplusPolicy::Defect;
+                }
+            }
+            else if (arg == "--eval-nodes" && i + 1 < argc) eval_nodes = std::stoull(argv[++i]);
             else if (arg == "--no-nominal") find_nominal = false;
             else if (arg == "--nominal-nodes" && i + 1 < argc) nominal_nodes = std::stoull(argv[++i]);
             else if (arg == "--nominal-ms" && i + 1 < argc) nominal_ms = std::stod(argv[++i]);
@@ -4125,6 +4335,29 @@ int main(int argc, char** argv) {
                               << "PV (NoMudaai USI): " << format_pv_usi(res.mudaai_excluded_pv) << "\n";
                 }
             }
+            if (run_eval && res.verified) {
+                const auto& eval_pv = !res.mudaai_excluded_pv.empty() ? res.mudaai_excluded_pv : res.pv;
+                auto eres = solver.evaluate_composition(pos, eval_pv, rules, eval_nodes);
+                std::cout << "Eval    : claim=" << eres.claim
+                          << " ruleset=" << eres.ruleset_desc << "\n"
+                          << "EvalRes : main_surplus=" << (eres.main_surplus ? "YES" : "NO")
+                          << " shorter_yozume=" << eres.shorter_yozume
+                          << " same_len_yozume=" << eres.same_len_yozume
+                          << " final_non_unique=" << eres.final_non_unique
+                          << " same_len_surplus=" << eres.same_len_surplus
+                          << " better_no_surplus=" << eres.better_no_surplus
+                          << " variable_len=" << eres.variable_len_defences
+                          << " unknown=" << eres.unknown_branches
+                          << " complete=" << (eres.complete ? "YES" : "NO")
+                          << " (" << std::fixed << std::setprecision(2) << eres.elapsed_ms << "ms)\n";
+                for (const auto& f : eres.findings) {
+                    std::cout << "  [" << f.kind << "] ply=" << f.ply
+                              << " move=" << f.move.to_jp(f.side)
+                              << " alt_plies=" << f.alt_plies
+                              << " main_rem=" << f.main_rem
+                              << " alt_surplus=" << (f.alt_surplus ? "YES" : "NO") << "\n";
+                }
+            }
         } else if (res.verdict == Verdict::NO_MATE) {
             std::cout << "Verdict : NO_MATE\n";
         } else {
@@ -4144,11 +4377,11 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "Kagero-Tsume (陽炎詰) v0.6.2 (M2 NEON + #222 Nominal) - C++20 Tsume-Shogi Solver\n"
+    std::cout << "Kagero-Tsume (陽炎詰) v0.6.3 (M2 NEON + #222 Nominal + REQ-003 Eval) - C++20 Tsume-Shogi Solver\n"
               << "Usage:\n"
               << "  kagero_tsume --self-test\n"
               << "  kagero_tsume --bench\n"
-              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--no-nominal] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]\n"
+              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--surplus-policy defect|note] [--eval-nodes N] [--no-nominal] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]\n"
               << "  kagero_tsume --usi\n";
     return 0;
 }

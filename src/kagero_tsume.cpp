@@ -3727,7 +3727,10 @@ private:
                     if (cur_dn >= th_dn) th_dn = sat_add(cur_dn, 1);
                 } else {
                     lpath.pop_back();
-                    if (!any_path_dep && !any_trunc) {
+                    // ST_WORKING stores only finite (pn>=1, dn>=1) heuristic priority estimates
+                    // and never proves/disproves a node; keeping it across loop-cut (path_dep)
+                    // siblings prevents df-pn thrashing while still excluding depth-truncated work.
+                    if (!any_trunc) {
                         tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
                     }
                     return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep, any_trunc};
@@ -4319,7 +4322,10 @@ private:
                     if (cur_dn >= th_dn) th_dn = sat_add(cur_dn, 1);
                 } else {
                     path_.pop_back();
-                    if (!any_path_dep && !any_trunc) {
+                    // ST_WORKING stores only finite (pn>=1, dn>=1) heuristic priority estimates
+                    // and never proves/disproves a node; keeping it across loop-cut (path_dep)
+                    // siblings prevents df-pn thrashing while still excluding depth-truncated work.
+                    if (!any_trunc) {
                         tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
                     }
                     return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep, any_trunc};

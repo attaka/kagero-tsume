@@ -14,8 +14,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <pthread.h>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 #include <thread>
 #include <chrono>
 #include <cstdint>
@@ -1330,41 +1334,60 @@ enum EntryStatus : uint8_t {
 };
 
 struct TTEntry {
-    uint64_t board_hash = 0;
+    std::atomic<uint64_t> board_hash{0};
     // lo: hand(28) | status(2) | pn(27) | age(7)
     // hi: dn(27) | best_move24(24) | min_depth(13)
-    uint64_t lo = 0;
-    uint64_t hi = 0;
+    std::atomic<uint64_t> lo{0};
+    std::atomic<uint64_t> hi{0};
 
-    inline Hand hand() const { return static_cast<Hand>(lo & 0x0FFFFFFFULL); }
-    inline EntryStatus status() const { return static_cast<EntryStatus>((lo >> 28) & 0x3ULL); }
-    inline uint32_t pn() const { return static_cast<uint32_t>((lo >> 30) & 0x07FFFFFFULL); }
-    inline uint16_t age() const { return static_cast<uint16_t>((lo >> 57) & 0x7FULL); }
-    inline uint32_t dn() const { return static_cast<uint32_t>(hi & 0x07FFFFFFULL); }
-    inline Move best_move() const { return Move::unpack24(static_cast<uint32_t>((hi >> 27) & 0xFFFFFFULL)); }
-    inline uint16_t min_depth() const { return static_cast<uint16_t>((hi >> 51) & 0x1FFFULL); }
+    static inline Hand decode_hand(uint64_t lo_v) { return static_cast<Hand>(lo_v & 0x0FFFFFFFULL); }
+    static inline EntryStatus decode_status(uint64_t lo_v) { return static_cast<EntryStatus>((lo_v >> 28) & 0x3ULL); }
+    static inline uint32_t decode_pn(uint64_t lo_v) { return static_cast<uint32_t>((lo_v >> 30) & 0x07FFFFFFULL); }
+    static inline uint16_t decode_age(uint64_t lo_v) { return static_cast<uint16_t>((lo_v >> 57) & 0x7FULL); }
+    static inline uint32_t decode_dn(uint64_t hi_v) { return static_cast<uint32_t>(hi_v & 0x07FFFFFFULL); }
+    static inline Move decode_best_move(uint64_t hi_v) { return Move::unpack24(static_cast<uint32_t>((hi_v >> 27) & 0xFFFFFFULL)); }
+    static inline uint16_t decode_min_depth(uint64_t hi_v) { return static_cast<uint16_t>((hi_v >> 51) & 0x1FFFULL); }
 
+    static inline uint64_t encode_lo(Hand h, EntryStatus st, uint32_t pn_v, uint16_t age_v) {
+        return (static_cast<uint64_t>(h) & 0x0FFFFFFFULL) |
+               ((static_cast<uint64_t>(st) & 0x3ULL) << 28) |
+               ((static_cast<uint64_t>(pn_v) & 0x07FFFFFFULL) << 30) |
+               ((static_cast<uint64_t>(age_v) & 0x7FULL) << 57);
+    }
+    static inline uint64_t encode_hi(uint32_t dn_v, Move bm, uint16_t md) {
+        return (static_cast<uint64_t>(dn_v) & 0x07FFFFFFULL) |
+               ((static_cast<uint64_t>(bm.pack24()) & 0xFFFFFFULL) << 27) |
+               ((static_cast<uint64_t>(md) & 0x1FFFULL) << 51);
+    }
+
+    inline uint64_t hash_relaxed() const { return board_hash.load(std::memory_order_relaxed); }
+    inline uint64_t lo_relaxed() const { return lo.load(std::memory_order_relaxed); }
+    inline uint64_t hi_relaxed() const { return hi.load(std::memory_order_relaxed); }
+
+    inline Hand hand() const { return decode_hand(lo_relaxed()); }
+    inline EntryStatus status() const { return decode_status(lo_relaxed()); }
+    inline uint32_t pn() const { return decode_pn(lo_relaxed()); }
+    inline uint16_t age() const { return decode_age(lo_relaxed()); }
+    inline uint32_t dn() const { return decode_dn(hi_relaxed()); }
+    inline Move best_move() const { return decode_best_move(hi_relaxed()); }
+    inline uint16_t min_depth() const { return decode_min_depth(hi_relaxed()); }
+
+    inline void clear() {
+        board_hash.store(0, std::memory_order_relaxed);
+        lo.store(0, std::memory_order_relaxed);
+        hi.store(0, std::memory_order_relaxed);
+    }
     inline void set(uint64_t bhash, Hand h, EntryStatus st, uint32_t pn_v, uint32_t dn_v,
                     Move bm, uint16_t age_v, uint16_t md) {
-        board_hash = bhash;
-        lo = (static_cast<uint64_t>(h) & 0x0FFFFFFFULL) |
-             ((static_cast<uint64_t>(st) & 0x3ULL) << 28) |
-             ((static_cast<uint64_t>(pn_v) & 0x07FFFFFFULL) << 30) |
-             ((static_cast<uint64_t>(age_v) & 0x7FULL) << 57);
-        hi = (static_cast<uint64_t>(dn_v) & 0x07FFFFFFULL) |
-             ((static_cast<uint64_t>(bm.pack24()) & 0xFFFFFFULL) << 27) |
-             ((static_cast<uint64_t>(md) & 0x1FFFULL) << 51);
+        board_hash.store(bhash, std::memory_order_relaxed);
+        lo.store(encode_lo(h, st, pn_v, age_v), std::memory_order_relaxed);
+        hi.store(encode_hi(dn_v, bm, md), std::memory_order_relaxed);
     }
     inline void set_lo(Hand h, EntryStatus st, uint32_t pn_v, uint16_t age_v) {
-        lo = (static_cast<uint64_t>(h) & 0x0FFFFFFFULL) |
-             ((static_cast<uint64_t>(st) & 0x3ULL) << 28) |
-             ((static_cast<uint64_t>(pn_v) & 0x07FFFFFFULL) << 30) |
-             ((static_cast<uint64_t>(age_v) & 0x7FULL) << 57);
+        lo.store(encode_lo(h, st, pn_v, age_v), std::memory_order_relaxed);
     }
     inline void set_hi(uint32_t dn_v, Move bm, uint16_t md) {
-        hi = (static_cast<uint64_t>(dn_v) & 0x07FFFFFFULL) |
-             ((static_cast<uint64_t>(bm.pack24()) & 0xFFFFFFULL) << 27) |
-             ((static_cast<uint64_t>(md) & 0x1FFFULL) << 51);
+        hi.store(encode_hi(dn_v, bm, md), std::memory_order_relaxed);
     }
 };
 static_assert(sizeof(TTEntry) == 24, "TTEntry must be 24 bytes");
@@ -1373,18 +1396,33 @@ class TranspositionTable {
 public:
     static constexpr size_t CLUSTER_SIZE = 5;
 
+    struct alignas(128) TTCluster {
+        TTEntry entries[CLUSTER_SIZE];
+        std::atomic<uint64_t> seq{0};
+        TTEntry* begin() { return entries; }
+        TTEntry* end() { return entries + CLUSTER_SIZE; }
+        const TTEntry* begin() const { return entries; }
+        const TTEntry* end() const { return entries + CLUSTER_SIZE; }
+        TTEntry& operator[](size_t i) { return entries[i]; }
+        const TTEntry& operator[](size_t i) const { return entries[i]; }
+    };
+    static_assert(sizeof(TTCluster) == 128, "TTCluster must be 128 bytes");
+
     explicit TranspositionTable(size_t num_clusters = (1u << 17)) {
         size_t n = 1;
         while (n < num_clusters) n <<= 1;
-        clusters_.resize(n);
+        clusters_ = std::make_unique<TTCluster[]>(n);
+        num_clusters_ = n;
         mask_ = n - 1;
     }
 
     void clear() {
-        for (auto& c : clusters_)
-            for (auto& e : c) e = TTEntry{};
+        for (size_t i = 0; i < num_clusters_; ++i) {
+            clusters_[i].seq.store(0, std::memory_order_relaxed);
+            for (auto& e : clusters_[i]) e.clear();
+        }
         for (size_t i = 0; i < PROOF_SHARDS; ++i) {
-            std::lock_guard<std::mutex> lk(proof_locks_[i]);
+            std::lock_guard<std::mutex> lk(proof_locks_[i].mtx);
             proof_shards_[i].clear();
         }
         generation_ = 1;
@@ -1408,27 +1446,74 @@ public:
 
     LookupResult probe(uint64_t bhash, Hand black_hand) const {
         const size_t idx = bhash & mask_;
-        std::unique_lock<std::mutex> lk;
-        if (thread_safe_) lk = std::unique_lock<std::mutex>(locks_[idx & (NUM_LOCKS - 1)]);
         const auto& cl = clusters_[idx];
-        LookupResult exact_working;
-        for (const auto& e : cl) {
-            const EntryStatus st = e.status();
-            if (st == ST_EMPTY || e.board_hash != bhash) continue;
-            const Hand eh = e.hand();
-            if (st == ST_PROVEN) {
-                if (hand_ge(black_hand, eh)) {
-                    return {0, INF_PN, eh, e.best_move(), e.min_depth(), true, ST_PROVEN};
+        if (!thread_safe_) {
+            LookupResult exact_working;
+            for (const auto& e : cl) {
+                const uint64_t lo_v = e.lo_relaxed();
+                const EntryStatus st = TTEntry::decode_status(lo_v);
+                if (st == ST_EMPTY || e.hash_relaxed() != bhash) continue;
+                const Hand eh = TTEntry::decode_hand(lo_v);
+                const uint64_t hi_v = e.hi_relaxed();
+                if (st == ST_PROVEN) {
+                    if (hand_ge(black_hand, eh)) {
+                        return {0, INF_PN, eh, TTEntry::decode_best_move(hi_v), TTEntry::decode_min_depth(hi_v), true, ST_PROVEN};
+                    }
+                } else if (st == ST_DISPROVEN) {
+                    if (hand_ge(eh, black_hand)) {
+                        return {INF_PN, 0, eh, Move::none(), TTEntry::decode_min_depth(hi_v), true, ST_DISPROVEN};
+                    }
+                } else if (st == ST_WORKING && eh == black_hand) {
+                    exact_working = {TTEntry::decode_pn(lo_v), TTEntry::decode_dn(hi_v), eh,
+                                     TTEntry::decode_best_move(hi_v), TTEntry::decode_min_depth(hi_v), true, ST_WORKING};
                 }
-            } else if (st == ST_DISPROVEN) {
-                if (hand_ge(eh, black_hand)) {
-                    return {INF_PN, 0, eh, Move::none(), e.min_depth(), true, ST_DISPROVEN};
+            }
+            return exact_working;
+        }
+
+        // Lock-free 128B intra-cluster Seqlock reader
+        for (;;) {
+            const uint64_t s1 = cl.seq.load(std::memory_order_acquire);
+            if (s1 & 1ULL) {
+#if defined(__aarch64__)
+                asm volatile("yield" ::: "memory");
+#endif
+                continue;
+            }
+            uint64_t snap_hash[CLUSTER_SIZE];
+            uint64_t snap_lo[CLUSTER_SIZE];
+            uint64_t snap_hi[CLUSTER_SIZE];
+            for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
+                snap_hash[i] = cl.entries[i].hash_relaxed();
+                snap_lo[i]   = cl.entries[i].lo_relaxed();
+                snap_hi[i]   = cl.entries[i].hi_relaxed();
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint64_t s2 = cl.seq.load(std::memory_order_relaxed);
+            if (s1 == s2) {
+                LookupResult exact_working;
+                for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
+                    const uint64_t lo_v = snap_lo[i];
+                    const EntryStatus st = TTEntry::decode_status(lo_v);
+                    if (st == ST_EMPTY || snap_hash[i] != bhash) continue;
+                    const Hand eh = TTEntry::decode_hand(lo_v);
+                    const uint64_t hi_v = snap_hi[i];
+                    if (st == ST_PROVEN) {
+                        if (hand_ge(black_hand, eh)) {
+                            return {0, INF_PN, eh, TTEntry::decode_best_move(hi_v), TTEntry::decode_min_depth(hi_v), true, ST_PROVEN};
+                        }
+                    } else if (st == ST_DISPROVEN) {
+                        if (hand_ge(eh, black_hand)) {
+                            return {INF_PN, 0, eh, Move::none(), TTEntry::decode_min_depth(hi_v), true, ST_DISPROVEN};
+                        }
+                    } else if (st == ST_WORKING && eh == black_hand) {
+                        exact_working = {TTEntry::decode_pn(lo_v), TTEntry::decode_dn(hi_v), eh,
+                                         TTEntry::decode_best_move(hi_v), TTEntry::decode_min_depth(hi_v), true, ST_WORKING};
+                    }
                 }
-            } else if (st == ST_WORKING && eh == black_hand) {
-                exact_working = {e.pn(), e.dn(), eh, e.best_move(), e.min_depth(), true, ST_WORKING};
+                return exact_working;
             }
         }
-        return exact_working;
     }
 
     // Eviction-free proof lookup for independent Proof-DAG verification
@@ -1437,7 +1522,7 @@ public:
         if (lr.found && lr.status == ST_PROVEN) return lr;
         const size_t sh = bhash & (PROOF_SHARDS - 1);
         std::unique_lock<std::mutex> lk;
-        if (thread_safe_) lk = std::unique_lock<std::mutex>(proof_locks_[sh]);
+        if (thread_safe_) lk = std::unique_lock<std::mutex>(proof_locks_[sh].mtx);
         auto it = proof_shards_[sh].find(bhash);
         if (it != proof_shards_[sh].end()) {
             for (const auto& pe : it->second) {
@@ -1462,7 +1547,7 @@ public:
     void record_proof_locked(uint64_t bhash, Hand h, Move best_move) {
         const size_t sh = bhash & (PROOF_SHARDS - 1);
         std::unique_lock<std::mutex> lk;
-        if (thread_safe_) lk = std::unique_lock<std::mutex>(proof_locks_[sh]);
+        if (thread_safe_) lk = std::unique_lock<std::mutex>(proof_locks_[sh].mtx);
         auto& vec = proof_shards_[sh][bhash];
         for (auto& pe : vec) {
             if (hand_ge(pe.hand, h)) {
@@ -1483,86 +1568,118 @@ public:
     void store(uint64_t bhash, Hand h, uint32_t pn, uint32_t dn, Move best_move,
                EntryStatus st, uint16_t depth) {
         const uint16_t d13 = std::min<uint16_t>(depth, 0x1FFFu);
-        if (st == ST_PROVEN) {
+        const size_t idx = bhash & mask_;
+        bool need_record_proof = (st == ST_PROVEN);
+        {
+            std::unique_lock<std::mutex> lk;
+            if (thread_safe_) lk = std::unique_lock<std::mutex>(locks_[idx & (NUM_LOCKS - 1)].mtx);
+            auto& cl = clusters_[idx];
+
+            auto write_with_seq = [&](auto&& fn) {
+                if (!thread_safe_) {
+                    fn();
+                } else {
+                    const uint64_t s = cl.seq.load(std::memory_order_relaxed);
+                    cl.seq.store(s + 1, std::memory_order_relaxed);
+                    std::atomic_thread_fence(std::memory_order_release);
+                    fn();
+                    cl.seq.store(s + 2, std::memory_order_release);
+                }
+            };
+
+            for (auto& e : cl) {
+                const uint64_t lo_v = e.lo_relaxed();
+                const EntryStatus est = TTEntry::decode_status(lo_v);
+                if (est == ST_EMPTY || e.hash_relaxed() != bhash) continue;
+                const Hand eh = TTEntry::decode_hand(lo_v);
+                const uint64_t hi_v = e.hi_relaxed();
+                const uint16_t md = std::min(TTEntry::decode_min_depth(hi_v), d13);
+                if (st == ST_PROVEN && est == ST_PROVEN) {
+                    if (hand_ge(h, eh)) {
+                        // Already proven in TT with superior or equal hand (and therefore in ProofStore)
+                        const Move ebm = TTEntry::decode_best_move(hi_v);
+                        if (!ebm.is_none() || best_move.is_none()) {
+                            need_record_proof = false;
+                            return;
+                        }
+                        write_with_seq([&]() {
+                            e.set_hi(INF_PN, best_move, md);
+                        });
+                        goto done_cluster;
+                    }
+                    if (hand_ge(eh, h)) {
+                        Move bm = best_move.is_none() ? TTEntry::decode_best_move(hi_v) : best_move;
+                        write_with_seq([&]() {
+                            e.set_lo(h, ST_PROVEN, 0, generation_);
+                            e.set_hi(INF_PN, bm, md);
+                        });
+                        goto done_cluster;
+                    }
+                } else if (st == ST_DISPROVEN && est == ST_DISPROVEN) {
+                    if (hand_ge(h, eh)) {
+                        write_with_seq([&]() {
+                            e.set_lo(h, ST_DISPROVEN, INF_PN, generation_);
+                            e.set_hi(0, Move::none(), md);
+                        });
+                        return;
+                    }
+                    if (hand_ge(eh, h)) return;
+                } else if (eh == h && (est == ST_WORKING || st != ST_WORKING)) {
+                    Move bm = best_move.is_none() ? TTEntry::decode_best_move(hi_v) : best_move;
+                    write_with_seq([&]() {
+                        e.set_lo(h, st, pn, generation_);
+                        e.set_hi(dn, bm, md);
+                    });
+                    goto done_cluster;
+                }
+            }
+
+            size_t victim = 0;
+            int best_score = std::numeric_limits<int>::max();
+            for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
+                const uint64_t ilo = cl[i].lo_relaxed();
+                const EntryStatus ist = TTEntry::decode_status(ilo);
+                if (ist == ST_EMPTY) {
+                    victim = i;
+                    break;
+                }
+                int score = 0;
+                if (ist == ST_PROVEN) score += 100000;
+                else if (ist == ST_DISPROVEN) score += 10000;
+                if (TTEntry::decode_age(ilo) == generation_) score += 1000;
+                uint32_t sum = TTEntry::decode_pn(ilo) + TTEntry::decode_dn(cl[i].hi_relaxed());
+                score += static_cast<int>(sum > 500 ? 500 : sum);
+                if (score < best_score) {
+                    best_score = score;
+                    victim = i;
+                }
+            }
+
+            write_with_seq([&]() {
+                cl[victim].set(bhash, h, st, pn, dn, best_move, generation_, d13);
+            });
+        }
+    done_cluster:
+        if (need_record_proof) {
             record_proof_locked(bhash, h, best_move);
         }
-        const size_t idx = bhash & mask_;
-        std::unique_lock<std::mutex> lk;
-        if (thread_safe_) lk = std::unique_lock<std::mutex>(locks_[idx & (NUM_LOCKS - 1)]);
-        auto& cl = clusters_[idx];
-
-        for (auto& e : cl) {
-            const EntryStatus est = e.status();
-            if (est == ST_EMPTY || e.board_hash != bhash) continue;
-            const Hand eh = e.hand();
-            const uint16_t md = std::min(e.min_depth(), d13);
-            if (st == ST_PROVEN && est == ST_PROVEN) {
-                if (hand_ge(eh, h)) {
-                    e.set_lo(h, ST_PROVEN, 0, generation_);
-                    e.set_hi(INF_PN, best_move, md);
-                    return;
-                }
-                if (hand_ge(h, eh)) return;
-            } else if (st == ST_DISPROVEN && est == ST_DISPROVEN) {
-                if (hand_ge(h, eh)) {
-                    e.set_lo(h, ST_DISPROVEN, INF_PN, generation_);
-                    e.set_hi(0, Move::none(), md);
-                    return;
-                }
-                if (hand_ge(eh, h)) return;
-            } else if (eh == h && (est == ST_WORKING || st != ST_WORKING)) {
-                Move bm = best_move.is_none() ? e.best_move() : best_move;
-                e.set_lo(h, st, pn, generation_);
-                e.set_hi(dn, bm, md);
-                return;
-            }
-        }
-
-        size_t victim = 0;
-        int best_score = std::numeric_limits<int>::max();
-        for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
-            const EntryStatus ist = cl[i].status();
-            if (ist == ST_EMPTY) {
-                victim = i;
-                break;
-            }
-            int score = 0;
-            if (ist == ST_PROVEN) score += 100000;
-            else if (ist == ST_DISPROVEN) score += 10000;
-            if (cl[i].age() == generation_) score += 1000;
-            uint32_t sum = cl[i].pn() + cl[i].dn();
-            score += static_cast<int>(sum > 500 ? 500 : sum);
-            if (score < best_score) {
-                best_score = score;
-                victim = i;
-            }
-        }
-
-        cl[victim].set(bhash, h, st, pn, dn, best_move, generation_, d13);
     }
-
-    struct alignas(128) TTCluster {
-        TTEntry entries[CLUSTER_SIZE];
-        uint64_t pad = 0;
-        TTEntry* begin() { return entries; }
-        TTEntry* end() { return entries + CLUSTER_SIZE; }
-        const TTEntry* begin() const { return entries; }
-        const TTEntry* end() const { return entries + CLUSTER_SIZE; }
-        TTEntry& operator[](size_t i) { return entries[i]; }
-        const TTEntry& operator[](size_t i) const { return entries[i]; }
-    };
 
 private:
     struct ProofEntry {
         Hand hand = HAND_EMPTY;
         Move best_move = Move::none();
     };
+    struct alignas(128) AlignedMutex {
+        std::mutex mtx;
+    };
     static constexpr size_t NUM_LOCKS = 256;
-    static constexpr size_t PROOF_SHARDS = 64;
-    std::vector<TTCluster> clusters_;
-    mutable std::array<std::mutex, NUM_LOCKS> locks_;
+    static constexpr size_t PROOF_SHARDS = 256;
+    std::unique_ptr<TTCluster[]> clusters_;
+    size_t num_clusters_ = 0;
+    mutable std::array<AlignedMutex, NUM_LOCKS> locks_;
     std::array<std::unordered_map<uint64_t, std::vector<ProofEntry>>, PROOF_SHARDS> proof_shards_;
-    mutable std::array<std::mutex, PROOF_SHARDS> proof_locks_;
+    mutable std::array<AlignedMutex, PROOF_SHARDS> proof_locks_;
     size_t mask_ = 0;
     uint16_t generation_ = 1;
     bool thread_safe_ = false;
@@ -2266,8 +2383,13 @@ private:
 
     NodeOutcome solve_parallel(const Position& root_pos, int num_threads) {
         tt_.set_thread_safe(true);
-        std::atomic<bool> stop_flag{false};
-        std::atomic<uint64_t> total_nodes{0};
+        struct SharedControl {
+            alignas(128) std::atomic<bool> stop_flag{false};
+            alignas(128) std::atomic<uint64_t> total_nodes{0};
+        } ctrl;
+        struct alignas(128) AlignedStats {
+            SolveStats s{};
+        };
         std::mutex res_mtx;
         NodeOutcome final_out{1, 1, HAND_EMPTY, Move::none(), false};
         bool solved = false;
@@ -2285,6 +2407,9 @@ private:
         };
 
         auto worker_entry = [](void* raw) -> void* {
+#if defined(__APPLE__)
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
             auto* a = static_cast<WorkerArg*>(raw);
             Position lpos = *(a->root_pos);
             std::vector<PathNode> lpath;
@@ -2306,17 +2431,20 @@ private:
             return nullptr;
         };
 
-        std::vector<SolveStats> worker_stats(static_cast<size_t>(num_threads));
+        std::vector<AlignedStats> worker_stats(static_cast<size_t>(num_threads));
         std::vector<WorkerArg> args(static_cast<size_t>(num_threads));
         std::vector<pthread_t> pthreads(static_cast<size_t>(num_threads));
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 16u * 1024u * 1024u); // 16 MiB stack per worker on macOS
+#if defined(__APPLE__)
+        pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 
         for (int t = 0; t < num_threads; ++t) {
             args[static_cast<size_t>(t)] = WorkerArg{
-                this, &root_pos, t, &worker_stats[static_cast<size_t>(t)],
-                &res_mtx, &final_out, &solved, &stop_flag, &total_nodes
+                this, &root_pos, t, &worker_stats[static_cast<size_t>(t)].s,
+                &res_mtx, &final_out, &solved, &ctrl.stop_flag, &ctrl.total_nodes
             };
             pthread_create(&pthreads[static_cast<size_t>(t)], &attr, worker_entry, &args[static_cast<size_t>(t)]);
         }
@@ -2327,14 +2455,14 @@ private:
         tt_.set_thread_safe(false);
 
         for (const auto& ws : worker_stats) {
-            stats_.nodes += ws.nodes;
-            stats_.tt_hits += ws.tt_hits;
-            stats_.mate1_hits += ws.mate1_hits;
-            stats_.loop_cuts += ws.loop_cuts;
-            stats_.mudaai_skips += ws.mudaai_skips;
-            stats_.tca_bumps += ws.tca_bumps;
+            stats_.nodes += ws.s.nodes;
+            stats_.tt_hits += ws.s.tt_hits;
+            stats_.mate1_hits += ws.s.mate1_hits;
+            stats_.loop_cuts += ws.s.loop_cuts;
+            stats_.mudaai_skips += ws.s.mudaai_skips;
+            stats_.tca_bumps += ws.s.tca_bumps;
         }
-        if (!solved && total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
+        if (!solved && ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
             aborted_ = true;
         }
         return final_out;
@@ -2481,8 +2609,45 @@ private:
         bool tca_applied = false;
         static constexpr uint32_t HYST_SHIFT[4] = {3, 2, 1, 4};
         const uint32_t hshift = HYST_SHIFT[tid & 3];
+        uint32_t iter = 0;
 
         while (!labort && !stop_flag.load(std::memory_order_relaxed)) {
+            // Periodic cooperative TT refresh (lock-free seqlock probe)
+            if ((++iter & 7u) == 0) {
+                auto self_lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                if (self_lr.found) {
+                    if (self_lr.status == ST_PROVEN) {
+                        lst.tt_hits++;
+                        lpath.pop_back();
+                        return {0, INF_PN, self_lr.dom_hand, self_lr.best_move, false};
+                    }
+                    if (self_lr.status == ST_DISPROVEN) {
+                        lst.tt_hits++;
+                        lpath.pop_back();
+                        return {INF_PN, 0, self_lr.dom_hand, Move::none(), false};
+                    }
+                }
+                for (size_t i = 0; i < n; ++i) {
+                    if (c_path_dep[i] || c_pn[i] == 0 || c_dn[i] == 0) continue;
+                    auto lr = tt_.probe(c_hash[i], c_hand[i]);
+                    if (!lr.found) continue;
+                    if (lr.status == ST_PROVEN) {
+                        c_pn[i] = 0;
+                        c_dn[i] = INF_PN;
+                        c_ph[i] = lr.dom_hand;
+                        lst.tt_hits++;
+                    } else if (lr.status == ST_DISPROVEN) {
+                        c_pn[i] = INF_PN;
+                        c_dn[i] = 0;
+                        lst.tt_hits++;
+                    } else if (lr.status == ST_WORKING) {
+                        c_pn[i] = lr.pn;
+                        c_dn[i] = lr.dn;
+                        if (lr.min_depth <= udepth) has_old_child = true;
+                    }
+                }
+            }
+
             uint32_t cur_pn = 0, cur_dn = 0;
             size_t best_idx = 0, second_idx = 0;
             uint32_t min1 = INF_PN, min2 = INF_PN;
@@ -2534,11 +2699,23 @@ private:
                 }
             }
 
-            // Worker diversification: non-zero workers occasionally probe 2nd-best child
+            // Bounded shallow-depth portfolio diversification for non-zero workers
             size_t pick = best_idx;
-            if (tid > 0 && n > 1 && min2 < INF_PN &&
-                ((lst.nodes + static_cast<uint64_t>(depth * 13 + tid * 7)) % static_cast<uint64_t>(7 + tid * 4) == 0)) {
-                pick = second_idx;
+            if (tid > 0 && depth <= 6 && n > 1 && min2 < INF_PN) {
+                const uint32_t bound = sat_add(min1, std::max<uint32_t>(4u, min1));
+                if (tid >= 2 && n > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
+                    const uint32_t* arr = is_or ? c_pn : c_dn;
+                    uint32_t min3 = INF_PN;
+                    size_t third_idx = best_idx;
+                    for (size_t i = 0; i < n; ++i) {
+                        if (i == best_idx || i == second_idx) continue;
+                        if (arr[i] < min3) { min3 = arr[i]; third_idx = i; }
+                    }
+                    if (min3 < INF_PN && min3 <= bound) pick = third_idx;
+                } else if (min2 <= bound &&
+                           ((iter + static_cast<uint32_t>(depth * 3 + tid)) % static_cast<uint32_t>(3 + (tid & 3)) == 0)) {
+                    pick = second_idx;
+                }
             }
 
             uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 >> hshift));
@@ -2587,15 +2764,13 @@ private:
                             c_dn[j] = INF_PN;
                             c_ph[j] = after_cap.dom_hand;
                             lst.mudaai_skips++;
-                            // Record proven move in TT so independent verifier can also follow fast
-                            pos.do_move(moves[j]);
+                            // Zero-do_move proven store using precomputed c_hash[j]
                             Move adapted_cap = Move::make_move(
                                 ch.winning_move.from(), ch.winning_move.to(),
                                 ch.winning_move.moved_pt(), moves[j].drop_pt(),
                                 ch.winning_move.is_promo());
-                            tt_.store(pos.board_hash, after_cap.dom_hand, 0, INF_PN,
+                            tt_.store(c_hash[j], after_cap.dom_hand, 0, INF_PN,
                                       adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
-                            pos.undo_move(moves[j]);
                         }
                     }
                 }
@@ -2968,15 +3143,13 @@ private:
                             c_dn[j] = INF_PN;
                             c_ph[j] = after_cap.dom_hand;
                             stats_.mudaai_skips++;
-                            // Record proven move in TT so independent verifier can also follow fast
-                            pos.do_move(moves[j]);
+                            // Zero-do_move proven store using precomputed c_hash[j]
                             Move adapted_cap = Move::make_move(
                                 ch.winning_move.from(), ch.winning_move.to(),
                                 ch.winning_move.moved_pt(), moves[j].drop_pt(),
                                 ch.winning_move.is_promo());
-                            tt_.store(pos.board_hash, after_cap.dom_hand, 0, INF_PN,
+                            tt_.store(c_hash[j], after_cap.dom_hand, 0, INF_PN,
                                       adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
-                            pos.undo_move(moves[j]);
                         }
                     }
                 }

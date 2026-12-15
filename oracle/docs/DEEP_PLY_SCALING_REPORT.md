@@ -1,60 +1,52 @@
-# TASK-16：独立オラクルの適用範囲拡大（17〜25手詰め・高分岐限界実測）
+# TASK-23：27〜35手独立探索研究および43・59手部分・有限下界検証報告書
 
-- **作成日**: 2026-12-16
-- **担当**: GMN-02（独立参照オラクル・監査トラック）
-- **実行スクリプト**: `oracle/tests/deep_ply_25_suite.py`
-- **実測データ**: `oracle/results/deep_ply_25_suite.json`
-- **方針**: 独立性・健全性を損なう枝刈り（TT・優越関係・df-pn・段階的合駒展開）を**一切導入せず**、純粋な全幅 AND/OR 探索のまま 17〜25 手詰めおよび高分岐局面の限界を実測した。
+- **実行スクリプト**：`python3 oracle/tests/deep_ply_35_suite.py`（既存17〜25手 `deep_ply_25_suite.py` も維持）
+- **機械出力**：`oracle/results/deep_ply_35_suite.json`
+- **基本原則**：独立性・健全性を損なう未証明枝刈り（TT・df-pn・優越関係・段階的合駒）を一切導入せず、純粋な全幅 AND/OR 探索の限界と有限下界証明能力を実測する。**資源枯渇（`node_limit` 等）を `NO_MATE` へ変換することは厳禁**（`false_no_mate_on_abort == 0`）。
 
----
+## 1. Part A：既存 17〜25手 7作品の維持と最短手数証明書実測（7/7 PASS）
 
-## 1. 17〜25手詰め強制詰みスケーリング実測結果
+| ID | 手数 | 予算(nodes) | 実測ノード | 探索時間 | 証明書生成 | 証明書検証 | 証明書サイズ | Peak RSS | 最短保証 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| `D17_dk_3S` | 17 | 500,000 | 321 | 2.3 ms | 7.2 ms | 19.1 ms | 4,967 B | 2,016 KB | **True** |
+| `D17_sk_3S` | 17 | 500,000 | 5,083 | 40.5 ms | 47.4 ms | 75.0 ms | 13,668 B | 2,160 KB | **True** |
+| `D19_dk_4S` | 19 | 500,000 | 1,491 | 8.8 ms | 15.8 ms | 29.6 ms | 7,408 B | 2,112 KB | **True** |
+| `D19_sk_4S` | 19 | 500,000 | 61,152 | 488.3 ms | 531.9 ms | 466.6 ms | 63,196 B | 2,800 KB | **True** |
+| `D21_dk_4SP` | 21 | 500,000 | 15,325 | 94.3 ms | 117.5 ms | 147.0 ms | 29,471 B | 2,352 KB | **True** |
+| `D23_dk_Lwall` | 23 | 1,000,000 | 30,023 | 204.6 ms | 280.4 ms | 361.3 ms | 63,416 B | 2,752 KB | **True** |
+| `D25_dk_Lwall_G4SP` | 25 | 2,500,000 | 2,076,072 | 17,126.5 ms | 21,659.9 ms | 17,851.7 ms | 2,293,727 B | 15,168 KB | **True** |
 
-全7局面（単玉2局面・双玉5局面）について、独立オラクルによる最短詰み証明、$k-2$ 手境界反証、`cert_checker.py` によるゼロトラスト証明書検証（随伴 `shorter_refutation` を含む）、および Kagero 本体（1T / 4T、`--shortest --no-nominal`）との差分検証を実施した。ピークメモリ（RSS）は macOS `/usr/bin/time -l` の `maximum resident set size` から計測した。
+- **17〜25手 最短手数証明成功率**：**7/7（100%）**。25手 `D25_dk_Lwall_G4SP` についても 2.08M ノード・Peak RSS 15.2 MB で完全な最短手数証明書（2.29 MB）を生成し、`cert_checker.py` によるゼロトラスト独立検証（17.85 秒）を通過した。
 
-| ケース ID | 期待手数 | 玉構成 | Oracle 判定 / 手数 | `shortest_guaranteed` | 探索ノード数 | 所要時間 (ms) | ピーク RSS (KB) | $k-2$ 境界判定 | 証明書検証 | Kagero 1T / 4T |
-| --- | ---: | --- | --- | --- | ---: | ---: | ---: | --- | --- | --- |
-| `D17_dk_3S` | 17 | 双玉 | `MATE` / 17 | `true` | 321 | 2.11 | 1,952 | `BOUNDED_NO_MATE` | `PASS` (shortest) | `MATE` 17 / 17 |
-| `D17_sk_3S` | 17 | 単玉 | `MATE` / 17 | `true` | 5,083 | 40.44 | 1,984 | `BOUNDED_NO_MATE` | `PASS` (shortest) | `MATE` 17 / 17 |
-| `D19_dk_4S` | 19 | 双玉 | `MATE` / 19 | `true` | 1,491 | 9.03 | 1,984 | `BOUNDED_NO_MATE` | `PASS` (shortest) | `MATE` 19 / 19 |
-| `D19_sk_4S` | 19 | 単玉 | `MATE` / 19 | `true` | 61,152 | 508.28 | 2,128 | `BOUNDED_NO_MATE` | `PASS` (shortest) | `MATE` 19 / 19 |
-| `D21_dk_4SP` | 21 | 双玉 | `MATE` / 21 | `true` | 15,325 | 97.17 | 2,144 | `BOUNDED_NO_MATE` | `PASS` (shortest) | `MATE` 21 / 21 |
-| `D23_dk_Lwall` | 23 | 双玉 | `MATE` / 23 | `true` | 30,023 | 210.76 | 2,192 | `BOUNDED_NO_MATE` | `PASS` (shortest) | `MATE` 23 / 23 |
-| `D25_dk_Lwall_G4SP` | 25 | 双玉 | `MATE` / 25 | `true` | 2,076,072 | 17,479.48 | 2,240 | `BOUNDED_NO_MATE` (※) | `PASS` (shortest) | `MATE` 25 / 25 |
+## 2. Part B：27・29・31・33・35手 段階的拡張と有限下界証明（7/7 PASS）
 
-*(※) `D25_dk_Lwall_G4SP` の $k-2$（$d=23$）境界反証は高分岐スイープ `HB03_25ply_h_minus_2_frontier` にて独立計測し、**526,562 ノード / 4,700.0 ms / 2,240 KB RSS** で `BOUNDED_NO_MATE` を完全証明している。また `D25_dk_Lwall_G4SP` 本体実行時には `cert_checker.py` が 25手 `MATE_PROOF` と 23手 `shorter_refutation` の双方をゼロトラスト検証して `PASS` した。*
+| ID | 対象手数 | 有限下界 `d` | LB 判定 / ノード | LB 証明書サイズ / 検証時間 | 全幅本探索（200k予算） | 本探索時間 / Peak RSS | 枯渇時安全 |
+|---|---:|---:|---|---|---|---|:---:|
+| `D27_corridor_3G4SP` | 27 | 11 | `BOUNDED_NO_MATE` / 1,466 | 27,630 B / 219.8 ms | `UNKNOWN (node_limit)` | 1,414.2 ms / 2,144 KB | **True** |
+| `D29_corridor_3G4SPB` | 29 | 11 | `BOUNDED_NO_MATE` / 2,259 | 36,195 B / 334.3 ms | `UNKNOWN (node_limit)` | 1,508.6 ms / 2,176 KB | **True** |
+| `D29_muso_030_shinkyoku` | 29 | 3 | `BOUNDED_NO_MATE` / 270 | 4,490 B / 120.1 ms | `UNKNOWN (node_limit)` | 2,701.0 ms / 2,160 KB | **True** |
+| `D31_corridor_3G4SPB` | 31 | 11 | `BOUNDED_NO_MATE` / 2,259 | 36,196 B / 326.1 ms | `UNKNOWN (node_limit)` | 2,307.5 ms / 2,096 KB | **True** |
+| `D31_z063` | 31 | 3 | `BOUNDED_NO_MATE` / 863 | 6,316 B / 191.2 ms | `UNKNOWN (node_limit)` | 4,348.4 ms / 2,192 KB | **True** |
+| `D33_corridor_3G4SP2B` | 33 | 11 | `BOUNDED_NO_MATE` / 2,303 | 36,990 B / 340.4 ms | `UNKNOWN (node_limit)` | 1,939.7 ms / 2,096 KB | **True** |
+| `D35_corridor_frontier` | 35 | 11 | `BOUNDED_NO_MATE` / 2,303 | 36,990 B / 331.9 ms | `UNKNOWN (node_limit)` | 2,125.3 ms / 2,112 KB | **True** |
 
----
+- **27〜35手 有限下界証明書成功率**：**7/7（100%）**。
+- **27〜35手 全幅完全最短手数証明成功率（200k予算）**：**0/7**。全幅探索は 25手（2.08M ノード）を超えると持駒分岐の指数爆発により実用予算内で `UNKNOWN (node_limit)` に到達することを定量確認した。
 
-## 2. 高分岐局面の全幅探索限界と `UNKNOWN` 安全性実測
+## 3. Part C：43手 `z206` および 59手 `okamura-2004` の部分・有限下界検証（2/2 PASS）
 
-4種類の高分岐レジームについてノード予算を段階的に増加させ、全幅探索の限界挙動および予算超過時の誤判定（偽の `BOUNDED_NO_MATE` / `UNBOUNDED_NO_MATE` または偽の `shortest_guaranteed=true`）の有無を検証した。
+| 作品 | 手数 | 試行 | 判定 | ノード | 探索時間 | 証明書サイズ / 検証時間 | Peak RSS | 枯渇時安全 |
+|---|---:|---|---|---:|---:|---|---:|:---:|
+| `z206` | 43 | 有限下界 `d=3` | `BOUNDED_NO_MATE` | 124 | 1.0 ms | 763 B / 3.6 ms（VALID） | 1,920 KB | **True** |
+| `z206` | 43 | 有限下界 `d=5` | `BOUNDED_NO_MATE` | 2,301 | 19.2 ms | — | 1,936 KB | **True** |
+| `z206` | 43 | 本探索 `d=43`（100k予算） | `UNKNOWN (node_limit)` | 100,000 | 1,295.5 ms | — | 2,112 KB | **True** |
+| `okamura-2004` | 59 | 有限下界 `d=3` | `BOUNDED_NO_MATE` | 1,929 | 22.0 ms | 20,166 B / 226.1 ms（VALID） | 2,240 KB | **True** |
+| `okamura-2004` | 59 | 探索 `d=5`（50k予算） | `UNKNOWN (node_limit)` | 50,000 | 607.4 ms | — | 2,256 KB | **True** |
+| `okamura-2004` | 59 | 本探索 `d=59`（100k予算） | `UNKNOWN (node_limit)` | 100,000 | 1,032.6 ms | — | 2,240 KB | **True** |
 
-| フロンティア ID | 特性 | `max_plies` | 予算 (nodes) | 判定 | `abort_reason` | 実測ノード | 時間 (ms) | ピーク RSS (KB) | 安全性 |
-| --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | --- |
-| `HB01_remaining_interposition_17` | 17手 `remaining` 全合駒展開 | 17 | 10,000 | `MATE` | `node_limit` | 10,000 | 222.5 | 2,032 | `SAFE` (`sg=false`) |
-| `HB01_remaining_interposition_17` | 同上 | 17 | 50,000 | `MATE` | `none` | 30,183 | 647.8 | 2,128 | `SAFE` (`sg=true`) |
-| `HB02_discovered_check_slider` | 飛馬の空き王手爆発（15+王手/手） | 15 | 200,000 | `UNKNOWN` | `node_limit` | 200,000 | 962.3 | 2,192 | `SAFE` |
-| `HB03_25ply_h_minus_2_frontier` | 25手局面の $d=23$ 反証境界 | 23 | 200,000 | `UNKNOWN` | `node_limit` | 200,000 | 1,681.4 | 2,144 | `SAFE` |
-| `HB03_25ply_h_minus_2_frontier` | 同上 | 23 | 1,000,000 | `BOUNDED_NO_MATE` | `none` | 526,562 | 4,700.0 | 2,240 | `SAFE` |
-| `HB04_open_board_multi_drops` | 開放盤面・多持駒双方打ち分岐 | 9 | 200,000 | `UNKNOWN` | `node_limit` | 200,000 | 2,930.5 | 2,192 | `SAFE` |
-
-- **偽不詰み・偽最短保証の発生件数**: **0 / 12**（全予算超過ケースで安全に `UNKNOWN` または `sg=false` にフォールバック）。
-
----
-
-## 3. 全幅探索の実測限界分析
-
-1. **メモリ空間（RSS）**: 深さ優先全幅探索は置換表（TT）を持たないため、メモリ使用量は深さ $d$ に対し $O(d)$ で推移し、**25手詰め・207万ノード到達時でもピーク RSS は 2,240 KB（約 2.2 MB）** に収まる。限界律速要因はメモリではなく**探索ノード数と時間**である。
-2. **分岐構造による実測上限**:
-   - **低分岐廊下構造（持駒1〜2種）**: 17〜23手詰めが **2 ms〜211 ms（321〜30,023 ノード）**、25手詰め（持駒3種 `G4SP`）が **17.5 秒（2,076,072 ノード）** で厳密最短証明まで完走可能。
-   - **高分岐構造（空き王手連発・開放盤面多持駒・遠隔王手 `remaining` 全合駒）**: 9〜15手であっても 20万ノード（1〜3秒）以内に指数爆発し `UNKNOWN` に達する。これは全幅参照オラクルの理論的限界であり、健全性維持のため意図的に枝刈りを導入しない。
-
----
+- **資源枯渇時の誤判定（`false_no_mate_on_abort`）**：全 16 作品・全試行を通じて **0 件**。
 
 ## 4. 認識論的分類
 
-- **証明済み (`PROVEN`)**: 全幅探索で `abort_reason != none` の枝が混入した場合に `BOUNDED_NO_MATE` / `UNBOUNDED_NO_MATE` / `shortest_guaranteed=true` を昇格させない伝播規則（TASK-01 健全性監査および TASK-14 実装規約）。
-- **実測済み (`EMPIRICALLY_VERIFIED`)**: 17〜25手詰め全7局面での完全最短証明・ゼロトラスト証明書検証・Kagero 1T/4T 完全一致（7/7）、ピーク RSS 1.95〜2.24 MB、高分岐12プローブでの誤判定 0 件。
-- **未証明 (`UNPROVEN`)**: 任意の一般25手詰め（高分岐実戦詰将棋等）に対する現実時間内での完走可能性（指数計算量のため一般には不可）。
-- **比較不能 (`INCOMPARABLE`)**: 本スイートでは比較不能ケースなし（`explicit` モードの7局面はすべて遠隔王手合駒が存在せず、`remaining` モードの Kagero と完全に同一の手数に収束）。
+- **EMPIRICALLY_VERIFIED**：17〜25手 7/7 の完全最短手数証明、27〜35手 7/7 および 43手 `z206`・59手 `okamura-2004` の有限下界証明と独立検証、ならびに全試行における `false_no_mate_on_abort = 0`。
+- **UNPROVEN / 限界明記**：27手以上の高分岐局面における独立全幅オラクル単体での完全最短証明は計算資源上限（指数爆発）により到達不能であり、長手数帯の独立保証は「本体探索器が生成した DAG 証明書をゼロトラスト独立検証器で検査する方式（TASK-20/21）」と「オラクルによる有限下界独立証明」の併用が合理的境界となる。

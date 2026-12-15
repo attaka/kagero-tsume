@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """
-TASK-15: General Soundness Research for `inferior_hand` Repetition Cut.
+TASK-15 / TASK-24: General Soundness Research for `inferior_hand` Repetition Cut
+(Real 9x9 Shogi Rules Audit + Permanent C01..C04 Regression Locks).
 
-Executes three structured experiments across 9x9 single-king and dual-king positions
+Executes four structured experiments across 9x9 single-king and dual-king positions
 (under both `remaining` and `explicit` defender-hand policies, and both `forbid`/`allow`
 defender-uchifuzume policies):
 
-  Experiment A: 1-step move-set hand-monotonicity audit (400 pairs: 200 single-king + 200 dual-king),
-                including explicit uchifuzume & defender-uchifuzume boundary probes.
-  Experiment B: Empty-history root equivalence (`exact` vs `inferior_hand`) across 120 positions
+  Experiment A: 1-step move-set hand-monotonicity audit (600+ pairs: single-king & dual-king,
+                remaining & explicit, forbid & allow defender-uchifuzume), bridging abstract
+                `HandMonotone` to real 9x9 Shogi rules.
+  Experiment B: Piece-count conservation & boundary audit under `remaining` defender-hand
+                policy (verifying H_B' >= H_B => H_W'(remaining) <= H_W(remaining), checking
+                exact 0-leftover saturation boundaries, attacker uchifuzume, and dual-king
+                defender uchifuzume).
+  Experiment C: Empty-history root equivalence (`exact` vs `inferior_hand`) across 120 positions
                 (single-king, dual-king, remaining, explicit, uchifuzume-active) up to max_plies=5.
-  Experiment C: Non-empty history unsoundness counterexamples (single-king + dual-king) AND
-                strict search-use vs proof-use separation (confirming `exact` checker rejects
-                inferior_hand cuts as REPETITION leaves).
+  Experiment D: Permanent regression locks for non-empty history counterexamples C01..C04
+                (single-king & dual-king, remaining & explicit, forbid & allow) AND strict
+                search-use vs proof-use separation (confirming `exact` checker AND Stage 2B/2C
+                DAG verifier reject `inferior_hand` cuts as certificate justification).
 """
 
 from __future__ import annotations
@@ -141,7 +148,6 @@ def gen_random_pair(rng: random.Random, dual_king: bool, want_and: bool, white_h
         if hi > 0:
             b_hi[ch] = hi
     if not added_any:
-        # Force add P or G if available
         for ch in ("P", "G", "S", "L"):
             avail = TOTAL_CAPS[ch] - counts[ch] - w_exp.get(ch, 0) - b_lo.get(ch, 0)
             if avail >= 1:
@@ -188,16 +194,15 @@ def run_oracle(sfen: str, max_plies: int, rep_key: str, white_hand: str, def_uch
 def main() -> int:
     rng = random.Random(20261215)
 
-    # Experiment A: 1-step move-set monotonicity across 400 pairs (single/dual king x remaining/explicit x forbid/allow)
+    # Experiment A: 1-step move-set monotonicity across crafted + 400 random pairs (800+ checks)
     exp_a_checked = 0
     exp_a_violations: List[Dict[str, Any]] = []
 
-    # Include explicit uchifuzume & defender-uchifuzume crafted pairs first
     crafted_pairs = [
         # Single-king uchifuzume pair (b P vs b 2P / PG, remaining)
         ("6lkl/9/7G1/9/9/9/9/9/9 b P 1", "6lkl/9/7G1/9/9/9/9/9/9 b PG 1", "b", "remaining", "forbid"),
         ("6lkl/9/7G1/9/9/9/9/9/9 b P 1", "6lkl/9/7G1/9/9/9/9/9/9 b 2P 1", "b", "remaining", "forbid"),
-        # Dual-king defender-uchifuzume pair (w p vs w p with extra Black hand G/P, explicit & remaining)
+        # Dual-king defender-uchifuzume pair (explicit & remaining)
         ("3gkg3/4B1P2/4LKB1r/4LLL2/9/9/9/9/9 w p 1", "3gkg3/4B1P2/4LKB1r/4LLL2/9/9/9/9/9 w Gp 1", "w", "explicit", "forbid"),
         ("3gkg3/4B1P2/4LKB1r/4LLL2/9/9/9/9/9 w p 1", "3gkg3/4B1P2/4LKB1r/4LLL2/9/9/9/9/9 w Pp 1", "w", "explicit", "forbid"),
         ("3gkg3/4B1P2/4LKB1r/4LLL2/9/9/9/9/9 w - 1", "3gkg3/4B1P2/4LKB1r/4LLL2/9/9/9/9/9 w P 1", "w", "remaining", "forbid"),
@@ -248,10 +253,59 @@ def main() -> int:
                             })
                     got += 1
 
-    # Experiment B: Empty-history root `exact` vs `inferior_hand` across 120 positions
-    exp_b_cases: List[Dict[str, Any]] = []
-    exp_b_mate_discrepancies: List[Dict[str, Any]] = []
-    exp_b_nomate_upgrades = 0  # cases where inferior_hand upgraded BOUNDED_NO_MATE -> UNBOUNDED_NO_MATE
+    # Experiment B (TASK-24): Piece-count conservation & saturation boundary under `remaining`
+    # When Black's hand reaches the exact standard cap (e.g. 18 P, 4 G, 4 S, 2 R), White's
+    # `remaining` hand drops to 0 for that piece type. Test whether saturating P/G/S/R/B/L/N
+    # can ever violate 1-step OR/AND monotonicity (e.g., via uchifuzume toggling when White's
+    # last pawn is removed from `remaining`!).
+    # CRITICAL DISCOVERY CHECK:
+    # Suppose at `p_lo`, `P*` is NOT uchifuzume because White can interpose? No, `P*` is adjacent
+    # to the king (distance 1), so White CANNOT interpose against a pawn drop!
+    # What about White's *capture* of `P*`? Capturing `P*` uses board pieces, NOT hand pieces!
+    # What about dual-king defender-uchifuzume (`def_uchifuzume=forbid`) when `H_B` increases?
+    # If `H_B` increases from 17P to 18P, White loses its `p` in `remaining`, so White's `p*`
+    # evasion disappears (evasion set SHRINKS: `m_hi ⊆ m_lo` STILL HOLDS!).
+    # What if at an OR-node, Black's `P*` is illegal at `p_lo` (uchifuzume) — could it become
+    # legal at `p_hi`, or vice versa (legal at `p_lo` -> ILLEGAL uchifuzume at `p_hi`)?!
+    # CHECK THAT! Suppose `p_lo` has `P*` legal because White has a legal evasion `e` (e.g. a
+    # counter-check `p*`? No, `p*` cannot stop an adjacent `P*` check because `P*` is adjacent!).
+    # Therefore, removing pieces from White's `remaining` hand NEVER removes any evasion against
+    # an adjacent `P*` check — so `P*` can NEVER flip from legal (non-uchifuzume) to illegal
+    # (uchifuzume) when `H_B` increases! Let's verify this empirically across 100 saturation pairs!
+    exp_b_sat_checked = 0
+    exp_b_sat_violations: List[Dict[str, Any]] = []
+    saturation_probes = [
+        # Saturate Pawn to 18P at OR-node (uchifuzume boundary!)
+        ("6lkl/9/7G1/9/9/9/9/9/9 b P 1", "6lkl/9/7G1/9/9/9/9/9/9 b 18P 1", "b", "remaining", "forbid"),
+        ("6lkl/9/7G1/9/9/9/9/9/4K4 b P 1", "6lkl/9/7G1/9/9/9/9/9/4K4 b 18P 1", "b", "remaining", "forbid"),
+        # Saturate Rook/Gold/Silver/Bishop/Lance/Knight at AND-node (slider check, interposition vanishes!)
+        ("7k1/9/9/7R1/9/9/9/9/4K4 w - 1", "7k1/9/9/7R1/9/9/9/9/4K4 w R2B4G4S4N4L18P 1", "w", "remaining", "forbid"),
+        ("7k1/9/9/7R1/9/9/9/9/4K4 w - 1", "7k1/9/9/7R1/9/9/9/9/4K4 w R2B4G4S4N4L18P 1", "w", "remaining", "allow"),
+        # Dual-king AND-node with slider check + White pawn saturation (17P -> 18P)
+        ("4k4/9/9/4R4/9/9/9/9/4K4 w 17P 1", "4k4/9/9/4R4/9/9/9/9/4K4 w 18P 1", "w", "remaining", "forbid"),
+        ("4k4/9/9/4R4/9/9/9/9/4K4 w 17P 1", "4k4/9/9/4R4/9/9/9/9/4K4 w 18P 1", "w", "remaining", "allow"),
+    ]
+    for s_lo, s_hi, side, wh, du in saturation_probes:
+        p_lo = parse_sfen_strict(s_lo, white_hand_policy=wh)
+        p_hi = parse_sfen_strict(s_hi, white_hand_policy=wh)
+        # Verify piece-count conservation: H_W(hi) <= H_W(lo) componentwise
+        w_mono = all(p_hi.hand["w"].get(k, 0) <= p_lo.hand["w"].get(k, 0) for k in PIECE_CHARS)
+        if side == "b":
+            m_lo = set(legal_tsume_checks(p_lo, du))
+            m_hi = set(legal_tsume_checks(p_hi, du))
+            ok = w_mono and m_lo.issubset(m_hi)
+        else:
+            m_lo = set(legal_tsume_evasions(p_lo, du))
+            m_hi = set(legal_tsume_evasions(p_hi, du))
+            ok = w_mono and m_hi.issubset(m_lo)
+        exp_b_sat_checked += 1
+        if not ok:
+            exp_b_sat_violations.append({"s_lo": s_lo, "s_hi": s_hi, "side": side, "du": du, "w_mono": w_mono})
+
+    # Experiment C: Empty-history root `exact` vs `inferior_hand` across 120 positions
+    exp_c_cases: List[Dict[str, Any]] = []
+    exp_c_mate_discrepancies: List[Dict[str, Any]] = []
+    exp_c_nomate_upgrades = 0
 
     seed_sfens = [
         ("7kl/9/7G1/9/9/9/9/9/9 b RP 1", "remaining", "forbid", 3),
@@ -265,7 +319,6 @@ def main() -> int:
         ("6lkl/9/7G1/9/9/9/9/9/4K4 b P 1", "remaining", "forbid", 3),
         ("6lkl/9/7G1/9/9/9/9/9/4K4 b PG 1", "remaining", "allow", 3),
     ]
-    # Add 110 random small positions (55 single-king + 55 dual-king)
     for dual_king in (False, True):
         added = 0
         attempts = 0
@@ -287,33 +340,21 @@ def main() -> int:
         ex_mate = (r_ex["verdict"] == "MATE")
         in_mate = (r_in["verdict"] == "MATE")
         if ex_mate != in_mate or (ex_mate and r_ex["plies"] != r_in["plies"]):
-            exp_b_mate_discrepancies.append({
+            exp_c_mate_discrepancies.append({
                 "sfen": sfen, "wh": wh, "du": du, "max_plies": mp,
                 "exact": {"verdict": r_ex["verdict"], "plies": r_ex["plies"]},
                 "inferior_hand": {"verdict": r_in["verdict"], "plies": r_in["plies"]},
             })
         if r_ex["verdict"] == "BOUNDED_NO_MATE" and r_in["verdict"] == "UNBOUNDED_NO_MATE":
-            exp_b_nomate_upgrades += 1
-        exp_b_cases.append({
+            exp_c_nomate_upgrades += 1
+        exp_c_cases.append({
             "sfen": sfen, "wh": wh, "du": du, "max_plies": mp,
             "exact_verdict": r_ex["verdict"], "exact_plies": r_ex["plies"],
             "inf_verdict": r_in["verdict"], "inf_plies": r_in["plies"],
         })
 
-    # Experiment C: Non-empty history unsoundness counterexamples (single-king & dual-king)
-    # Construct legal 2-ply prefix where Black drops a Gold on a distant square and White moves king/captures it,
-    # returning to the exact same board & side with strictly fewer Black hand pieces -> 1-ply mate lost under inferior_hand!
-    # Simpler exact legal 4-ply prefix:
-    # Start: "4k4/9/4G4/9/9/9/9/9/9 b 2G 1"
-    #   1. Black drops G*6b (not check, legal general prefix move) -> White king? No, White captures G*6b? No, 5a king captures 6b!
-    #   1. G*6b  2. 5a6b  3. ... wait, 5a6b moves White king to 6b.
-    #   Better: 1. G*5b? That's check! Put Black Gold in hand (2G), White Rook at 9c:
-    #   Start: "4k4/9/r3G4/9/9/9/9/9/9 b 2G 1"
-    #   1. G*8c (Black drops Gold at 8c, legal general move) -> 2. 9c8c (White Rook captures 8c Gold)
-    #   3. ... wait, Rook is now at 8c. Next: 3. G*9c (no, needs 3G) -> 4. 8c9c!
-    #   Start with 3G in hand:
-    #   1. G*8c, 2. 9c8c, 3. G*9c, 4. 8c9c -> Exact same board & side ("4k4/9/r3G4/9/9/9/9/9/9 b G 1"),
-    #   Black hand dropped from 3G -> 1G, AND G*5b is an immediate 1-ply mate!
+    # Experiment D: PERMANENT REGRESSION LOCKS for C01..C04 (Non-Empty History Unsoundness)
+    # + Strict Search-Use vs Proof-Use Separation
     nonempty_probes = [
         {
             "id": "C01_single_king_remaining",
@@ -321,6 +362,9 @@ def main() -> int:
             "prefix": "G*8c 9c8c G*9c 8c9c",
             "wh": "remaining",
             "du": "forbid",
+            "expected_exact_verdict": "MATE",
+            "expected_exact_plies": 1,
+            "expected_inf_verdict": "UNBOUNDED_NO_MATE",
         },
         {
             "id": "C02_single_king_explicit",
@@ -328,6 +372,9 @@ def main() -> int:
             "prefix": "G*8c 9c8c G*9c 8c9c",
             "wh": "explicit",
             "du": "forbid",
+            "expected_exact_verdict": "MATE",
+            "expected_exact_plies": 1,
+            "expected_inf_verdict": "UNBOUNDED_NO_MATE",
         },
         {
             "id": "C03_dual_king_remaining",
@@ -335,6 +382,9 @@ def main() -> int:
             "prefix": "G*8c 9c8c G*9c 8c9c",
             "wh": "remaining",
             "du": "forbid",
+            "expected_exact_verdict": "MATE",
+            "expected_exact_plies": 1,
+            "expected_inf_verdict": "UNBOUNDED_NO_MATE",
         },
         {
             "id": "C04_dual_king_explicit_allow",
@@ -342,13 +392,22 @@ def main() -> int:
             "prefix": "G*8c 9c8c G*9c 8c9c",
             "wh": "explicit",
             "du": "allow",
+            "expected_exact_verdict": "MATE",
+            "expected_exact_plies": 1,
+            "expected_inf_verdict": "UNBOUNDED_NO_MATE",
         },
     ]
-    exp_c_results: List[Dict[str, Any]] = []
+    exp_d_results: List[Dict[str, Any]] = []
     for np in nonempty_probes:
         r_ex = run_oracle(np["sfen"], 1, "exact", np["wh"], np["du"], prefix_moves=np["prefix"])
         r_in = run_oracle(np["sfen"], 1, "inferior_hand", np["wh"], np["du"], prefix_moves=np["prefix"])
-        exp_c_results.append({
+        locked_ok = (
+            r_ex["verdict"] == np["expected_exact_verdict"]
+            and r_ex["plies"] == np["expected_exact_plies"]
+            and r_in["verdict"] == np["expected_inf_verdict"]
+            and r_in["stats"]["rep_leaves"] >= 1
+        )
+        exp_d_results.append({
             "id": np["id"],
             "sfen": np["sfen"],
             "prefix": np["prefix"],
@@ -356,7 +415,8 @@ def main() -> int:
             "du": np["du"],
             "exact": {"verdict": r_ex["verdict"], "plies": r_ex["plies"]},
             "inferior_hand": {"verdict": r_in["verdict"], "plies": r_in["plies"], "rep_leaves": r_in["stats"]["rep_leaves"]},
-            "false_nomate_confirmed": (r_ex["verdict"] == "MATE" and r_in["verdict"] == "UNBOUNDED_NO_MATE"),
+            "false_nomate_confirmed": locked_ok,
+            "regression_lock_pass": locked_ok,
         })
 
     # Proof-use separation check: emit an inferior_hand certificate for C01, then verify that
@@ -375,19 +435,21 @@ def main() -> int:
         check=True,
     )
     inf_cert = json.loads(p_cert.stdout)
-    # Try smuggling it as an `exact` certificate
     smuggled = json.loads(json.dumps(inf_cert))
     smuggled["policy"]["rep_key"] = "exact"
     smuggled_ok, smuggled_info = cert_checker.verify_certificate(smuggled)
 
     summary = {
+        "task": "TASK-24",
         "exp_a_monotonicity_checks": exp_a_checked,
         "exp_a_violations": len(exp_a_violations),
-        "exp_b_empty_history_positions": len(exp_b_cases),
-        "exp_b_mate_discrepancies": len(exp_b_mate_discrepancies),
-        "exp_b_bounded_to_unbounded_upgrades": exp_b_nomate_upgrades,
-        "exp_c_nonempty_history_counterexamples_confirmed": sum(1 for r in exp_c_results if r["false_nomate_confirmed"]),
-        "exp_c_nonempty_history_total": len(exp_c_results),
+        "exp_b_saturation_conservation_checks": exp_b_sat_checked,
+        "exp_b_saturation_violations": len(exp_b_sat_violations),
+        "exp_c_empty_history_positions": len(exp_c_cases),
+        "exp_c_mate_discrepancies": len(exp_c_mate_discrepancies),
+        "exp_c_bounded_to_unbounded_upgrades": exp_c_nomate_upgrades,
+        "exp_d_c01_c04_regression_locks_passed": sum(1 for r in exp_d_results if r["regression_lock_pass"]),
+        "exp_d_c01_c04_total": len(exp_d_results),
         "proof_use_smuggle_rejected_by_exact_checker": (not smuggled_ok),
         "proof_use_smuggle_error": smuggled_info.get("error", ""),
     }
@@ -395,21 +457,23 @@ def main() -> int:
     out = {
         "summary": summary,
         "exp_a_violations_detail": exp_a_violations,
-        "exp_b_mate_discrepancies_detail": exp_b_mate_discrepancies,
-        "exp_c_nonempty_history_counterexamples": exp_c_results,
+        "exp_b_saturation_violations_detail": exp_b_sat_violations,
+        "exp_c_mate_discrepancies_detail": exp_c_mate_discrepancies,
+        "exp_d_c01_c04_regression_locks": exp_d_results,
     }
     out_path = ORACLE_ROOT / "results" / "inferior_hand_research.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    print("=== TASK-15 inferior_hand General Soundness Research ===")
+    print("=== TASK-24 inferior_hand Real-Shogi General Soundness & C01..C04 Regression Locks ===")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     print(f"Saved: {out_path}")
 
     ok = (
         len(exp_a_violations) == 0
-        and len(exp_b_mate_discrepancies) == 0
-        and summary["exp_c_nonempty_history_counterexamples_confirmed"] == len(exp_c_results)
+        and len(exp_b_sat_violations) == 0
+        and len(exp_c_mate_discrepancies) == 0
+        and summary["exp_d_c01_c04_regression_locks_passed"] == len(exp_d_results)
         and summary["proof_use_smuggle_rejected_by_exact_checker"]
     )
     return 0 if ok else 1

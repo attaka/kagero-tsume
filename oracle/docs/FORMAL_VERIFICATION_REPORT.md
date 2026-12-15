@@ -1,60 +1,42 @@
-# TASK-18：独立検査器自身の形式検証および TCB 分析報告書
+# TASK-25：独立検査器の形式検証拡張および TCB 縮小報告書（Lean 4）
 
-- **作成日**: 2026-12-16
-- **担当**: GMN-02（独立参照オラクル・監査トラック）
-- **形式検証ファイル**: `oracle/formal/OracleVerifierSoundness.lean`
-- **ツールチェーン**: `leanprover/lean4:v4.36.0`（`oracle/formal/lean-toolchain`）
-- **検証結果**: **エラー 0 件・警告 0 件・`sorry` 0 件・独自公理 0 件**（外部ライブラリ非依存、純粋 Lean 4 コアで機械検証完了）
+- **形式検証ソース**：`oracle/formal/OracleVerifierSoundness.lean`
+- **ツールチェイン**：`leanprover/lean4:v4.36.0`（純粋 Lean 4 コア、外部ライブラリ依存なし）
+- **コンパイル検証コマンド**：`ELAN_HOME=/Users/ataka/.elan /Users/ataka/.elan/bin/lean oracle/formal/OracleVerifierSoundness.lean`
+- **監査結果**：**26 定理（`theorem` 宣言 26 件）全件機械検証通過（exit 0）、`sorry = 0`、`admit = 0`、独自公理（`axiom`）= 0**。
 
----
+## 1. TASK-25 で拡張した形式定理一覧（全 8 セクション・26 定理）
 
-## 1. Python 独立検査器の信頼基盤（TCB）分析
+| Section | 対象機能（Python 検証器） | 主要定理 | 証明内容 |
+|---|---|---|---|
+| **Sec 1** | 最短手数双対証明（`cert_checker.py`） | `winWithin_implies_parity_bound`, `thm_shortest_dual_h_minus_1`, `thm_shortest_dual_or_h_minus_2`, `thm_shortest_dual_and_h_minus_2`, `thm_or_1_auto_shortest` | OR 奇数・AND 偶数の偶奇不変量と `h-2` / `h-1` 双対最短証明の健全性 |
+| **Sec 2** | 非詰み正規化（`cert_normalizer.py`） | `thm_positional_nomate_sound`, `thm_collapse_tree_to_positional` | 位置不変非詰み証明の無界健全性および履歴付き非詰み証明木の位置不変縮約（Collapse Lemma） |
+| **Sec 3** | 非循環 DAG 詰み検証（`kagero_dag_verifier.py`） | `thm_dag_mate_sound` | ランク狭義減少 DAG 詰み証明書の健全性（循環正当化の排除） |
+| **Sec 4** | `inferior_hand` 抽象健全性（TASK-15/24） | `thm_hand_monotone_win`, `thm_inferior_hand_empty_root_sound` | 抽象 `HandMonotone` 公理下での空履歴ルート枝刈り健全性 |
+| **Sec 5** | Stage 2D 有限下界 DAG・SatBound Option 1（`stage2d_lb_verifier.py`） | `thm_dag_lb_sound`, `thm_satbound_option1_rejects_mated` | 全攻方王手被覆＋受方反証手＋`rem=0` の `¬IsMated` 要求（Option 1）による有限下界健全性 |
+| **Sec 6** | Stage 2D 上下界合成・契約一致（`stage2d_lb_verifier.py`） | `thm_stage2d_composition_or_sound`, `thm_stage2d_ub_lb_contradiction_impossible` | 同一契約 `(G, t, s)` 上での UB+LB 合成による最短手数証明と `ub ≤ lb` 矛盾の論的不可能性 |
+| **Sec 7** | 無駄合逐次安全縮約・非合流性（`mudaai_sakui_oracle.py`） | `thm_seq_safe_reduction_preserves_win`, `thm_mudaai_non_confluent_and_no_greatest` | 逐次安全縮約による詰み手数保存と、2 応手具体反例 `ceMudaaiGame` による非合流性・最大安全縮約非存在の形式証明 |
+| **Sec 8** | 作意認証 Grade A / Grade B 分離（`mudaai_sakui_oracle.py`） | `thm_gradeB_implies_gradeA`, `thm_gradeA_not_implies_gradeB` | 変化余詰なし（Grade B）⇒ 主手順余詰なし（Grade A）、および 5 状態反例 `ceVarCookGame` による逆の不成立証明 |
 
-独立検査器群（`cert_checker.py`, `nomate_normalizer.py`, `mudaai_sakui_oracle.py`）の信頼基盤（Trusted Computing Base: TCB）を層別に分解する：
+## 2. GMN-02 定理群と GMN-01 47 核心定理（`5e477e7`）の対応表
 
-| TCB 層 | コンポーネント | 検証手段 | 現状の保証水準 |
-| --- | --- | --- | --- |
-| **L1: 抽象証明検査論理** | 最短手数双対検査（`h-2` / `h-1` 偶奇）、位置不詰み縮約（Collapse Lemma）、非巡回 DAG 詰み検査、空履歴ルート `inferior_hand` 健全性 | **Lean 4 機械証明** (`OracleVerifierSoundness.lean`) | **`PROVEN`**（抽象モデル上） |
-| **L2: 盤面・将棋規則実装** | `independent_shogi.py`（SFEN パーサ、王手生成、王手回避生成、打ち歩詰め・二歩・行き所のない駒） | C++ `tsume_oracle`・`python-shogi` 第三者実装との突合、敵対的テスト | **`EMPIRICALLY_VERIFIED`**（未形式検証） |
-| **L3: シリアライズ・実行環境** | Python 3 ランタイム、`json` パーサ、OS プロセス実行 | 標準ライブラリ依存 | **TCB 残存（`UNPROVEN`）** |
+GMN-01 コミット `5e477e7` の 47 核心定理（全 58 定理・補題宣言）との構造的対応は以下の通りである。
 
-**重要な境界宣言**:
-本タスクの Lean 4 証明は **L1（抽象ゲーム `Game S` 上の証明検査アルゴリズムの健全性）** を機械検証したものであり、**Python 実装全体（L2/L3）の形式検証ではない**。抽象定理と実装の間のギャップ（将棋規則の正確性、JSON の完全パース、整数オーバーフロー防止等）は TCB として明示的に残存し、TASK-04・13・14・17 の差分テストおよび敵対的テストによって補完する。
+| 数学領域 | GMN-01（`5e477e7`）核心群 | GMN-02（`OracleVerifierSoundness.lean`）対応定理 | 役割分担 |
+|---|---|---|---|
+| 基本ゲーム・単調性・偶奇 | 有限手数詰み基本性質・偶奇定理群 | `winWithin_mono`, `winWithin_implies_parity_bound`, `or_win_even_reduces`, `and_win_odd_reduces` | 同一意味論への独立再定式化 |
+| 最短手数・双対下界・SatBound Option 1 | 下界・SatBound 裁定・上下界合成定理群 | `thm_shortest_dual_*`, `thm_dag_lb_sound`, `thm_satbound_option1_rejects_mated`, `thm_stage2d_composition_or_sound`, `thm_stage2d_ub_lb_contradiction_impossible` | 独立検証器（`cert_checker.py`, `stage2d_lb_verifier.py`）の健全性裏付け |
+| 非詰み縮約・DAG 健全性 | 位置不変非詰み・非循環 DAG 定理群 | `thm_positional_nomate_sound`, `thm_collapse_tree_to_positional`, `thm_dag_mate_sound` | `cert_normalizer.py`・`kagero_dag_verifier.py` の健全性裏付け |
+| `inferior_hand` 優越単調性 | 優越関係・反復境界定理群 | `thm_hand_monotone_win`, `thm_inferior_hand_empty_root_sound` | 抽象条件の明確化と実将棋ギャップの隔離（TASK-24） |
+| 無駄合逐次安全縮約・非合流性（TASK-46〜48） | 逐次安全縮約・極大≠最大・非合流反例群 | `thm_seq_safe_reduction_preserves_win`, `thm_mudaai_non_confluent_and_no_greatest` | `mudaai_sakui_oracle.py` の非合流出力仕様の形式保証 |
+| 作意集合・Grade A/B 分離（TASK-49〜50） | 作意ゲーム・`varCookGame`・Grade A/B 分離群 | `thm_gradeB_implies_gradeA`, `thm_gradeA_not_implies_gradeB` | `sakui.cert.v1` の Grade A/B 厳格分離の形式保証 |
 
----
+## 3. TCB（信頼計算基盤）境界と実装対応の明示
 
-## 2. Lean 4 機械検証済み定理一覧と実装対応
+抽象定理の機械証明と実装全体の形式検証を混同しないため、TCB の内外を以下に厳格区分する。
 
-`oracle/formal/OracleVerifierSoundness.lean` において、以下の4定理群を `sorry` なしで証明した：
-
-| 定理名（Lean 4） | 形式化された数学的命題 | 対応する実装箇所 | 認識論的分類 |
-| --- | --- | --- | --- |
-| `thm_shortest_dual_h_minus_1` | `WinWithin G t s h ∧ ¬WinWithin G t s (h-1) → ∀ k < h, ¬WinWithin G t s k` | `cert_checker.py` 最短保証検証（一般境界） | `PROVEN`（抽象） |
-| `thm_shortest_dual_or_h_minus_2` | OR ルート奇数 `h ≥ 3` で `WinWithin .OR s h ∧ ¬WinWithin .OR s (h-2) → ∀ k < h, ¬WinWithin .OR s k` | `cert_checker.py` OR ルート `shorter_refutation` (`h-2`) 検証（TASK-14） | `PROVEN`（抽象） |
-| `thm_shortest_dual_and_h_minus_2` | AND ルート偶数 `h ≥ 2` で `WinWithin .AND s h ∧ ¬WinWithin .AND s (h-2) → ∀ k < h, ¬WinWithin .AND s k` | `cert_checker.py` AND ルート `shorter_refutation` (`h-2`) 検証（TASK-14 `T20`） | `PROVEN`（抽象） |
-| `thm_or_1_auto_shortest` | OR ルート `h = 1` は随伴反証なしで自動的に最短 | `cert_checker.py` `h = 1` 自明最短規則（TASK-14 `T21`） | `PROVEN`（抽象） |
-| `thm_positional_nomate_sound` | `PositionalNoMateCert G InSet ∧ InSet t s → ∀ d, ¬WinWithin G t s d` | `nomate_normalizer.py` の `positional.nomate.v1` 独立検証器 | `PROVEN`（抽象） |
-| `thm_collapse_tree_to_positional` | ルート閉じた有限 `HistNoMateTree G [] t₀ s₀` は有効な `PositionalNoMateCert` へ縮約でき、`∀ d, ¬WinWithin` を保存（Collapse Lemma） | `nomate_normalizer.py` の `oracle.cert.v1 → positional.nomate.v1` 変換（TASK-08） | `PROVEN`（抽象） |
-| `thm_dag_mate_sound` | 順位関数 `rank` が全辺で真に減少する非巡回 `DagMateCert` の任意の節点 `v` は `WinWithin G (turn v) (state v) (rank v)` を満たす | DAG 詰み証明書検証論理（TASK-13 Stage 2B 適合性監査対象） | `PROVEN`（抽象） |
-| `thm_hand_monotone_win` / `thm_inferior_hand_empty_root_sound` | 1手単調性 `HandMonotone G le` の仮定下で、空履歴ルートの最短詰み戦略は劣等持駒状態 `q ≼ rootS` を一切経由しない | TASK-15 `inferior_hand` 空履歴ルート健全性の抽象条件付き証明 | `PROVEN`（`HandMonotone` 仮定付き） |
-
----
-
-## 3. 抽象定理と実装のギャップ（未証明事項の明示）
-
-1. **9×9 将棋規則に対する `HandMonotone` 公理の未証明性 (`UNPROVEN`)**:
-   - `thm_inferior_hand_empty_root_sound` は 1手単調性 `HandMonotone G le` を仮定している。
-   - 9×9 将棋（単玉・双玉・`remaining`/`explicit`・打ち歩詰め境界）がこの仮定を満たすことは TASK-15 実験 A で **806/806 対・0 違反 (`EMPIRICALLY_VERIFIED`)** まで検証したが、将棋の具体規則全体に対する機械証明は未完了であるため、9×9 将棋一般健全性は **`UNPROVEN`** に留める（したがって `cert_checker.py` は `inferior_hand` を証明根拠として受理しない）。
-2. **Python/C++ 実装コードの抽出・等価性検証の未実施 (`UNPROVEN`)**:
-   - `cert_checker.py`、`nomate_normalizer.py`、`tsume_oracle.cpp` のコード自体が Lean 4 モデルと 1 対 1 に等価であることは機械証明されていない。
-   - そのため、コードと仕様の整合は敵対的テスト（`cert_checker.py --test-adversarial` 21/21、`mudaai_sakui_oracle.py` 4/4、Stage 2B 変異体 30/35）によって実証的に担保する。
-
----
-
-## 4. 再現手順
-
-```bash
-ELAN_HOME=/Users/ataka/.elan /Users/ataka/.elan/bin/lean oracle/formal/OracleVerifierSoundness.lean
-```
-
-終了コード `0`・出力空（エラー・警告なし）かつ `sorry` / `axiom` 出現数 0 件で検証完了する。
+| 層 | 対象コンポーネント | 状態 | 根拠 |
+|---|---|---|---|
+| **TCB 外（形式証明済み）** | 最短双対検証・非詰み縮約・DAG 上界/下界・SatBound Option 1・上下界合成・逐次安全縮約・Grade A/B 分離の**抽象論理** | **`PROVEN`** | `OracleVerifierSoundness.lean`（Lean 4 v4.36.0、26 定理、0 `sorry`/0 公理） |
+| **TCB 内（実装層・経験的検証）** | `independent_shogi.py`（9×9 将棋合法手生成・SFEN パーサ）、JSON パーサ、Python 検証器コードと抽象モデルの写像、C++ `tsume_oracle` 探索器 | **`EMPIRICALLY_VERIFIED`** | 三者差分テスト（KT/RT/Oracle）、ASan/UBSan、変異体テスト（`SURVIVED=0`）、敵対的証明書テスト、性質ベーステスト |
+| **未証明領域** | Python/C++ ソースコード自体の Lean 4 抽出・等価性証明、および 9×9 実将棋規則全体の完全形式化 | **`UNPROVEN`** | 今後の TCB さらなる縮小課題として隔離 |

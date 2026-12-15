@@ -23,6 +23,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -534,7 +535,7 @@ inline std::vector<Move> generate_legal_general_moves(const Position& pos,
             if (in_check(nxt, them)) {
                 bool apply_rule = (us == Color::BLACK) ||
                                   (pol.def_uchifuzume == DefUchifuzumePolicy::FORBID);
-                if (apply_rule && uchifuzume_depth < 4) {
+                if (apply_rule && uchifuzume_depth < 18) {
                     if (!has_any_legal_general_evasion(nxt, pol, uchifuzume_depth + 1)) {
                         continue; // uchifuzume!
                     }
@@ -556,7 +557,7 @@ inline bool has_any_legal_general_evasion(const Position& pos, const SemanticsPo
         if (m.is_drop && m.drop_pt == PieceType::PAWN && in_check(nxt, them)) {
             bool apply_rule = (us == Color::BLACK) ||
                               (pol.def_uchifuzume == DefUchifuzumePolicy::FORBID);
-            if (apply_rule && depth < 4) {
+            if (apply_rule && depth < 18) {
                 if (!has_any_legal_general_evasion(nxt, pol, depth + 1)) {
                     continue;
                 }
@@ -870,11 +871,73 @@ inline const char* abort_str(OracleAbortReason r) {
     return "none";
 }
 
+enum class CertNodeKind : uint8_t {
+    OR_CHOICE = 0,
+    AND_ALL = 1,
+    MATED = 2,
+    OR_ALL = 3,
+    AND_CHOICE = 4,
+    NO_CHECKS = 5,
+    REPETITION = 6,
+    BOUND_EXHAUSTED = 7
+};
+
+inline const char* cert_kind_str(CertNodeKind k) {
+    switch (k) {
+        case CertNodeKind::OR_CHOICE:       return "OR_CHOICE";
+        case CertNodeKind::AND_ALL:         return "AND_ALL";
+        case CertNodeKind::MATED:           return "MATED";
+        case CertNodeKind::OR_ALL:          return "OR_ALL";
+        case CertNodeKind::AND_CHOICE:      return "AND_CHOICE";
+        case CertNodeKind::NO_CHECKS:       return "NO_CHECKS";
+        case CertNodeKind::REPETITION:      return "REPETITION";
+        case CertNodeKind::BOUND_EXHAUSTED: return "BOUND_EXHAUSTED";
+    }
+    return "UNKNOWN";
+}
+
+struct CertNode {
+    CertNodeKind kind = CertNodeKind::MATED;
+    int plies_left = 0;
+    std::string chosen_move; // for OR_CHOICE / AND_CHOICE
+    std::unique_ptr<CertNode> single_child; // for OR_CHOICE / AND_CHOICE
+    std::vector<std::pair<std::string, std::unique_ptr<CertNode>>> branches; // for AND_ALL / OR_ALL
+    std::vector<size_t> matched_ancestors; // for REPETITION
+};
+
+inline void serialize_cert_node(std::ostringstream& oss, const CertNode& n) {
+    oss << "{\"kind\":\"" << cert_kind_str(n.kind) << "\",\"plies_left\":" << n.plies_left;
+    if (n.kind == CertNodeKind::OR_CHOICE || n.kind == CertNodeKind::AND_CHOICE) {
+        oss << ",\"move\":\"" << n.chosen_move << "\",\"child\":";
+        if (n.single_child) serialize_cert_node(oss, *n.single_child);
+        else oss << "null";
+    } else if (n.kind == CertNodeKind::AND_ALL || n.kind == CertNodeKind::OR_ALL) {
+        oss << ",\"branches\":[";
+        for (size_t i = 0; i < n.branches.size(); ++i) {
+            if (i > 0) oss << ",";
+            oss << "{\"move\":\"" << n.branches[i].first << "\",\"child\":";
+            if (n.branches[i].second) serialize_cert_node(oss, *n.branches[i].second);
+            else oss << "null";
+            oss << "}";
+        }
+        oss << "]";
+    } else if (n.kind == CertNodeKind::REPETITION) {
+        oss << ",\"matched_ancestor_indices\":[";
+        for (size_t i = 0; i < n.matched_ancestors.size(); ++i) {
+            if (i > 0) oss << ",";
+            oss << n.matched_ancestors[i];
+        }
+        oss << "]";
+    }
+    oss << "}";
+}
+
 struct OracleConfig {
     int max_plies = 7;
     uint64_t max_nodes = 2000000;
     double max_time_ms = 0.0; // <= 0 means unlimited
     bool exact_shortest = true; // true: explore all OR branches to guarantee exact shortest ply
+    bool build_cert = false; // true: construct full-width AND/OR proof tree certificate
     SemanticsPolicy policy{};
 };
 
@@ -895,6 +958,7 @@ struct OracleResult {
     bool path_dependent = false; // Whether any repetition cut contributed to this outcome
     int surplus_count = -1;
     std::vector<Move> pv;
+    std::unique_ptr<CertNode> cert;
     OracleStats stats;
 };
 
@@ -927,6 +991,9 @@ public:
         out.path_dependent = r.path_dep;
         out.surplus_count = (r.verdict == OracleVerdict::MATE) ? r.surplus : -1;
         out.pv = std::move(r.pv);
+        if (r.verdict != OracleVerdict::UNKNOWN) {
+            out.cert = std::move(r.cert);
+        }
         stats_.elapsed_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
         out.stats = stats_;
@@ -941,6 +1008,7 @@ private:
         bool shortest_exact = true;
         bool path_dep = false;
         std::vector<Move> pv;
+        std::unique_ptr<CertNode> cert;
     };
 
     OracleConfig cfg_;
@@ -966,10 +1034,11 @@ private:
 
     // Count how many times `pos` matches recorded ancestors in `path_`
     // under the configured HistoryContract and RepetitionKeyPolicy.
-    bool is_repetition(const Position& pos) const {
+    bool is_repetition(const Position& pos, std::vector<size_t>* matched_out = nullptr) const {
         const size_t start_idx =
             (cfg_.policy.history_contract == HistoryContract::CONTRACT_A) ? 1u : 0u;
         int matches = 0;
+        if (matched_out) matched_out->clear();
         for (size_t i = start_idx; i < path_.size(); ++i) {
             bool hit = false;
             if (cfg_.policy.rep_key == RepetitionKeyPolicy::EXACT) {
@@ -979,6 +1048,7 @@ private:
                 hit = pos.board_and_side_equal(path_[i]) && pos.black_hand_le(path_[i]);
             }
             if (hit) {
+                if (matched_out) matched_out->push_back(i);
                 matches++;
                 if (matches + 1 >= cfg_.policy.rep_threshold) return true;
             }
@@ -986,9 +1056,19 @@ private:
         return false;
     }
 
+    std::unique_ptr<CertNode> make_leaf(CertNodeKind k, int plies_left,
+                                        std::vector<size_t> matched = {}) const {
+        if (!cfg_.build_cert) return nullptr;
+        auto n = std::make_unique<CertNode>();
+        n->kind = k;
+        n->plies_left = plies_left;
+        n->matched_ancestors = std::move(matched);
+        return n;
+    }
+
     NodeRes search(const Position& pos, int plies_left) {
         if (check_budget()) {
-            return NodeRes{OracleVerdict::UNKNOWN, 0, 0, false, false, {}};
+            return NodeRes{OracleVerdict::UNKNOWN, 0, 0, false, false, {}, nullptr};
         }
         stats_.nodes++;
 
@@ -998,32 +1078,39 @@ private:
         if (!is_or) {
             if (!in_check(pos, Color::WHITE)) {
                 // Should never happen in valid tsume search; treat defensively as unbounded no mate
-                return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, false, {}};
+                return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, false, {}, nullptr};
             }
             auto evasions = generate_tsume_evasions(pos, cfg_.policy);
             if (evasions.empty()) {
                 // Even if plies_left == 0, an already-checkmated position is MATED (0 plies left).
                 // Per PROOF_MODEL: a checkmated position cannot have appeared earlier on a legal path.
-                if (is_repetition(pos)) {
+                std::vector<size_t> matched;
+                if (is_repetition(pos, cfg_.build_cert ? &matched : nullptr)) {
                     stats_.rep_leaves++;
-                    return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, true, {}};
+                    return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, true, {},
+                                   make_leaf(CertNodeKind::REPETITION, plies_left, std::move(matched))};
                 }
                 stats_.mate_leaves++;
-                return NodeRes{OracleVerdict::MATE, 0, pos.hand_total(Color::BLACK), true, false, {}};
+                return NodeRes{OracleVerdict::MATE, 0, pos.hand_total(Color::BLACK), true, false, {},
+                               make_leaf(CertNodeKind::MATED, plies_left)};
             }
 
             // Non-mated AND node: apply terminal order policy when plies_left <= 0
             if (cfg_.policy.terminal_order == TerminalOrderPolicy::BOUND_FIRST && plies_left <= 0) {
                 stats_.bound_exhausted_leaves++;
-                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, false, {}};
+                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, false, {},
+                               make_leaf(CertNodeKind::BOUND_EXHAUSTED, plies_left)};
             }
-            if (is_repetition(pos)) {
+            std::vector<size_t> matched;
+            if (is_repetition(pos, cfg_.build_cert ? &matched : nullptr)) {
                 stats_.rep_leaves++;
-                return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, true, {}};
+                return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, true, {},
+                               make_leaf(CertNodeKind::REPETITION, plies_left, std::move(matched))};
             }
             if (plies_left <= 0) {
                 stats_.bound_exhausted_leaves++;
-                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, false, {}};
+                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, false, {},
+                               make_leaf(CertNodeKind::BOUND_EXHAUSTED, plies_left)};
             }
 
             // Expand ALL legal evasions (AND node)
@@ -1036,6 +1123,10 @@ private:
             bool any_bounded_pdep = false;
             std::vector<Move> worst_pv;
 
+            std::vector<std::pair<std::string, std::unique_ptr<CertNode>>> mate_branches;
+            std::string bounded_escape_move;
+            std::unique_ptr<CertNode> bounded_escape_cert;
+
             for (const Move& m : evasions) {
                 Position nxt = apply_move(pos, m);
                 NodeRes ch = search(nxt, plies_left - 1);
@@ -1043,17 +1134,28 @@ private:
                 if (ch.verdict == OracleVerdict::UNBOUNDED_NO_MATE) {
                     // An independent mathematical refutation wins immediately at AND node!
                     path_.pop_back();
-                    return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, ch.path_dep, {}};
+                    std::unique_ptr<CertNode> cnode;
+                    if (cfg_.build_cert) {
+                        cnode = std::make_unique<CertNode>();
+                        cnode->kind = CertNodeKind::AND_CHOICE;
+                        cnode->plies_left = plies_left;
+                        cnode->chosen_move = m.to_usi();
+                        cnode->single_child = std::move(ch.cert);
+                    }
+                    return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, ch.path_dep, {}, std::move(cnode)};
                 } else if (ch.verdict == OracleVerdict::BOUNDED_NO_MATE) {
                     all_mate = false;
-                    any_bounded_nm = true;
+                    if (!any_bounded_nm) {
+                        any_bounded_nm = true;
+                        if (cfg_.build_cert) {
+                            bounded_escape_move = m.to_usi();
+                            bounded_escape_cert = std::move(ch.cert);
+                        }
+                    }
                     if (ch.path_dep) any_bounded_pdep = true;
-                    // Keep scanning? If we want to distinguish UNBOUNDED_NO_MATE from
-                    // BOUNDED_NO_MATE strictly, a later sibling might be UNBOUNDED_NO_MATE!
-                    // So we DO NOT short-circuit on BOUNDED_NO_MATE; we check all siblings.
+                    // Keep scanning so a later sibling with UNBOUNDED_NO_MATE can still be found.
                 } else if (ch.verdict == OracleVerdict::UNKNOWN) {
                     all_mate = false;
-                    // Continue scanning only if budget isn't exhausted, or stop immediately if aborted
                     if (abort_reason_ != OracleAbortReason::NONE) break;
                 } else {
                     // MATE
@@ -1067,37 +1169,59 @@ private:
                         worst_pv.push_back(m);
                         worst_pv.insert(worst_pv.end(), ch.pv.begin(), ch.pv.end());
                     }
+                    if (cfg_.build_cert && all_mate) {
+                        mate_branches.emplace_back(m.to_usi(), std::move(ch.cert));
+                    }
                 }
             }
             path_.pop_back();
 
             if (all_mate) {
-                return NodeRes{OracleVerdict::MATE, worst_plies, worst_surplus, all_exact, false, std::move(worst_pv)};
+                std::unique_ptr<CertNode> cnode;
+                if (cfg_.build_cert) {
+                    cnode = std::make_unique<CertNode>();
+                    cnode->kind = CertNodeKind::AND_ALL;
+                    cnode->plies_left = plies_left;
+                    cnode->branches = std::move(mate_branches);
+                }
+                return NodeRes{OracleVerdict::MATE, worst_plies, worst_surplus, all_exact, false,
+                               std::move(worst_pv), std::move(cnode)};
             }
             if (any_bounded_nm) {
-                // At least one evasion escapes within plies_left; even if another sibling was UNKNOWN,
-                // bounded disproof holds independently at AND node!
-                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, any_bounded_pdep, {}};
+                std::unique_ptr<CertNode> cnode;
+                if (cfg_.build_cert) {
+                    cnode = std::make_unique<CertNode>();
+                    cnode->kind = CertNodeKind::AND_CHOICE;
+                    cnode->plies_left = plies_left;
+                    cnode->chosen_move = bounded_escape_move;
+                    cnode->single_child = std::move(bounded_escape_cert);
+                }
+                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, any_bounded_pdep, {}, std::move(cnode)};
             }
-            return NodeRes{OracleVerdict::UNKNOWN, 0, 0, false, false, {}};
+            return NodeRes{OracleVerdict::UNKNOWN, 0, 0, false, false, {}, nullptr};
         } else {
             // OR node (attacker BLACK)
             if (cfg_.policy.terminal_order == TerminalOrderPolicy::BOUND_FIRST && plies_left <= 0) {
                 stats_.bound_exhausted_leaves++;
-                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, false, {}};
+                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, false, {},
+                               make_leaf(CertNodeKind::BOUND_EXHAUSTED, plies_left)};
             }
-            if (is_repetition(pos)) {
+            std::vector<size_t> matched;
+            if (is_repetition(pos, cfg_.build_cert ? &matched : nullptr)) {
                 stats_.rep_leaves++;
-                return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, true, {}};
+                return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, true, {},
+                               make_leaf(CertNodeKind::REPETITION, plies_left, std::move(matched))};
             }
             auto checks = generate_tsume_checks(pos, cfg_.policy);
             if (checks.empty()) {
                 stats_.no_check_leaves++;
-                return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, false, {}};
+                return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, false, {},
+                               make_leaf(CertNodeKind::NO_CHECKS, plies_left)};
             }
             if (plies_left <= 0) {
                 stats_.bound_exhausted_leaves++;
-                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, false, {}};
+                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, false, {},
+                               make_leaf(CertNodeKind::BOUND_EXHAUSTED, plies_left)};
             }
 
             path_.push_back(pos);
@@ -1106,18 +1230,16 @@ private:
             int best_surplus = std::numeric_limits<int>::max();
             bool best_exact = true;
             std::vector<Move> best_pv;
+            std::string best_mate_move;
+            std::unique_ptr<CertNode> best_mate_cert;
 
             bool any_unknown = false;
             bool any_bounded_nm = false;
             bool any_pdep = false;
+            std::vector<std::pair<std::string, std::unique_ptr<CertNode>>> nomate_branches;
 
             for (const Move& m : checks) {
                 Position nxt = apply_move(pos, m);
-                // When exact_shortest is enabled, we can tighten child_limit once a mate is found
-                // ONLY if we preserve exact shortest length: a strictly shorter mate needs <= best_plies - 2,
-                // or equal-length mate with smaller surplus needs <= best_plies - 1.
-                // To remain 100% pure full-width without any subtle pruning bugs, we pass plies_left - 1
-                // unless exact_shortest == false (in which case we return on first mate).
                 NodeRes ch = search(nxt, plies_left - 1);
 
                 if (ch.verdict == OracleVerdict::MATE) {
@@ -1131,16 +1253,35 @@ private:
                         best_pv.clear();
                         best_pv.push_back(m);
                         best_pv.insert(best_pv.end(), ch.pv.begin(), ch.pv.end());
+                        if (cfg_.build_cert) {
+                            best_mate_move = m.to_usi();
+                            best_mate_cert = std::move(ch.cert);
+                        }
                     }
                     if (!cfg_.exact_shortest) {
                         path_.pop_back();
-                        return NodeRes{OracleVerdict::MATE, best_plies, best_surplus, false, false, std::move(best_pv)};
+                        std::unique_ptr<CertNode> cnode;
+                        if (cfg_.build_cert) {
+                            cnode = std::make_unique<CertNode>();
+                            cnode->kind = CertNodeKind::OR_CHOICE;
+                            cnode->plies_left = plies_left;
+                            cnode->chosen_move = best_mate_move;
+                            cnode->single_child = std::move(best_mate_cert);
+                        }
+                        return NodeRes{OracleVerdict::MATE, best_plies, best_surplus, false, false,
+                                       std::move(best_pv), std::move(cnode)};
                     }
                 } else if (ch.verdict == OracleVerdict::UNBOUNDED_NO_MATE) {
                     if (ch.path_dep) any_pdep = true;
+                    if (cfg_.build_cert && !found_mate) {
+                        nomate_branches.emplace_back(m.to_usi(), std::move(ch.cert));
+                    }
                 } else if (ch.verdict == OracleVerdict::BOUNDED_NO_MATE) {
                     any_bounded_nm = true;
                     if (ch.path_dep) any_pdep = true;
+                    if (cfg_.build_cert && !found_mate) {
+                        nomate_branches.emplace_back(m.to_usi(), std::move(ch.cert));
+                    }
                 } else {
                     any_unknown = true;
                     if (abort_reason_ != OracleAbortReason::NONE) break;
@@ -1149,18 +1290,32 @@ private:
             path_.pop_back();
 
             if (found_mate) {
-                // Independent proof preserved even if a sibling hit UNKNOWN!
-                // If any sibling was UNKNOWN and best_plies > 1, shortest_exact becomes false.
                 bool exact = best_exact && (!any_unknown || best_plies == 1);
-                return NodeRes{OracleVerdict::MATE, best_plies, best_surplus, exact, false, std::move(best_pv)};
+                std::unique_ptr<CertNode> cnode;
+                if (cfg_.build_cert) {
+                    cnode = std::make_unique<CertNode>();
+                    cnode->kind = CertNodeKind::OR_CHOICE;
+                    cnode->plies_left = plies_left;
+                    cnode->chosen_move = best_mate_move;
+                    cnode->single_child = std::move(best_mate_cert);
+                }
+                return NodeRes{OracleVerdict::MATE, best_plies, best_surplus, exact, false,
+                               std::move(best_pv), std::move(cnode)};
             }
             if (any_unknown) {
-                return NodeRes{OracleVerdict::UNKNOWN, 0, 0, false, any_pdep, {}};
+                return NodeRes{OracleVerdict::UNKNOWN, 0, 0, false, any_pdep, {}, nullptr};
+            }
+            std::unique_ptr<CertNode> cnode;
+            if (cfg_.build_cert) {
+                cnode = std::make_unique<CertNode>();
+                cnode->kind = CertNodeKind::OR_ALL;
+                cnode->plies_left = plies_left;
+                cnode->branches = std::move(nomate_branches);
             }
             if (any_bounded_nm) {
-                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, any_pdep, {}};
+                return NodeRes{OracleVerdict::BOUNDED_NO_MATE, 0, 0, true, any_pdep, {}, std::move(cnode)};
             }
-            return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, any_pdep, {}};
+            return NodeRes{OracleVerdict::UNBOUNDED_NO_MATE, 0, 0, true, any_pdep, {}, std::move(cnode)};
         }
     }
 };
@@ -1636,6 +1791,7 @@ int main(int argc, char** argv) {
     std::string batch_file;
     std::string prefix_moves_str;
     std::string pv_str;
+    std::string emit_cert_path;
     OracleConfig cfg;
 
     for (int i = 1; i < argc; ++i) {
@@ -1653,6 +1809,7 @@ int main(int argc, char** argv) {
         else if (arg == "--verify-pv") do_verify_pv = true;
         else if (arg == "--check-bounds") do_check_bounds = true;
         else if (arg == "--any-mate") cfg.exact_shortest = false;
+        else if (arg == "--emit-cert") { emit_cert_path = need("--emit-cert"); cfg.build_cert = true; }
         else if (arg == "--sfen") sfen = need("--sfen");
         else if (arg == "--batch") batch_file = need("--batch");
         else if (arg == "--prefix-moves") prefix_moves_str = need("--prefix-moves");
@@ -1798,6 +1955,7 @@ int main(int argc, char** argv) {
         for (int d = 0; d <= cfg.max_plies; ++d) {
             OracleConfig dcfg = cfg;
             dcfg.max_plies = d;
+            dcfg.build_cert = false;
             auto r = oracle.solve(p, dcfg, hist);
             if (d > 0) std::cout << ",";
             std::cout << format_result_json(sfen, d, dcfg, r);
@@ -1823,6 +1981,51 @@ int main(int argc, char** argv) {
     }
 
     auto r = oracle.solve(p, cfg, hist);
+    if (!emit_cert_path.empty()) {
+        std::ostringstream coss;
+        const char* cert_kind = "NONE";
+        if (r.verdict == OracleVerdict::MATE) cert_kind = "MATE_PROOF";
+        else if (r.verdict == OracleVerdict::UNBOUNDED_NO_MATE) cert_kind = "UNBOUNDED_NO_MATE_PROOF";
+        else if (r.verdict == OracleVerdict::BOUNDED_NO_MATE) cert_kind = "BOUNDED_NO_MATE_PROOF";
+
+        coss << "{\"schema\":\"oracle.cert.v1\","
+             << "\"cert_kind\":\"" << cert_kind << "\","
+             << "\"initial_sfen\":\"" << json_escape(sfen) << "\","
+             << "\"prefix_moves\":[";
+        if (!prefix_moves_str.empty()) {
+            std::istringstream pss(prefix_moves_str);
+            std::string tok;
+            bool first = true;
+            while (pss >> tok) {
+                if (!first) coss << ",";
+                first = false;
+                coss << "\"" << json_escape(tok) << "\"";
+            }
+        }
+        coss << "],"
+             << "\"max_plies\":" << cfg.max_plies << ","
+             << "\"claimed_verdict\":\"" << verdict_str(r.verdict) << "\","
+             << "\"claimed_plies\":" << r.plies << ","
+             << "\"claimed_shortest_guaranteed\":" << (r.shortest_guaranteed ? "true" : "false") << ","
+             << "\"claimed_path_dependent\":" << (r.path_dependent ? "true" : "false") << ","
+             << "\"policy\":" << cfg.policy.to_json() << ","
+             << "\"root\":";
+        if (r.cert) serialize_cert_node(coss, *r.cert);
+        else coss << "null";
+        coss << "}\n";
+
+        if (emit_cert_path == "-") {
+            std::cout << coss.str();
+            return 0;
+        } else {
+            std::ofstream fout(emit_cert_path);
+            if (!fout) {
+                std::cerr << "Failed to write certificate to: " << emit_cert_path << "\n";
+                return 1;
+            }
+            fout << coss.str();
+        }
+    }
     std::cout << format_result_json(sfen, cfg.max_plies, cfg, r) << "\n";
     return 0;
 }

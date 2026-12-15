@@ -1,0 +1,300 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic curated test suite for Kagero-Tsume independent reference oracle",
+  "cases": [
+    {
+      "id": "C01_mate1_head_gold",
+      "category": "basic_mate",
+      "sfen": "4k4/9/4G4/9/9/9/9/9/9 b G 1",
+      "max_plies": 3,
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C02_mate1_corner_gold",
+      "category": "basic_mate",
+      "sfen": "8k/9/7G1/9/9/9/9/9/9 b G 1",
+      "max_plies": 3,
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C03_mate1_silver_promo",
+      "category": "basic_mate",
+      "sfen": "4k4/9/4S4/9/9/9/9/9/9 b G 1",
+      "max_plies": 3,
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C04_mate1_silver_drop_corner",
+      "category": "basic_mate",
+      "sfen": "6lp1/6pkp/6lN1/7G1/9/9/9/9/9 b S 1",
+      "max_plies": 3,
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C05_mate1_knight_drop",
+      "category": "basic_mate",
+      "sfen": "7lk/7bp/9/9/9/9/9/9/9 b N 1",
+      "max_plies": 3,
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C06_mate1_double_check_discovered",
+      "category": "basic_mate",
+      "sfen": "7lk/7p1/5B1GN/8R/9/9/9/9/9 b - 1",
+      "max_plies": 3,
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C07_mate3_avoid_uchifuzume",
+      "category": "rules",
+      "sfen": "7kl/9/7G1/9/9/9/9/9/9 b RP 1",
+      "max_plies": 5,
+      "expected_verdict": "MATE",
+      "expected_plies": 3,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C08_mate3_sacrifice_gold_rook",
+      "category": "basic_mate",
+      "sfen": "7lk/7p1/6P2/7G1/9/9/9/9/9 b RG 1",
+      "max_plies": 5,
+      "expected_verdict": "MATE",
+      "expected_plies": 3,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C09_mate3_rook_and_gold",
+      "category": "basic_mate",
+      "sfen": "7kl/9/6G2/9/9/9/9/9/9 b R 1",
+      "max_plies": 5,
+      "expected_verdict": "MATE",
+      "expected_plies": 3,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C10_mate5_corner_sacrifice_ladder",
+      "category": "basic_mate",
+      "sfen": "7lk/7p1/8p/7GG/9/9/9/9/9 b 2G 1",
+      "max_plies": 5,
+      "expected_verdict": "MATE",
+      "expected_plies": 5,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C11_uchifuzume_only_check_unbounded_nomate",
+      "category": "rules",
+      "sfen": "7lk/7p1/8K/9/9/9/9/9/9 b P 1",
+      "max_plies": 3,
+      "expected_verdict": "UNBOUNDED_NO_MATE",
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C12_nifu_prevents_pawn_drop_while_gold_mates",
+      "category": "rules",
+      "sfen": "7lk/7p1/7GG/9/8P/9/9/9/9 b P 1",
+      "max_plies": 1,
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "note": "1c1b mates in 1, while P*1b must NOT be listed due to nifu",
+      "forbid_move": "P*1b",
+      "kagero_diff": true
+    },
+    {
+      "id": "C13_dead_end_pawn_and_knight_drops",
+      "category": "rules",
+      "sfen": "8k/9/9/9/9/9/9/9/9 b PLN 1",
+      "max_plies": 1,
+      "expected_verdict": "BOUNDED_NO_MATE",
+      "forbid_move": "P*1a",
+      "kagero_diff": false
+    },
+    {
+      "id": "C14_pinned_defender_cannot_capture",
+      "category": "rules",
+      "sfen": "6rk1/7g1/7S1/7R1/9/9/9/9/9 b G 1",
+      "max_plies": 3,
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C15_no_checks_unbounded_nomate",
+      "category": "ply_boundary",
+      "sfen": "4k4/9/9/9/9/9/9/9/9 b - 1",
+      "max_plies": 3,
+      "expected_verdict": "UNBOUNDED_NO_MATE",
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C16_bounded_nomate_at_1_mate_at_3",
+      "category": "ply_boundary",
+      "sfen": "7kl/9/7G1/9/9/9/9/9/9 b RP 1",
+      "max_plies": 1,
+      "expected_verdict": "BOUNDED_NO_MATE",
+      "kagero_diff": false
+    },
+    {
+      "id": "C17_interposition_remaining_bounded_nomate",
+      "category": "interposition",
+      "sfen": "3lkl3/3p1p3/9/4G4/4R4/9/9/9/9 b - 1",
+      "max_plies": 3,
+      "policy": { "white_hand": "remaining" },
+      "expected_verdict": "BOUNDED_NO_MATE",
+      "kagero_diff": false
+    },
+    {
+      "id": "C18_interposition_explicit_mate1",
+      "category": "interposition",
+      "sfen": "3lkl3/3p1p3/9/4G4/4R4/9/9/9/9 b - 1",
+      "max_plies": 3,
+      "policy": { "white_hand": "explicit" },
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "kagero_diff": false
+    },
+    {
+      "id": "C19_double_king_pinned_attacker",
+      "category": "double_king",
+      "sfen": "r7k/9/8G/9/9/9/9/G8/K8 b G 1",
+      "max_plies": 3,
+      "expected_verdict": "MATE",
+      "expected_plies": 1,
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C20_double_king_counter_check_must_resolve",
+      "category": "double_king",
+      "sfen": "8k/9/8G/9/9/9/9/8r/8K b G 1",
+      "max_plies": 1,
+      "expected_verdict": "UNBOUNDED_NO_MATE",
+      "note": "Black king at 1i is in check from 1h white rook; no move both resolves self-check and checks 1a king",
+      "check_bounds": true,
+      "kagero_diff": true
+    },
+    {
+      "id": "C21_double_king_def_uchifuzume_forbid",
+      "category": "double_king",
+      "sfen": "3gkg3/4B1P2/4LKB1r/4LLL2/9/9/9/9/9 w p 1",
+      "policy": { "white_hand": "explicit", "def_uchifuzume": "forbid" },
+      "list_moves_only": true,
+      "forbid_move": "P*4b"
+    },
+    {
+      "id": "C22_double_king_def_uchifuzume_allow",
+      "category": "double_king",
+      "sfen": "3gkg3/4B1P2/4LKB1r/4LLL2/9/9/9/9/9 w p 1",
+      "policy": { "white_hand": "explicit", "def_uchifuzume": "allow" },
+      "list_moves_only": true,
+      "require_move": "P*4b"
+    },
+    {
+      "id": "C23_path_dep_contract_b_repetition",
+      "category": "path_dependence",
+      "sfen": "9/9/9/9/4k4/3R5/9/9/9 b - 1",
+      "prefix_moves": "6f5f 5e6e 5f6f 6e5e",
+      "max_plies": 0,
+      "policy": { "history_contract": "b", "rep_threshold": 2, "rep_key": "exact" },
+      "expected_verdict": "UNBOUNDED_NO_MATE",
+      "expected_path_dependent": true
+    },
+    {
+      "id": "C24_path_dep_contract_a_no_rep_at_root",
+      "category": "path_dependence",
+      "sfen": "9/9/9/9/4k4/3R5/9/9/9 b - 1",
+      "prefix_moves": "6f5f 5e6e 5f6f 6e5e",
+      "max_plies": 0,
+      "policy": { "history_contract": "a", "rep_threshold": 2, "rep_key": "exact" },
+      "expected_verdict": "BOUNDED_NO_MATE",
+      "expected_path_dependent": false
+    },
+    {
+      "id": "C25_path_dep_rep_threshold_4_no_rep_yet",
+      "category": "path_dependence",
+      "sfen": "9/9/9/9/4k4/3R5/9/9/9 b - 1",
+      "prefix_moves": "6f5f 5e6e 5f6f 6e5e",
+      "max_plies": 0,
+      "policy": { "history_contract": "b", "rep_threshold": 4, "rep_key": "exact" },
+      "expected_verdict": "BOUNDED_NO_MATE",
+      "expected_path_dependent": false
+    },
+    {
+      "id": "C26_terminal_order_rep_first",
+      "category": "path_dependence",
+      "sfen": "9/9/9/9/4k4/3R5/9/9/9 b - 1",
+      "prefix_moves": "6f5f 5e6e 5f6f 6e5e",
+      "max_plies": 0,
+      "policy": { "history_contract": "b", "terminal_order": "rep_first" },
+      "expected_verdict": "UNBOUNDED_NO_MATE",
+      "expected_path_dependent": true
+    },
+    {
+      "id": "C27_terminal_order_bound_first",
+      "category": "path_dependence",
+      "sfen": "9/9/9/9/4k4/3R5/9/9/9 b - 1",
+      "prefix_moves": "6f5f 5e6e 5f6f 6e5e",
+      "max_plies": 0,
+      "policy": { "history_contract": "b", "terminal_order": "bound_first" },
+      "expected_verdict": "BOUNDED_NO_MATE",
+      "expected_path_dependent": false
+    },
+    {
+      "id": "C28_budget_node_limit_unknown",
+      "category": "budget_unknown",
+      "sfen": "7kl/9/7G1/9/9/9/9/9/9 b RP 1",
+      "max_plies": 5,
+      "max_nodes": 3,
+      "expected_verdict": "UNKNOWN",
+      "expected_abort_reason": "node_limit"
+    },
+    {
+      "id": "C29_invalid_sfen_zero_hand",
+      "category": "invalid_sfen",
+      "sfen": "4k4/9/4G4/9/9/9/9/9/9 b 0G 1",
+      "expect_error": true
+    },
+    {
+      "id": "C30_invalid_sfen_initial_nifu",
+      "category": "invalid_sfen",
+      "sfen": "4k4/9/4P4/4P4/9/9/9/9/9 b - 1",
+      "expect_error": true
+    },
+    {
+      "id": "C31_invalid_sfen_dead_piece",
+      "category": "invalid_sfen",
+      "sfen": "4k3P/9/9/9/9/9/9/9/9 b - 1",
+      "expect_error": true
+    },
+    {
+      "id": "C32_invalid_sfen_already_in_check",
+      "category": "invalid_sfen",
+      "sfen": "4k4/4G4/9/9/9/9/9/9/9 b - 1",
+      "expect_error": true
+    }
+  ]
+}

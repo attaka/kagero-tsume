@@ -1095,4 +1095,381 @@ end ShogiBridge
 #print axioms thm_40_bridge_nomate_sound
 #print axioms thm_40_bridge_hand_dominance_pos
 
+section Task46MudaaiRefinement
+
+variable {Pos : Type} (G : Game Pos)
+
+/-- Safe reduction over candidate edge subset `C` (TASK-46):
+    `p` only lowers costs on edges in `C`, is `≤ p0`, and preserves `ExactPrice` at `root`. -/
+def IsSafeReductionOn (C : List (Pos × Pos)) (p0 p : Pos → Pos → Nat) (root : Pos) (v : Nat) : Prop :=
+  (∀ x y, p x y ≤ p0 x y) ∧
+  (∀ x y, (x, y) ∉ C → p x y = p0 x y) ∧
+  ExactPrice G p0 root v ∧
+  ExactPrice G p root v
+
+/-- Maximal safe reduction on `C`: no proper further zeroing within `C` preserves `ExactPrice`. -/
+def IsMaximalSafeOn (C : List (Pos × Pos)) (p0 p : Pos → Pos → Nat) (root : Pos) (v : Nat) : Prop :=
+  IsSafeReductionOn G C p0 p root v ∧
+  ∀ p', (∀ x y, p' x y ≤ p x y) → IsSafeReductionOn G C p0 p' root v → ∀ x y, p' x y = p x y
+
+/-- Greatest (maximum) safe reduction on `C`: dominates every safe reduction on `C`. -/
+def IsGreatestSafeOn (C : List (Pos × Pos)) (p0 p : Pos → Pos → Nat) (root : Pos) (v : Nat) : Prop :=
+  IsSafeReductionOn G C p0 p root v ∧
+  ∀ p', IsSafeReductionOn G C p0 p' root v → ∀ x y, p x y ≤ p' x y
+
+def simCands : List (Nat × Nat) := [(1, 3), (2, 3)]
+
+private theorem sim_safe_not_both_zero {p : Nat → Nat → Nat}
+    (hsafe : IsSafeReductionOn simGame simCands unitPrice p 0 2) :
+    p 1 3 ≥ 1 ∨ p 2 3 ≥ 1 := by
+  apply Classical.byContradiction
+  intro hboth
+  have h1 : p 1 3 = 0 := by omega
+  have h2 : p 2 3 = 0 := by omega
+  have hp01 : p 0 1 = 1 := hsafe.2.1 0 1 (by simp [simCands])
+  have hp02 : p 0 2 = 1 := hsafe.2.1 0 2 (by simp [simCands])
+  have hw1 : PriceWins simGame p 2 1 0 := by
+    refine PriceWins.defender rfl rfl ⟨1, by simp [simGame]⟩ (fun q hq => ?_) (fun q hq => ?_)
+    · have h12 : q = 1 ∨ q = 2 := by simpa [simGame] using hq
+      rcases h12 with rfl | rfl <;> omega
+    · have h12 : q = 1 ∨ q = 2 := by simpa [simGame] using hq
+      rcases h12 with rfl | rfl
+      · exact PriceWins.atk (k := 0) (q := 3) (by simp [simGame]) (by simp [simGame])
+          (PriceWins.mated rfl rfl) (by omega)
+      · exact PriceWins.atk (k := 0) (q := 3) (by simp [simGame]) (by simp [simGame])
+          (PriceWins.mated rfl rfl) (by omega)
+  exact hsafe.2.2.2.2 1 (by decide) 2 hw1
+
+theorem thm_46_zero1_maximal :
+    IsMaximalSafeOn simGame simCands unitPrice zero1Price 0 2 := by
+  refine ⟨⟨?_, ?_, sim_exact_2_unit, sim_exact_2_zero1⟩, ?_⟩
+  · intro x y; by_cases h : x = 1 ∧ y = 3 <;> simp [unitPrice, zero1Price, h]
+  · intro x y hnot
+    have hne : ¬(x = 1 ∧ y = 3) := fun h => hnot (by simp [simCands, h.1, h.2])
+    simp [unitPrice, zero1Price, hne]
+  · intro p' hle hsafe' x y
+    have hdisj := sim_safe_not_both_zero hsafe'
+    have hp13 : p' 1 3 = 0 := by
+      have := hle 1 3
+      simp [zero1Price] at this
+      omega
+    have hp23 : p' 2 3 = 1 := by
+      have := hle 2 3
+      simp [zero1Price] at this
+      omega
+    by_cases h1 : x = 1 ∧ y = 3
+    · rcases h1 with ⟨rfl, rfl⟩; simp [zero1Price, hp13]
+    · by_cases h2 : x = 2 ∧ y = 3
+      · rcases h2 with ⟨rfl, rfl⟩; simp [zero1Price, hp23]
+      · have hnot : (x, y) ∉ simCands := by simp [simCands, h1, h2]
+        have heq := hsafe'.2.1 x y hnot
+        simp [unitPrice, zero1Price, h1, heq]
+
+theorem thm_46_zero2_maximal :
+    IsMaximalSafeOn simGame simCands unitPrice zero2Price 0 2 := by
+  refine ⟨⟨?_, ?_, sim_exact_2_unit, sim_exact_2_zero2⟩, ?_⟩
+  · intro x y; by_cases h : x = 2 ∧ y = 3 <;> simp [unitPrice, zero2Price, h]
+  · intro x y hnot
+    have hne : ¬(x = 2 ∧ y = 3) := fun h => hnot (by simp [simCands, h.1, h.2])
+    simp [unitPrice, zero2Price, hne]
+  · intro p' hle hsafe' x y
+    have hdisj := sim_safe_not_both_zero hsafe'
+    have hp23 : p' 2 3 = 0 := by
+      have := hle 2 3
+      simp [zero2Price] at this
+      omega
+    have hp13 : p' 1 3 = 1 := by
+      have := hle 1 3
+      simp [zero2Price] at this
+      omega
+    by_cases h2 : x = 2 ∧ y = 3
+    · rcases h2 with ⟨rfl, rfl⟩; simp [zero2Price, hp23]
+    · by_cases h1 : x = 1 ∧ y = 3
+      · rcases h1 with ⟨rfl, rfl⟩; simp [zero2Price, hp13]
+      · have hnot : (x, y) ∉ simCands := by simp [simCands, h1, h2]
+        have heq := hsafe'.2.1 x y hnot
+        simp [unitPrice, zero2Price, h2, heq]
+
+theorem thm_46_no_greatest_safe_set :
+    ¬ ∃ p, IsGreatestSafeOn simGame simCands unitPrice p 0 2 := by
+  rintro ⟨p, hsafe, hgreat⟩
+  have h1 := hgreat zero1Price thm_46_zero1_maximal.1 1 3
+  have h2 := hgreat zero2Price thm_46_zero2_maximal.1 2 3
+  simp [zero1Price] at h1
+  simp [zero2Price] at h2
+  have hdisj := sim_safe_not_both_zero hsafe
+  omega
+
+/-- Order-independent futility sufficient condition (TASK-46):
+    If `u` is a non-mated defender node, `w0 ≠ w` is a sibling whose subtree is unaffected
+    by zeroing `(u, w)` (as in any DAG), and `w0` is at least as hard to win as `w`
+    under EVERY `p' ≤ p0`, then zeroing `(u, w)` on top of ANY `p' ≤ p0` preserves `ExactPrice` globally. -/
+theorem thm_46_order_indep_futility_preservation [DecidableEq Pos]
+    {p0 : Pos → Pos → Nat} {u w w0 : Pos}
+    (hdef : G.turn u = Turn.def)
+    (hmate : G.isMated u = false)
+    (hw0_mem : w0 ∈ G.succ u)
+    (hw0_ne : w0 ≠ w)
+    (hdom_all : ∀ p' : Pos → Pos → Nat, (∀ x y, p' x y ≤ p0 x y) →
+      ∀ b, (∃ h, PriceWins G p' h b w0) → ∃ h, PriceWins G p' h b w)
+    (hdom_cost : ∀ p' : Pos → Pos → Nat, (∀ x y, p' x y ≤ p0 x y) → p' u w ≤ p' u w0)
+    (hacyc : ∀ p' : Pos → Pos → Nat, (∀ x y, p' x y ≤ p0 x y) →
+      let p_next := fun x y => if x = u ∧ y = w then 0 else p' x y
+      ∀ q ∈ G.succ u, q ≠ w → ∀ b, (∃ h, PriceWins G p_next h b q) → ∃ h, PriceWins G p' h b q) :
+    ∀ p' : Pos → Pos → Nat, (∀ x y, p' x y ≤ p0 x y) →
+      let p_next := fun x y => if x = u ∧ y = w then 0 else p' x y
+      (∀ s v, ExactPrice G p_next s v ↔ ExactPrice G p' s v) := by
+  intro p' hle p_next
+  apply thm_33_global_exact_preservation G
+  · intro x y
+    by_cases h : x = u ∧ y = w <;> simp [p_next, h]
+  · intro x y hne
+    have hnot : ¬(x = u ∧ y = w) := fun hc => hne hc.1
+    simp [p_next, hnot]
+  · intro b ⟨h, hw_next⟩
+    cases hw_next with
+    | mated _ hm =>
+        rw [hmate] at hm; cases hm
+    | atk hatk _ _ _ =>
+        rw [hdef] at hatk; cases hatk
+    | @defender h' _ _ _ _ hex hcap hall =>
+        have hcost_le := hdom_cost p' hle
+        have hne0 : ¬(u = u ∧ w0 = w) := fun hc => hw0_ne hc.2
+        have hc0 : p' u w0 ≤ b := by
+          have hc := hcap w0 hw0_mem
+          simpa [p_next, hw0_ne] using hc
+        have hcap' : ∀ q ∈ G.succ u, p' u q ≤ b := by
+          intro q hq
+          by_cases hqw : q = w
+          · rw [hqw]; omega
+          · have hc := hcap q hq
+            simpa [p_next, hqw] using hc
+        have hall_ex : ∀ q ∈ G.succ u, ∃ hq, PriceWins G p' hq (b - p' u q) q := by
+          intro q hq
+          by_cases hqw : q = w
+          · have hw0_next : PriceWins G p_next h' (b - p' u w0) w0 := by
+              have hq0 := hall w0 hw0_mem
+              simpa [p_next, hw0_ne] using hq0
+            rcases hacyc p' hle w0 hw0_mem hw0_ne (b - p' u w0) ⟨h', hw0_next⟩ with ⟨h0, hw0'⟩
+            have hw0_lift : PriceWins G p' h0 (b - p' u w) w0 :=
+              thm_23_price_wins_mono G hw0' (by omega) (fun _ _ => Nat.le_refl _)
+            rcases hdom_all p' hle (b - p' u w) ⟨h0, hw0_lift⟩ with ⟨hw_h, hw_w⟩
+            rw [hqw]
+            exact ⟨hw_h, hw_w⟩
+          · have hqq : PriceWins G p_next h' (b - p' u q) q := by
+              have hq_next := hall q hq
+              simpa [p_next, hqw] using hq_next
+            exact hacyc p' hle q hq hqw (b - p' u q) ⟨h', hqq⟩
+        have hmono : ∀ q h1 h2, h1 ≤ h2 →
+            PriceWins G p' h1 (b - p' u q) q → PriceWins G p' h2 (b - p' u q) q :=
+          fun q _ _ h12 hwq => price_wins_height_mono G h12 hwq
+        rcases list_max_witness hmono (G.succ u) hall_ex with ⟨H, hH⟩
+        exact ⟨H + 1, PriceWins.defender hdef hmate hex hcap' hH⟩
+
+end Task46MudaaiRefinement
+
+section Task48SakuiSoundness
+
+/-- Counterexample showing mainline-only cook-freedom does NOT imply whole-problem
+    cook-freedom (TASK-48):
+    Nodes: 0(atk)->[1], 1(def)->[2, 3], 2(atk)->[4], 3(atk)->[4, 5], 4(def, mated), 5(def, mated).
+    Mainline 0->1->2->4 is cook-free at every attacker node on the mainline (0 and 2),
+    yet defender variation 3 has a cook (both 4 and 5 win in 1 ply). -/
+def varCookGame : Game Nat where
+  turn n := if n = 0 ∨ n = 2 ∨ n = 3 then Turn.atk else Turn.def
+  succ n := match n with
+    | 0 => [1]
+    | 1 => [2, 3]
+    | 2 => [4]
+    | 3 => [4, 5]
+    | _ => []
+  isMated n := n == 4 ∨ n == 5
+
+theorem thm_48_mainline_only_counterexample :
+    WPos varCookGame 3 0 ∧
+    ¬ WPos varCookGame 2 0 ∧
+    CookFreeAt varCookGame 0 2 1 ∧
+    CookFreeAt varCookGame 2 0 4 ∧
+    (∀ m, ¬ CookFreeAt varCookGame 3 0 m) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · refine Or.inr (Or.inl ⟨rfl, 1, by simp [varCookGame], ?_⟩)
+    refine Or.inr (Or.inr ⟨rfl, fun q hq => ?_⟩)
+    have h23 : q = 2 ∨ q = 3 := by simpa [varCookGame] using hq
+    rcases h23 with rfl | rfl
+    · exact Or.inr (Or.inl ⟨rfl, 4, by simp [varCookGame], ⟨rfl, by simp [varCookGame]⟩⟩)
+    · exact Or.inr (Or.inl ⟨rfl, 4, by simp [varCookGame], ⟨rfl, by simp [varCookGame]⟩⟩)
+  · intro hw
+    rcases hw with hw1 | ⟨_, q, hq, hwq⟩ | ⟨hdef, _⟩
+    · rcases hw1 with hw0 | ⟨_, q, hq, hwq⟩ | ⟨hdef, _⟩
+      · rcases hw0 with ⟨ht, _⟩; simp [varCookGame] at ht
+      · have hq1 : q = 1 := by simpa [varCookGame] using hq
+        subst hq1
+        rcases hwq with ⟨_, hm⟩; simp [varCookGame] at hm
+      · simp [varCookGame] at hdef
+    · have hq1 : q = 1 := by simpa [varCookGame] using hq
+      subst hq1
+      rcases hwq with hw0 | ⟨hatk, _⟩ | ⟨_, hall⟩
+      · rcases hw0 with ⟨_, hm⟩; simp [varCookGame] at hm
+      · simp [varCookGame] at hatk
+      · have h2 := hall 2 (by simp [varCookGame])
+        rcases h2 with ⟨ht, _⟩; simp [varCookGame] at ht
+    · simp [varCookGame] at hdef
+  · refine ⟨rfl, by simp [varCookGame], ?_, ?_⟩
+    · refine Or.inr (Or.inr ⟨rfl, fun q hq => ?_⟩)
+      have h23 : q = 2 ∨ q = 3 := by simpa [varCookGame] using hq
+      rcases h23 with rfl | rfl
+      · exact Or.inr (Or.inl ⟨rfl, 4, by simp [varCookGame], ⟨rfl, by simp [varCookGame]⟩⟩)
+      · exact Or.inr (Or.inl ⟨rfl, 4, by simp [varCookGame], ⟨rfl, by simp [varCookGame]⟩⟩)
+    · intro m' hm' hne
+      have : m' = 1 := by simpa [varCookGame] using hm'
+      exact absurd this hne
+  · refine ⟨rfl, by simp [varCookGame], ⟨rfl, by simp [varCookGame]⟩, ?_⟩
+    intro m' hm' hne
+    have : m' = 4 := by simpa [varCookGame] using hm'
+    exact absurd this hne
+  · intro m ⟨_, hm, _, hno⟩
+    have hm45 : m = 4 ∨ m = 5 := by simpa [varCookGame] using hm
+    rcases hm45 with rfl | rfl
+    · exact hno 5 (by simp [varCookGame]) (by decide) ⟨rfl, by simp [varCookGame]⟩
+    · exact hno 4 (by simp [varCookGame]) (by decide) ⟨rfl, by simp [varCookGame]⟩
+
+/-- Strengthening of `sakui.cert.v1` soundness (TASK-48):
+    Combined upper-bound + lower-bound (`U - 1`) + `CookFreeAt` uniquely pins the
+    shortest mate length `v + 1` and the unique shortest attacker move at `root`. -/
+theorem thm_48_sakui_bundle_soundness {Pos : Type} (G : Game Pos)
+    {root m_sakui : Pos} {v : Nat}
+    (hshort : ShortestPos G root (v + 1))
+    (hcook : CookFreeAt G root v m_sakui) :
+    (∀ n, ShortestPos G root n → n = v + 1) ∧
+    (∀ m' ∈ G.succ root, WPos G v m' → m' = m_sakui) := by
+  refine ⟨fun n hn => thm_34_shortest_pos_unique G hn hshort, fun m' hm' hw' => ?_⟩
+  exact Classical.byContradiction fun hne => hcook.2.2.2 m' hm' hne hw'
+
+end Task48SakuiSoundness
+
+section Task49BridgeBisim
+
+/-- Minimal bisimulation obligations connecting two `ShogiRulesetBridge` implementations
+    (e.g., pure specification `B1` and concrete C++/Rust implementation `B2`, TASK-49). -/
+structure BridgeBisim {S1 M1 S2 M2 : Type}
+    (B1 : ShogiRulesetBridge S1 M1) (B2 : ShogiRulesetBridge S2 M2)
+    (R : S1 → S2 → Prop) : Prop where
+  turn_eq : ∀ s1 s2, R s1 s2 → B1.turn s1 = B2.turn s2
+  check_eq : ∀ s1 s2, R s1 s2 → B1.isInCheck s1 Turn.def = B2.isInCheck s2 Turn.def
+  atk_fwd : ∀ s1 s2, R s1 s2 → B1.turn s1 = Turn.atk →
+    ∀ m1 ∈ B1.legalChecks s1, ∃ m2 ∈ B2.legalChecks s2, R (B1.applyMove s1 m1) (B2.applyMove s2 m2)
+  atk_bwd : ∀ s1 s2, R s1 s2 → B1.turn s1 = Turn.atk →
+    ∀ m2 ∈ B2.legalChecks s2, ∃ m1 ∈ B1.legalChecks s1, R (B1.applyMove s1 m1) (B2.applyMove s2 m2)
+  def_fwd : ∀ s1 s2, R s1 s2 → B1.turn s1 = Turn.def →
+    ∀ m1 ∈ B1.legalEvasions s1, ∃ m2 ∈ B2.legalEvasions s2, R (B1.applyMove s1 m1) (B2.applyMove s2 m2)
+  def_bwd : ∀ s1 s2, R s1 s2 → B1.turn s1 = Turn.def →
+    ∀ m2 ∈ B2.legalEvasions s2, ∃ m1 ∈ B1.legalEvasions s1, R (B1.applyMove s1 m1) (B2.applyMove s2 m2)
+
+theorem thm_49_bridge_bisim_wpos {S1 M1 S2 M2 : Type}
+    (B1 : ShogiRulesetBridge S1 M1) (B2 : ShogiRulesetBridge S2 M2)
+    (R : S1 → S2 → Prop) (hb : BridgeBisim B1 B2 R) :
+    ∀ d s1 s2, R s1 s2 → (WPos B1.toGame d s1 ↔ WPos B2.toGame d s2) := by
+  intro d
+  induction d with
+  | zero =>
+      intro s1 s2 hR
+      constructor
+      · intro ⟨ht, hm⟩
+        change B1.turn s1 = Turn.def at ht
+        rw [thm_40_bridge_mated_iff] at hm
+        have hteq := hb.turn_eq s1 s2 hR
+        have hceq := hb.check_eq s1 s2 hR
+        refine ⟨hteq.symm.trans ht, (thm_40_bridge_mated_iff B2 s2).mpr ⟨hteq.symm.trans ht, hceq.symm.trans hm.2.1, ?_⟩⟩
+        cases hlist : B2.legalEvasions s2 with
+        | nil => rfl
+        | cons m2 _ =>
+            have hm2 : m2 ∈ B2.legalEvasions s2 := by simp [hlist]
+            rcases hb.def_bwd s1 s2 hR ht m2 hm2 with ⟨m1, hm1, _⟩
+            rw [hm.2.2] at hm1
+            cases hm1
+      · intro ⟨ht, hm⟩
+        change B2.turn s2 = Turn.def at ht
+        rw [thm_40_bridge_mated_iff] at hm
+        have hteq := hb.turn_eq s1 s2 hR
+        have hceq := hb.check_eq s1 s2 hR
+        refine ⟨hteq.trans ht, (thm_40_bridge_mated_iff B1 s1).mpr ⟨hteq.trans ht, hceq.trans hm.2.1, ?_⟩⟩
+        cases hlist : B1.legalEvasions s1 with
+        | nil => rfl
+        | cons m1 _ =>
+            have hm1 : m1 ∈ B1.legalEvasions s1 := by simp [hlist]
+            rcases hb.def_fwd s1 s2 hR (hteq.trans ht) m1 hm1 with ⟨m2, hm2, _⟩
+            rw [hm.2.2] at hm2
+            cases hm2
+  | succ d ih =>
+      intro s1 s2 hR
+      have hteq := hb.turn_eq s1 s2 hR
+      constructor
+      · intro hw
+        rcases hw with h0 | ⟨hatk, q1, hq1, hwq1⟩ | ⟨hdef, hall⟩
+        · exact Or.inl ((ih s1 s2 hR).mp h0)
+        · change B1.turn s1 = Turn.atk at hatk
+          simp only [ShogiRulesetBridge.toGame] at hq1
+          rw [hatk] at hq1
+          simp only [List.mem_map] at hq1
+          rcases hq1 with ⟨m1, hm1, rfl⟩
+          rcases hb.atk_fwd s1 s2 hR hatk m1 hm1 with ⟨m2, hm2, hR'⟩
+          refine Or.inr (Or.inl ⟨hteq.symm.trans hatk, B2.applyMove s2 m2, ?_, (ih _ _ hR').mp hwq1⟩)
+          simp only [ShogiRulesetBridge.toGame]
+          rw [hteq.symm.trans hatk]
+          exact List.mem_map.mpr ⟨m2, hm2, rfl⟩
+        · change B1.turn s1 = Turn.def at hdef
+          refine Or.inr (Or.inr ⟨hteq.symm.trans hdef, fun q2 hq2 => ?_⟩)
+          simp only [ShogiRulesetBridge.toGame] at hq2
+          rw [hteq.symm.trans hdef] at hq2
+          simp only [List.mem_map] at hq2
+          rcases hq2 with ⟨m2, hm2, rfl⟩
+          rcases hb.def_bwd s1 s2 hR hdef m2 hm2 with ⟨m1, hm1, hR'⟩
+          refine (ih _ _ hR').mp (hall (B1.applyMove s1 m1) ?_)
+          simp only [ShogiRulesetBridge.toGame]
+          rw [hdef]
+          exact List.mem_map.mpr ⟨m1, hm1, rfl⟩
+      · intro hw
+        rcases hw with h0 | ⟨hatk, q2, hq2, hwq2⟩ | ⟨hdef, hall⟩
+        · exact Or.inl ((ih s1 s2 hR).mpr h0)
+        · change B2.turn s2 = Turn.atk at hatk
+          simp only [ShogiRulesetBridge.toGame] at hq2
+          rw [hatk] at hq2
+          simp only [List.mem_map] at hq2
+          rcases hq2 with ⟨m2, hm2, rfl⟩
+          rcases hb.atk_bwd s1 s2 hR (hteq.trans hatk) m2 hm2 with ⟨m1, hm1, hR'⟩
+          refine Or.inr (Or.inl ⟨hteq.trans hatk, B1.applyMove s1 m1, ?_, (ih _ _ hR').mpr hwq2⟩)
+          simp only [ShogiRulesetBridge.toGame]
+          rw [hteq.trans hatk]
+          exact List.mem_map.mpr ⟨m1, hm1, rfl⟩
+        · change B2.turn s2 = Turn.def at hdef
+          refine Or.inr (Or.inr ⟨hteq.trans hdef, fun q1 hq1 => ?_⟩)
+          simp only [ShogiRulesetBridge.toGame] at hq1
+          rw [hteq.trans hdef] at hq1
+          simp only [List.mem_map] at hq1
+          rcases hq1 with ⟨m1, hm1, rfl⟩
+          rcases hb.def_fwd s1 s2 hR (hteq.trans hdef) m1 hm1 with ⟨m2, hm2, hR'⟩
+          refine (ih _ _ hR').mpr (hall (B2.applyMove s2 m2) ?_)
+          simp only [ShogiRulesetBridge.toGame]
+          rw [hdef]
+          exact List.mem_map.mpr ⟨m2, hm2, rfl⟩
+
+theorem thm_49_bridge_bisim_root_hist {S1 M1 S2 M2 : Type}
+    (B1 : ShogiRulesetBridge S1 M1) (B2 : ShogiRulesetBridge S2 M2)
+    (R : S1 → S2 → Prop) (hb : BridgeBisim B1 B2 R) :
+    ∀ d s1 s2, R s1 s2 → (WHistB B1.toGame d s1 [] ↔ WHistB B2.toGame d s2 []) := by
+  intro d s1 s2 hR
+  exact (root_equiv_empty B1.toGame d s1).symm.trans
+    ((thm_49_bridge_bisim_wpos B1 B2 R hb d s1 s2 hR).trans (root_equiv_empty B2.toGame d s2))
+
+end Task49BridgeBisim
+
+#print axioms thm_46_zero1_maximal
+#print axioms thm_46_zero2_maximal
+#print axioms thm_46_no_greatest_safe_set
+#print axioms thm_46_order_indep_futility_preservation
+#print axioms thm_48_mainline_only_counterexample
+#print axioms thm_48_sakui_bundle_soundness
+#print axioms thm_49_bridge_bisim_wpos
+#print axioms thm_49_bridge_bisim_root_hist
+
 end KageroPhase2

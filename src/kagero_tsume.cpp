@@ -1538,8 +1538,9 @@ struct SolveResult {
     bool shortest_proven = false;
     bool surplus = false;
     bool mudaai_excluded_surplus = false;
+    std::string strict_claim = "unknown";
+    std::string mudaai_claim = "operational_mudaai_length";
     std::string mudaai_method = "same_as_strict";
-    bool mudaai_certified = false;
     uint64_t nominal_nodes = 0;
     int verified_max_plies = 0;
     int mudaai_excluded_plies = 0;
@@ -1615,7 +1616,8 @@ public:
                     res.mudaai_excluded_surplus = res.surplus;
                     res.mudaai_method = "same_as_strict";
                     if (cfg.find_shortest) res.shortest_proven = true;
-                    res.mudaai_certified = res.shortest_proven;
+                    res.strict_claim = res.shortest_proven ? "strict_mate_exact" : "strict_mate_upper_bound";
+                    res.mudaai_claim = "operational_mudaai_length";
                 }
             }
             res.stats = stats_;
@@ -1673,12 +1675,13 @@ public:
                 }
             }
             if (res.verified) {
+                res.strict_claim = res.shortest_proven ? "strict_mate_exact" : "strict_mate_upper_bound";
+                res.mudaai_claim = "operational_mudaai_length";
                 if (res.verified_max_plies <= 1) {
                     res.mudaai_excluded_pv = res.pv;
                     res.mudaai_excluded_plies = res.verified_max_plies;
                     res.mudaai_excluded_surplus = res.surplus;
                     res.mudaai_method = "same_as_strict";
-                    res.mudaai_certified = res.shortest_proven;
                 } else {
                     auto mf = filter_and_truncate_pv(pos, res.pv);
                     res.mudaai_excluded_pv = mf.pv;
@@ -1702,7 +1705,6 @@ public:
                     }
                     res.mudaai_excluded_plies = static_cast<int>(res.mudaai_excluded_pv.size());
                     res.mudaai_excluded_surplus = compute_pv_surplus(pos, res.mudaai_excluded_pv);
-                    res.mudaai_certified = (res.mudaai_excluded_pv == res.pv && res.shortest_proven);
                 }
             }
         } else if (root.dn == 0 && !aborted_) {
@@ -4054,12 +4056,12 @@ int main(int argc, char** argv) {
         if (res.verdict == Verdict::MATE) {
             std::cout << "Verdict : MATE (verified=" << (res.verified ? "YES" : "NO")
                       << ", plies=" << res.verified_max_plies << (shortest ? (res.shortest_proven ? ", shortest=YES" : ", shortest=NO") : "") << ")"
-                      << (res.verified ? (res.surplus ? " surplus=YES" : " surplus=NO") : "") << "\n"
+                      << (res.verified ? (std::string(" claim=") + res.strict_claim + (res.surplus ? " surplus=YES" : " surplus=NO")) : "") << "\n"
                       << "PV (JP) : " << format_pv_jp(res.pv) << "\n"
                       << "PV (USI): " << format_pv_usi(res.pv) << "\n";
             if (res.verified && !res.mudaai_excluded_pv.empty()) {
                 std::cout << "NoMudaai: plies=" << res.mudaai_excluded_plies
-                          << " status=" << (res.mudaai_certified ? "certified" : "operational")
+                          << " claim=" << res.mudaai_claim
                           << " method=" << res.mudaai_method
                           << " surplus=" << (res.mudaai_excluded_surplus ? "YES" : "NO")
                           << " (removed_pairs=" << res.mudaai_removed_pairs

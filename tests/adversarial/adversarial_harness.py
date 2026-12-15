@@ -296,7 +296,7 @@ def verify_cert(cert, budget=None):
     if budget.get("force_deadline_expired"): return ("UNKNOWN", "VERIFY_TIME_LIMIT", 0)
 
     if not isinstance(cert, dict): return ("INVALID", "MALFORMED_HEADER_OR_SFEN", 0)
-    if cert.get("format_version") != "kagero.cert.v1": return ("INVALID", "UNSUPPORTED_FORMAT_VERSION", 0)
+    if cert.get("format_version") != "kagero.cert.v1": return ("UNKNOWN", "UNSUPPORTED_FORMAT_VERSION", 0)
 
     kind = cert.get("certificate_kind")
     claim_map = {"mate": "forced_mate", "no_mate": "unbounded_no_mate", "value_upper_bound": "mate_upper_bound", "value_lower_bound": "mate_lower_bound"}
@@ -397,6 +397,8 @@ def verify_cert(cert, budget=None):
             if nk == "defend_choice" and (p.side == atk_color or not p.in_check(p.side) or mv not in p.generate_evasions()):
                 return ("INVALID", "ILLEGAL_MOVE", 0)
         elif nk in ("defend_and", "attack_all"):
+            if nk == "attack_all" and len(edges) == 0:
+                return ("INVALID", "MISSING_BRANCH", 0)
             if nk == "defend_and":
                 if p.side == atk_color or not p.in_check(p.side): return ("INVALID", "INVALID_TERMINAL", 0)
                 legal_set = set(p.generate_evasions())

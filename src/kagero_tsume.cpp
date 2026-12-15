@@ -1827,7 +1827,9 @@ public:
                     int best_plies = res.verified_max_plies;
                     while (best_plies > 1 && !aborted_) {
                         int target = best_plies - 2;
-                        BoundedOutcome bo = mid_bounded(pos, INF_PN - 1, INF_PN - 1, target);
+                        BoundedOutcome bo = (cfg.num_threads > 1)
+                            ? solve_bounded_parallel(pos, target, cfg.num_threads)
+                            : mid_bounded(pos, INF_PN - 1, INF_PN - 1, target);
                         if (bo.pn == 0) {
                             auto vr = verify_from_bounded_tt(pos, target);
                             if (vr.ok && vr.plies <= target) {
@@ -2229,36 +2231,66 @@ private:
     };
     std::vector<PathNode> path_;
     struct BoundedTTEntry {
-        uint64_t full_key = 0;
-        uint32_t pn = 1;
-        uint32_t dn = 1;
-        Move best_move = Move::none();
-        uint16_t plies_left = 0;
-        uint8_t status = ST_EMPTY;
-        uint8_t pad = 0;
+        std::atomic<uint64_t> full_key{0};
+        std::atomic<uint64_t> pndn{0}; // [0..31]: pn, [32..63]: dn
+        std::atomic<uint64_t> meta{0}; // [0..31]: best_move.v, [32..47]: plies_left, [48..55]: status
+
+        static inline uint64_t encode_pndn(uint32_t pn, uint32_t dn) {
+            return static_cast<uint64_t>(pn) | (static_cast<uint64_t>(dn) << 32);
+        }
+        static inline uint32_t decode_pn(uint64_t v) { return static_cast<uint32_t>(v & 0xFFFFFFFFULL); }
+        static inline uint32_t decode_dn(uint64_t v) { return static_cast<uint32_t>(v >> 32); }
+
+        static inline uint64_t encode_meta(Move best_move, uint16_t plies_left, EntryStatus st) {
+            return static_cast<uint64_t>(best_move.v) |
+                   (static_cast<uint64_t>(plies_left) << 32) |
+                   (static_cast<uint64_t>(static_cast<uint8_t>(st)) << 48);
+        }
+        static inline Move decode_best_move(uint64_t v) { return Move{static_cast<uint32_t>(v & 0xFFFFFFFFULL)}; }
+        static inline uint16_t decode_plies(uint64_t v) { return static_cast<uint16_t>((v >> 32) & 0xFFFFULL); }
+        static inline EntryStatus decode_status(uint64_t v) { return static_cast<EntryStatus>((v >> 48) & 0xFFULL); }
+
+        void clear_relaxed() {
+            full_key.store(0, std::memory_order_relaxed);
+            pndn.store(0, std::memory_order_relaxed);
+            meta.store(0, std::memory_order_relaxed);
+        }
     };
     static constexpr size_t BTT_WAYS = 4;
-    static constexpr size_t BTT_CLUSTERS = (1u << 18); // 1M entries (~24 MB), lazy-allocated
+    static constexpr size_t BTT_CLUSTERS = (1u << 18); // 1M entries (32 MB, 128B-aligned), lazy-allocated
     static constexpr size_t BTT_MASK = BTT_CLUSTERS - 1;
     struct alignas(128) BTTCluster {
         BoundedTTEntry e[BTT_WAYS];
+        std::atomic<uint64_t> seq{0};
     };
-    std::vector<BTTCluster> btt_;
+    static_assert(sizeof(BoundedTTEntry) == 24, "BoundedTTEntry must be 24B");
+    static_assert(sizeof(BTTCluster) == 128, "BTTCluster must be 128B");
+    std::unique_ptr<BTTCluster[]> btt_;
+
+    struct alignas(128) BAlignedMutex {
+        std::mutex mtx;
+    };
+    static constexpr size_t BTT_LOCKS = 256;
+    std::array<BAlignedMutex, BTT_LOCKS> btt_locks_;
+    bool btt_thread_safe_ = false;
 
     struct BoundedProofEntry {
         Hand hand = HAND_EMPTY;
         uint16_t plies_left = 0;
         Move best_move = Move::none();
     };
-    static constexpr size_t BPROOF_SHARDS = 64;
+    static constexpr size_t BPROOF_SHARDS = 256;
     std::array<std::unordered_map<uint64_t, std::vector<BoundedProofEntry>>, BPROOF_SHARDS> bproof_shards_;
+    mutable std::array<BAlignedMutex, BPROOF_SHARDS> bproof_locks_;
 
     void init_bounded_tt() {
-        if (btt_.empty()) {
-            btt_.resize(BTT_CLUSTERS);
+        if (!btt_) {
+            btt_ = std::make_unique<BTTCluster[]>(BTT_CLUSTERS);
         } else {
-            for (auto& c : btt_)
-                for (auto& x : c.e) x = BoundedTTEntry{};
+            for (size_t i = 0; i < BTT_CLUSTERS; ++i) {
+                btt_[i].seq.store(0, std::memory_order_relaxed);
+                for (auto& x : btt_[i].e) x.clear_relaxed();
+            }
         }
         for (auto& sh : bproof_shards_) sh.clear();
     }
@@ -2278,8 +2310,11 @@ private:
     }
 
     void bproof_store(uint64_t bhash, Color side, Hand h, uint16_t plies_left, Move best_move) {
-        uint64_t bk = bproof_key(bhash, side);
-        auto& vec = bproof_shards_[bk & (BPROOF_SHARDS - 1)][bk];
+        const uint64_t bk = bproof_key(bhash, side);
+        const size_t sh = bk & (BPROOF_SHARDS - 1);
+        std::unique_lock<std::mutex> lk;
+        if (btt_thread_safe_) lk = std::unique_lock<std::mutex>(bproof_locks_[sh].mtx);
+        auto& vec = bproof_shards_[sh][bk];
         for (auto& pe : vec) {
             if (hand_ge(pe.hand, h) && pe.plies_left >= plies_left) {
                 pe.hand = h;
@@ -2298,8 +2333,11 @@ private:
     }
 
     bool bproof_probe(uint64_t bhash, Color side, Hand h, uint16_t plies_left, BoundedOutcome& out) const {
-        uint64_t bk = bproof_key(bhash, side);
-        const auto& sh = bproof_shards_[bk & (BPROOF_SHARDS - 1)];
+        const uint64_t bk = bproof_key(bhash, side);
+        const size_t sh_idx = bk & (BPROOF_SHARDS - 1);
+        std::unique_lock<std::mutex> lk;
+        if (btt_thread_safe_) lk = std::unique_lock<std::mutex>(bproof_locks_[sh_idx].mtx);
+        const auto& sh = bproof_shards_[sh_idx];
         auto it = sh.find(bk);
         if (it == sh.end()) return false;
         for (const auto& pe : it->second) {
@@ -2313,64 +2351,152 @@ private:
 
     bool btt_probe(uint64_t fkey, uint16_t plies_left, BoundedOutcome& out) const {
         const auto& cl = btt_[fkey & BTT_MASK];
-        bool has_working = false;
-        for (size_t i = 0; i < BTT_WAYS; ++i) {
-            const auto& e = cl.e[i];
-            if (e.status == ST_EMPTY || e.full_key != fkey) continue;
-            if (e.status == ST_PROVEN && e.plies_left <= plies_left) {
-                out = {0, INF_PN, e.best_move};
-                return true;
+        if (!btt_thread_safe_) {
+            bool has_working = false;
+            for (size_t i = 0; i < BTT_WAYS; ++i) {
+                const auto& e = cl.e[i];
+                const uint64_t mv = e.meta.load(std::memory_order_relaxed);
+                const EntryStatus est = BoundedTTEntry::decode_status(mv);
+                if (est == ST_EMPTY || e.full_key.load(std::memory_order_relaxed) != fkey) continue;
+                const uint16_t epl = BoundedTTEntry::decode_plies(mv);
+                if (est == ST_PROVEN && epl <= plies_left) {
+                    out = {0, INF_PN, BoundedTTEntry::decode_best_move(mv)};
+                    return true;
+                }
+                if (est == ST_DISPROVEN && epl >= plies_left) {
+                    out = {INF_PN, 0, Move::none()};
+                    return true;
+                }
+                if (est == ST_WORKING && epl == plies_left) {
+                    const uint64_t pv = e.pndn.load(std::memory_order_relaxed);
+                    out = {BoundedTTEntry::decode_pn(pv), BoundedTTEntry::decode_dn(pv),
+                           BoundedTTEntry::decode_best_move(mv)};
+                    has_working = true;
+                }
             }
-            if (e.status == ST_DISPROVEN && e.plies_left >= plies_left) {
-                out = {INF_PN, 0, Move::none()};
-                return true;
+            return has_working;
+        }
+
+        // Lock-free 128B intra-cluster Seqlock reader
+        for (;;) {
+            const uint64_t s1 = cl.seq.load(std::memory_order_acquire);
+            if (s1 & 1ULL) {
+#if defined(__aarch64__)
+                asm volatile("yield" ::: "memory");
+#endif
+                continue;
             }
-            if (e.status == ST_WORKING && e.plies_left == plies_left) {
-                out = {e.pn, e.dn, e.best_move};
-                has_working = true;
+            uint64_t snap_key[BTT_WAYS];
+            uint64_t snap_pndn[BTT_WAYS];
+            uint64_t snap_meta[BTT_WAYS];
+            for (size_t i = 0; i < BTT_WAYS; ++i) {
+                snap_key[i]  = cl.e[i].full_key.load(std::memory_order_relaxed);
+                snap_pndn[i] = cl.e[i].pndn.load(std::memory_order_relaxed);
+                snap_meta[i] = cl.e[i].meta.load(std::memory_order_relaxed);
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint64_t s2 = cl.seq.load(std::memory_order_relaxed);
+            if (s1 == s2) {
+                bool has_working = false;
+                for (size_t i = 0; i < BTT_WAYS; ++i) {
+                    const uint64_t mv = snap_meta[i];
+                    const EntryStatus est = BoundedTTEntry::decode_status(mv);
+                    if (est == ST_EMPTY || snap_key[i] != fkey) continue;
+                    const uint16_t epl = BoundedTTEntry::decode_plies(mv);
+                    if (est == ST_PROVEN && epl <= plies_left) {
+                        out = {0, INF_PN, BoundedTTEntry::decode_best_move(mv)};
+                        return true;
+                    }
+                    if (est == ST_DISPROVEN && epl >= plies_left) {
+                        out = {INF_PN, 0, Move::none()};
+                        return true;
+                    }
+                    if (est == ST_WORKING && epl == plies_left) {
+                        out = {BoundedTTEntry::decode_pn(snap_pndn[i]),
+                               BoundedTTEntry::decode_dn(snap_pndn[i]),
+                               BoundedTTEntry::decode_best_move(mv)};
+                        has_working = true;
+                    }
+                }
+                return has_working;
             }
         }
-        return has_working;
     }
 
-    void btt_store(uint64_t fkey, uint16_t plies_left, uint32_t pn, uint32_t dn,
+    // Returns true iff a new/improved ST_PROVEN entry was stored (so caller should call bproof_store)
+    bool btt_store(uint64_t fkey, uint16_t plies_left, uint32_t pn, uint32_t dn,
                    Move best_move, EntryStatus st) {
-        auto& cl = btt_[fkey & BTT_MASK];
+        const size_t idx = fkey & BTT_MASK;
+        std::unique_lock<std::mutex> lk;
+        if (btt_thread_safe_) lk = std::unique_lock<std::mutex>(btt_locks_[idx & (BTT_LOCKS - 1)].mtx);
+        auto& cl = btt_[idx];
+
+        auto write_with_seq = [&](auto&& fn) {
+            if (!btt_thread_safe_) {
+                fn();
+            } else {
+                const uint64_t s = cl.seq.load(std::memory_order_relaxed);
+                cl.seq.store(s + 1, std::memory_order_relaxed);
+                std::atomic_thread_fence(std::memory_order_release);
+                fn();
+                cl.seq.store(s + 2, std::memory_order_release);
+            }
+        };
+
         for (size_t i = 0; i < BTT_WAYS; ++i) {
             auto& e = cl.e[i];
-            if (e.status == ST_EMPTY || e.full_key != fkey) continue;
-            if (st == ST_PROVEN && e.status == ST_PROVEN) {
-                if (plies_left <= e.plies_left) {
-                    e.plies_left = plies_left;
-                    if (!best_move.is_none()) e.best_move = best_move;
+            const uint64_t mv = e.meta.load(std::memory_order_relaxed);
+            const EntryStatus est = BoundedTTEntry::decode_status(mv);
+            if (est == ST_EMPTY || e.full_key.load(std::memory_order_relaxed) != fkey) continue;
+            const uint16_t epl = BoundedTTEntry::decode_plies(mv);
+            const Move ebm = BoundedTTEntry::decode_best_move(mv);
+            if (st == ST_PROVEN && est == ST_PROVEN) {
+                if (plies_left < epl || (plies_left == epl && ebm.is_none() && !best_move.is_none())) {
+                    Move nm = best_move.is_none() ? ebm : best_move;
+                    write_with_seq([&] {
+                        e.meta.store(BoundedTTEntry::encode_meta(nm, plies_left, ST_PROVEN), std::memory_order_relaxed);
+                    });
+                    return true;
                 }
-                return;
+                return false;
             }
-            if (st == ST_DISPROVEN && e.status == ST_DISPROVEN) {
-                if (plies_left >= e.plies_left) e.plies_left = plies_left;
-                return;
+            if (st == ST_DISPROVEN && est == ST_DISPROVEN) {
+                if (plies_left > epl) {
+                    write_with_seq([&] {
+                        e.meta.store(BoundedTTEntry::encode_meta(Move::none(), plies_left, ST_DISPROVEN), std::memory_order_relaxed);
+                    });
+                }
+                return false;
             }
-            if (e.plies_left == plies_left) {
-                e.pn = pn; e.dn = dn;
-                if (!best_move.is_none()) e.best_move = best_move;
-                e.status = st;
-                return;
+            if (epl == plies_left) {
+                if (st == ST_WORKING && (est == ST_PROVEN || est == ST_DISPROVEN)) {
+                    return false;
+                }
+                Move nm = best_move.is_none() ? ebm : best_move;
+                write_with_seq([&] {
+                    e.pndn.store(BoundedTTEntry::encode_pndn(pn, dn), std::memory_order_relaxed);
+                    e.meta.store(BoundedTTEntry::encode_meta(nm, plies_left, st), std::memory_order_relaxed);
+                });
+                return (st == ST_PROVEN);
             }
         }
         size_t victim = 0;
         int best_sc = std::numeric_limits<int>::max();
         for (size_t i = 0; i < BTT_WAYS; ++i) {
-            if (cl.e[i].status == ST_EMPTY) { victim = i; break; }
-            int sc = (cl.e[i].status == ST_PROVEN || cl.e[i].status == ST_DISPROVEN) ? 10000 : 0;
-            sc += static_cast<int>(cl.e[i].plies_left) * 10;
+            const uint64_t mv = cl.e[i].meta.load(std::memory_order_relaxed);
+            const EntryStatus est = BoundedTTEntry::decode_status(mv);
+            if (est == ST_EMPTY) { victim = i; break; }
+            int sc = (est == ST_PROVEN || est == ST_DISPROVEN) ? 10000 : 0;
+            sc += static_cast<int>(BoundedTTEntry::decode_plies(mv)) * 10;
             if (sc < best_sc) { best_sc = sc; victim = i; }
         }
         auto& dst = cl.e[victim];
-        dst.full_key = fkey;
-        dst.pn = pn; dst.dn = dn;
-        dst.best_move = best_move;
-        dst.plies_left = plies_left;
-        dst.status = st;
+        write_with_seq([&] {
+            dst.full_key.store(fkey, std::memory_order_relaxed);
+            dst.pndn.store(BoundedTTEntry::encode_pndn(pn, dn), std::memory_order_relaxed);
+            dst.meta.store(BoundedTTEntry::encode_meta(best_move, plies_left, st), std::memory_order_relaxed);
+        });
+        return (st == ST_PROVEN);
     }
 
     struct NodeOutcome {
@@ -3377,8 +3503,8 @@ private:
                 pos.undo_move(m);
                 if (mated) {
                     stats_.mate1_hits++;
-                    btt_store(fkey, 1, 0, INF_PN, m, ST_PROVEN);
-                    bproof_store(pos.board_hash, BLACK, pos.hand[BLACK], 1, m);
+                    if (btt_store(fkey, 1, 0, INF_PN, m, ST_PROVEN))
+                        bproof_store(pos.board_hash, BLACK, pos.hand[BLACK], 1, m);
                     return {0, INF_PN, m};
                 }
             }
@@ -3389,8 +3515,8 @@ private:
         } else {
             pos.generate_evasions(moves);
             if (moves.empty()) {
-                btt_store(fkey, 0, 0, INF_PN, Move::none(), ST_PROVEN);
-                bproof_store(pos.board_hash, WHITE, pos.hand[BLACK], 0, Move::none());
+                if (btt_store(fkey, 0, 0, INF_PN, Move::none(), ST_PROVEN))
+                    bproof_store(pos.board_hash, WHITE, pos.hand[BLACK], 0, Move::none());
                 return {0, INF_PN, Move::none()};
             }
         }
@@ -3415,6 +3541,7 @@ private:
             c_hand[i] = pos.child_black_hand(moves[i]);
             c_fkey[i] = full_state_key(c_hash[i], c_hand[i]) ^ side_xor;
             __builtin_prefetch(&btt_[c_fkey[i] & BTT_MASK], 0, 1);
+            tt_.prefetch(c_hash[i]);
         }
 
         for (size_t i = 0; i < n; ++i) {
@@ -3462,8 +3589,8 @@ private:
 
             if (cur_pn == 0) {
                 Move wm = is_or ? best_move : Move::none();
-                btt_store(fkey, upl, 0, INF_PN, wm, ST_PROVEN);
-                bproof_store(pos.board_hash, pos.side, pos.hand[BLACK], upl, wm);
+                if (btt_store(fkey, upl, 0, INF_PN, wm, ST_PROVEN))
+                    bproof_store(pos.board_hash, pos.side, pos.hand[BLACK], upl, wm);
                 return {0, INF_PN, wm};
             }
             if (cur_dn == 0) {
@@ -3523,8 +3650,345 @@ private:
                                 ch.best_move.from(), ch.best_move.to(),
                                 ch.best_move.moved_pt(), moves[j].drop_pt(),
                                 ch.best_move.is_promo());
-                            btt_store(c_fkey[j], child_pl, 0, INF_PN, adapted_cap, ST_PROVEN);
-                            bproof_store(c_hash[j], BLACK, c_hand[j], child_pl, adapted_cap);
+                            if (btt_store(c_fkey[j], child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
+                                bproof_store(c_hash[j], BLACK, c_hand[j], child_pl, adapted_cap);
+                        }
+                    }
+                }
+            }
+        }
+        return {1, 1, Move::none()};
+    }
+
+    BoundedOutcome solve_bounded_parallel(const Position& root_pos, int target_plies, int num_threads) {
+        btt_thread_safe_ = true;
+        struct SharedControl {
+            alignas(128) std::atomic<bool> stop_flag{false};
+            alignas(128) std::atomic<uint64_t> total_nodes{0};
+        } ctrl;
+        ctrl.total_nodes.store(stats_.nodes, std::memory_order_relaxed);
+        struct alignas(128) AlignedStats {
+            SolveStats s{};
+        };
+        std::mutex res_mtx;
+        BoundedOutcome final_out{1, 1, Move::none()};
+        bool solved = false;
+
+        struct WorkerArg {
+            DfPnSolver* self;
+            const Position* root_pos;
+            int target_plies;
+            int tid;
+            SolveStats* out_stats;
+            std::mutex* res_mtx;
+            BoundedOutcome* final_out;
+            bool* solved;
+            std::atomic<bool>* stop_flag;
+            std::atomic<uint64_t>* total_nodes;
+        };
+
+        auto worker_entry = [](void* raw) -> void* {
+#if defined(__APPLE__)
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+            auto* a = static_cast<WorkerArg*>(raw);
+            Position lpos = *(a->root_pos);
+            SolveStats lst{};
+            bool labort = false;
+            BoundedOutcome out = a->self->mid_bounded_worker(
+                lpos, INF_PN - 1, INF_PN - 1, a->target_plies, 0,
+                a->tid, lst, labort, *(a->stop_flag), *(a->total_nodes));
+            *(a->out_stats) = lst;
+            if (out.pn == 0 || (out.dn == 0 && !labort)) {
+                std::lock_guard<std::mutex> lk(*(a->res_mtx));
+                if (!*(a->solved)) {
+                    *(a->solved) = true;
+                    *(a->final_out) = out;
+                    a->stop_flag->store(true, std::memory_order_relaxed);
+                }
+            }
+            return nullptr;
+        };
+
+        std::vector<AlignedStats> worker_stats(static_cast<size_t>(num_threads));
+        std::vector<WorkerArg> args(static_cast<size_t>(num_threads));
+        std::vector<pthread_t> pthreads(static_cast<size_t>(num_threads));
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 16u * 1024u * 1024u);
+#if defined(__APPLE__)
+        pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+
+        for (int t = 0; t < num_threads; ++t) {
+            args[static_cast<size_t>(t)] = WorkerArg{
+                this, &root_pos, target_plies, t, &worker_stats[static_cast<size_t>(t)].s,
+                &res_mtx, &final_out, &solved, &ctrl.stop_flag, &ctrl.total_nodes
+            };
+            pthread_create(&pthreads[static_cast<size_t>(t)], &attr, worker_entry, &args[static_cast<size_t>(t)]);
+        }
+        pthread_attr_destroy(&attr);
+        for (int t = 0; t < num_threads; ++t) {
+            pthread_join(pthreads[static_cast<size_t>(t)], nullptr);
+        }
+        btt_thread_safe_ = false;
+
+        for (const auto& ws : worker_stats) {
+            stats_.nodes += ws.s.nodes;
+            stats_.tt_hits += ws.s.tt_hits;
+            stats_.mate1_hits += ws.s.mate1_hits;
+            stats_.mudaai_skips += ws.s.mudaai_skips;
+        }
+        if (!solved && ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
+            aborted_ = true;
+        }
+        return final_out;
+    }
+
+    BoundedOutcome mid_bounded_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left, int depth,
+                                      int tid, SolveStats& lst, bool& labort,
+                                      std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes) {
+        if (labort || stop_flag.load(std::memory_order_relaxed)) {
+            labort = true;
+            return {1, 1, Move::none()};
+        }
+        lst.nodes++;
+        if ((lst.nodes & 1023u) == 0) {
+            if (total_nodes.fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
+                labort = true;
+                stop_flag.store(true, std::memory_order_relaxed);
+                return {1, 1, Move::none()};
+            }
+        }
+
+        const bool is_or = (pos.side == BLACK);
+        if (plies_left <= 0) {
+            if (is_or) return {INF_PN, 0, Move::none()};
+            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none()}
+                                              : BoundedOutcome{0, INF_PN, Move::none()};
+        }
+
+        const uint64_t fkey = bounded_key(pos);
+        const uint16_t upl = static_cast<uint16_t>(plies_left);
+        BoundedOutcome cached;
+        if (btt_probe(fkey, upl, cached)) {
+            if (cached.pn == 0 || cached.dn == 0) {
+                lst.tt_hits++;
+                return cached;
+            }
+        } else if (bproof_probe(pos.board_hash, pos.side, pos.hand[BLACK], upl, cached)) {
+            lst.tt_hits++;
+            return cached;
+        }
+
+        // Cross-layer pruning from read-only main df-pn TT: globally disproven => disproven for any bound
+        auto main_lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+        if (main_lr.found && main_lr.status == ST_DISPROVEN) {
+            btt_store(fkey, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
+            return {INF_PN, 0, Move::none()};
+        }
+
+        MoveList moves;
+        if (is_or) {
+            pos.generate_checks(moves);
+            for (Move m : moves) {
+                pos.do_move(m);
+                bool mated = !pos.has_any_evasion(WHITE);
+                pos.undo_move(m);
+                if (mated) {
+                    lst.mate1_hits++;
+                    if (btt_store(fkey, 1, 0, INF_PN, m, ST_PROVEN))
+                        bproof_store(pos.board_hash, BLACK, pos.hand[BLACK], 1, m);
+                    return {0, INF_PN, m};
+                }
+            }
+            if (plies_left <= 1) {
+                btt_store(fkey, 1, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                return {INF_PN, 0, Move::none()};
+            }
+        } else {
+            pos.generate_evasions(moves);
+            if (moves.empty()) {
+                if (btt_store(fkey, 0, 0, INF_PN, Move::none(), ST_PROVEN))
+                    bproof_store(pos.board_hash, WHITE, pos.hand[BLACK], 0, Move::none());
+                return {0, INF_PN, Move::none()};
+            }
+        }
+
+        if (moves.empty()) {
+            btt_store(fkey, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
+            return {INF_PN, 0, Move::none()};
+        }
+
+        const size_t n = moves.size();
+        uint32_t c_pn[MoveList::CAP];
+        uint32_t c_dn[MoveList::CAP];
+        const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
+        const Color child_side = opp(pos.side);
+        const uint64_t side_xor = (child_side == WHITE) ? 0xD6E8FEB86659FD93ULL : 0ULL;
+
+        uint64_t c_hash[MoveList::CAP];
+        Hand c_hand[MoveList::CAP];
+        uint64_t c_fkey[MoveList::CAP];
+        for (size_t i = 0; i < n; ++i) {
+            c_hash[i] = pos.child_board_hash(moves[i]);
+            c_hand[i] = pos.child_black_hand(moves[i]);
+            c_fkey[i] = full_state_key(c_hash[i], c_hand[i]) ^ side_xor;
+            __builtin_prefetch(&btt_[c_fkey[i] & BTT_MASK], 0, 1);
+            tt_.prefetch(c_hash[i]);
+        }
+
+        for (size_t i = 0; i < n; ++i) {
+            BoundedOutcome co;
+            if (btt_probe(c_fkey[i], child_pl, co)) {
+                c_pn[i] = co.pn;
+                c_dn[i] = co.dn;
+            } else {
+                auto lr = tt_.probe(c_hash[i], c_hand[i]);
+                if (lr.found && lr.status == ST_DISPROVEN) {
+                    c_pn[i] = INF_PN;
+                    c_dn[i] = 0;
+                } else {
+                    auto init = initial_pndn(pos, moves[i]);
+                    if (is_or && main_lr.found && main_lr.best_move == moves[i]) {
+                        c_pn[i] = 1;
+                        c_dn[i] = init.second;
+                    } else {
+                        c_pn[i] = init.first;
+                        c_dn[i] = init.second;
+                    }
+                }
+            }
+        }
+
+        const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
+        Move best_move = moves[0];
+        static constexpr uint32_t HYST_SHIFT[4] = {3, 2, 1, 4};
+        const uint32_t hshift = HYST_SHIFT[tid & 3];
+        uint32_t iter = 0;
+
+        while (!labort && !stop_flag.load(std::memory_order_relaxed)) {
+            // Periodic cooperative BTT refresh (lock-free seqlock probe)
+            if ((++iter & 7u) == 0) {
+                BoundedOutcome self_co;
+                if (btt_probe(fkey, upl, self_co)) {
+                    if (self_co.pn == 0 || self_co.dn == 0) {
+                        lst.tt_hits++;
+                        return self_co;
+                    }
+                }
+                for (size_t i = 0; i < n; ++i) {
+                    if (c_pn[i] == 0 || c_dn[i] == 0) continue;
+                    BoundedOutcome co;
+                    if (btt_probe(c_fkey[i], child_pl, co)) {
+                        c_pn[i] = co.pn;
+                        c_dn[i] = co.dn;
+                        if (co.pn == 0 || co.dn == 0) lst.tt_hits++;
+                    }
+                }
+            }
+
+            uint32_t cur_pn = 0, cur_dn = 0;
+            size_t best_idx = 0, second_idx = 0;
+            uint32_t min1 = INF_PN, min2 = INF_PN;
+
+            if (is_or) {
+                auto sc = scan_min2_and_sum(c_pn, c_dn, n);
+                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx; second_idx = sc.second_idx;
+                cur_pn = min1; cur_dn = sc.sum;
+            } else {
+                auto sc = scan_min2_and_sum(c_dn, c_pn, n);
+                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx; second_idx = sc.second_idx;
+                cur_dn = min1; cur_pn = sc.sum;
+            }
+
+            best_move = moves[best_idx];
+
+            if (cur_pn == 0) {
+                Move wm = is_or ? best_move : Move::none();
+                if (btt_store(fkey, upl, 0, INF_PN, wm, ST_PROVEN))
+                    bproof_store(pos.board_hash, pos.side, pos.hand[BLACK], upl, wm);
+                return {0, INF_PN, wm};
+            }
+            if (cur_dn == 0) {
+                btt_store(fkey, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                return {INF_PN, 0, Move::none()};
+            }
+            if (cur_pn >= th_pn || cur_dn >= th_dn) {
+                btt_store(fkey, upl, cur_pn, cur_dn, best_move, ST_WORKING);
+                return {cur_pn, cur_dn, best_move};
+            }
+
+            // Bounded shallow-depth portfolio diversification for non-zero workers
+            size_t pick = best_idx;
+            if (tid > 0 && depth <= 6 && n > 1 && min2 < INF_PN) {
+                const uint32_t bound = sat_add(min1, std::max<uint32_t>(4u, min1));
+                if (tid >= 2 && n > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
+                    const uint32_t* arr = is_or ? c_pn : c_dn;
+                    uint32_t min3 = INF_PN;
+                    size_t third_idx = best_idx;
+                    for (size_t i = 0; i < n; ++i) {
+                        if (i == best_idx || i == second_idx) continue;
+                        if (arr[i] < min3) { min3 = arr[i]; third_idx = i; }
+                    }
+                    if (min3 < INF_PN && min3 <= bound) pick = third_idx;
+                } else if (min2 <= bound &&
+                           ((iter + static_cast<uint32_t>(depth * 3 + tid)) % static_cast<uint32_t>(3 + (tid & 3)) == 0)) {
+                    pick = second_idx;
+                }
+            }
+
+            uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 >> hshift));
+            uint32_t child_th_pn, child_th_dn;
+            if (is_or) {
+                child_th_pn = std::min(th_pn, (pick == best_idx) ? next_th : sat_add(c_pn[pick], std::max<uint32_t>(1u, c_pn[pick] >> 2)));
+                child_th_dn = (th_dn >= INF_PN) ? INF_PN : sat_add(th_dn - cur_dn, c_dn[pick]);
+            } else {
+                child_th_pn = (th_pn >= INF_PN) ? INF_PN : sat_add(th_pn - cur_pn, c_pn[pick]);
+                child_th_dn = std::min(th_dn, (pick == best_idx) ? next_th : sat_add(c_dn[pick], std::max<uint32_t>(1u, c_dn[pick] >> 2)));
+            }
+
+            pos.do_move(moves[pick]);
+            BoundedOutcome ch = mid_bounded_worker(pos, child_th_pn, child_th_dn, plies_left - 1, depth + 1,
+                                                   tid, lst, labort, stop_flag, total_nodes);
+            pos.undo_move(moves[pick]);
+
+            c_pn[pick] = ch.pn;
+            c_dn[pick] = ch.dn;
+
+            // Sound 2-ply Muda-ai dominance skipping at WHITE drop-interposition nodes
+            if (!is_or && single_king && ch.pn == 0 && moves[pick].is_drop() &&
+                !ch.best_move.is_none() && !ch.best_move.is_drop() &&
+                ch.best_move.to() == moves[pick].to() && plies_left >= 2) {
+                Square drop_sq = moves[pick].to();
+                pos.do_move(moves[pick]);
+                pos.do_move(ch.best_move);
+                bool immediate_mate = !pos.has_any_evasion(WHITE);
+                bool dom_proven = immediate_mate;
+                if (!dom_proven && plies_left >= 3) {
+                    uint64_t bhash_after = pos.board_hash;
+                    uint64_t parent_hand_key = full_state_key(bhash_after, c_hand[pick]) ^ 0xD6E8FEB86659FD93ULL;
+                    BoundedOutcome after_co;
+                    if (btt_probe(parent_hand_key, static_cast<uint16_t>(plies_left - 2), after_co) &&
+                        after_co.pn == 0) {
+                        dom_proven = true;
+                    }
+                }
+                pos.undo_move(ch.best_move);
+                pos.undo_move(moves[pick]);
+                if (dom_proven) {
+                    for (size_t j = 0; j < n; ++j) {
+                        if (j == pick || c_pn[j] == 0) continue;
+                        if (moves[j].is_drop() && moves[j].to() == drop_sq) {
+                            c_pn[j] = 0;
+                            c_dn[j] = INF_PN;
+                            lst.mudaai_skips++;
+                            Move adapted_cap = Move::make_move(
+                                ch.best_move.from(), ch.best_move.to(),
+                                ch.best_move.moved_pt(), moves[j].drop_pt(),
+                                ch.best_move.is_promo());
+                            if (btt_store(c_fkey[j], child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
+                                bproof_store(c_hash[j], BLACK, c_hand[j], child_pl, adapted_cap);
                         }
                     }
                 }

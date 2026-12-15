@@ -1,0 +1,429 @@
+{
+  "schema_version": "kagero.stage2b_mutant_registry.v1",
+  "aligned_spec_commit": "b4d88dc8be74c35c0d031b3e0f5e3eceb0409e25",
+  "total_mutants": 35,
+  "satbound_ruling_distinguishers": {
+    "missing_not_mated_guard_only": "NAT-BE-01 (IsMated=true at depth 1, lb=1, d=1 -> INVALID under BOTH Option 1 and Option 2)",
+    "threshold_offset_d_vs_d_plus_1_only": "NAT-BE-02 (IsMated=false at depth 1, lb=1, d=1 -> VALID under Option 1 [lb>=d], INVALID under Option 2 [lb>=d+1])"
+  },
+  "mutants": [
+    {
+      "mutant_id": "M01_SKIP_UCHIFUZUME",
+      "category": "1_legal_moves",
+      "killer_cases": [
+        "ADV-02A",
+        "ADV-07C"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "ILLEGAL_MOVE",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M01_SKIP_SELF_CHECK",
+      "category": "1_legal_moves",
+      "killer_cases": [
+        "ADV-02A",
+        "ADV-07C",
+        "ADV-07D"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "ILLEGAL_MOVE",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M01_SKIP_CHECK_OBLIGATION",
+      "category": "1_legal_moves",
+      "killer_cases": [
+        "ADV-02F"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "ILLEGAL_MOVE",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M02_SKIP_MISSING_EVASION",
+      "category": "2_and_branch",
+      "killer_cases": [
+        "ADV-01A",
+        "ADV-01B"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MISSING_BRANCH",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M02_SKIP_MISSING_CHECK",
+      "category": "2_and_branch",
+      "killer_cases": [
+        "ADV-01C"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MISSING_BRANCH",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M02_ALLOW_DUP_BRANCH",
+      "category": "2_and_branch",
+      "killer_cases": [
+        "ADV-01D"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "EXTRA_OR_DUPLICATE_BRANCH",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M02_ALLOW_EMPTY_ATTACK_ALL",
+      "category": "2_and_branch",
+      "killer_cases": [
+        "ADV-01E"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MISSING_BRANCH",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M03_SKIP_PIECE_CONSERVATION",
+      "category": "3_hand_conservation",
+      "killer_cases": [
+        "ADV-11J"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M04_SKIP_MATE_REVISIT",
+      "category": "4_history",
+      "killer_cases": [
+        "ADV-05A",
+        "ADV-05D",
+        "ADV-05E"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "HISTORY_REVISIT",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M04_IGNORE_PREFIX_HIST",
+      "category": "4_history",
+      "killer_cases": [
+        "ADV-05D",
+        "ADV-05E"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "HISTORY_REVISIT",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M04_SKIP_PATH_DEP_CHECK",
+      "category": "4_history",
+      "killer_cases": [
+        "ADV-05B",
+        "ADV-05C",
+        "ADV-05G"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "PATH_DEPENDENT_SHARING",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M05_SKIP_CYCLE_MATE",
+      "category": "5_dag_cycle",
+      "killer_cases": [
+        "ADV-09A"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "CYCLE_DETECTED",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M05_SKIP_CYCLE_LB",
+      "category": "5_dag_cycle",
+      "killer_cases": [
+        "ADV-09B"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "CYCLE_DETECTED",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M05_SKIP_UNREACHABLE",
+      "category": "5_dag_cycle",
+      "killer_cases": [
+        "ADV-09C"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "UNREACHABLE_NODE",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M06_BOARD_ONLY_KEY",
+      "category": "6_tt_reuse",
+      "killer_cases": [
+        "ADV-04A",
+        "ADV-05D",
+        "ADV-06C",
+        "ADV-06D"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "STATE_MISMATCH",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M06_SKIP_STATE_MISMATCH",
+      "category": "6_tt_reuse",
+      "killer_cases": [
+        "ADV-04A",
+        "ADV-04B",
+        "ADV-04D",
+        "ADV-06D",
+        "ADV-06E"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "STATE_MISMATCH",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M06_INFERIOR_HAND_AS_REP",
+      "category": "6_tt_reuse",
+      "killer_cases": [
+        "ADV-06C"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "INVALID_TERMINAL",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M07_ALLOW_OVERFLOW_U32",
+      "category": "7_integer_overflow",
+      "killer_cases": [
+        "ADV-11H"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M07_ALLOW_NEGATIVE_BOUND",
+      "category": "7_integer_overflow",
+      "killer_cases": [
+        "ADV-11I"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M08_SKIP_UB_CHECK",
+      "category": "8_bounds_shortest",
+      "killer_cases": [
+        "ADV-04C",
+        "ADV-08A"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "BOUND_VIOLATION",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M08_SKIP_LB_CHECK",
+      "category": "8_bounds_shortest",
+      "killer_cases": [
+        "ADV-08C",
+        "ADV-08D"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "BOUND_VIOLATION",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M09_IGNORE_VERSION",
+      "category": "9_cert_acceptance",
+      "killer_cases": [
+        "ADV-11A",
+        "NAT-07"
+      ],
+      "expected_status": "UNKNOWN",
+      "expected_failure_kind": "UNSUPPORTED_FORMAT_VERSION",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M09_IGNORE_CLAIM",
+      "category": "9_cert_acceptance",
+      "killer_cases": [
+        "ADV-11B"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M09_IGNORE_KING_MODE",
+      "category": "9_cert_acceptance",
+      "killer_cases": [
+        "ADV-11C"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M09_ALLOW_FORBIDDEN_KIND",
+      "category": "9_cert_acceptance",
+      "killer_cases": [
+        "ADV-03A",
+        "ADV-03B",
+        "ADV-10E",
+        "ADV-11E"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "FORBIDDEN_NODE_KIND",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M09_IGNORE_DUP_NODE_ID",
+      "category": "9_cert_acceptance",
+      "killer_cases": [
+        "ADV-11G"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "NODE_ID_OUT_OF_RANGE",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M09_IGNORE_BUDGET",
+      "category": "9_cert_acceptance",
+      "killer_cases": [
+        "ADV-10A",
+        "ADV-10B",
+        "ADV-10C",
+        "ADV-10D"
+      ],
+      "expected_status": "UNKNOWN",
+      "expected_failure_kind": "VERIFY_NODE_LIMIT",
+      "reference_status": "KILLED_REF",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M10_SKIP_BE_NOT_MATED",
+      "category": "10_bound_exhausted_terminal",
+      "killer_cases": [
+        "NAT-BE-01"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "INVALID_TERMINAL",
+      "reference_status": "READY_NATIVE_DIRECT",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M10_SKIP_BE_TERM_ORDER",
+      "category": "10_bound_exhausted_terminal",
+      "killer_cases": [
+        "NAT-BE-01",
+        "ADV-01E"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "INVALID_TERMINAL",
+      "reference_status": "READY_NATIVE_DIRECT",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M11_SKIP_EVAL_ORDER_VER_FIRST",
+      "category": "11_eval_order_strict_schema",
+      "killer_cases": [
+        "NAT-07"
+      ],
+      "expected_status": "UNKNOWN",
+      "expected_failure_kind": "UNSUPPORTED_FORMAT_VERSION",
+      "reference_status": "READY_NATIVE_DIRECT",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M11_SKIP_UNKNOWN_FIELD_REJECT",
+      "category": "11_eval_order_strict_schema",
+      "killer_cases": [
+        "NAT-04"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "reference_status": "READY_NATIVE_DIRECT",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M12_SKIP_CORE_V1_EMPTY_HIST",
+      "category": "12_history_profile",
+      "killer_cases": [
+        "REG-P2-01a",
+        "REG-P2-01b"
+      ],
+      "expected_status": "UNKNOWN",
+      "expected_failure_kind": "UNSUPPORTED_PROFILE",
+      "reference_status": "READY_CPP_STAGE2A",
+      "iut_status": "FAILING_ON_D93FDC5"
+    },
+    {
+      "mutant_id": "M12_CONFLATE_PSTART_ATTACKER",
+      "category": "12_history_profile",
+      "killer_cases": [
+        "REG-P2-02a",
+        "REG-P2-02b",
+        "MAT-09..16"
+      ],
+      "expected_status": "VALID",
+      "expected_failure_kind": "NONE",
+      "reference_status": "READY_CPP_STAGE2A",
+      "iut_status": "FAILING_ON_D93FDC5"
+    },
+    {
+      "mutant_id": "M13_ALLOW_MISSING_HEADER_FIELDS",
+      "category": "13_native_schema_dag",
+      "killer_cases": [
+        "NAT-02",
+        "NAT-03",
+        "NAT-05"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "reference_status": "READY_NATIVE_DIRECT",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    },
+    {
+      "mutant_id": "M13_ALLOW_MALFORMED_DAG_OR_JSON",
+      "category": "13_native_schema_dag",
+      "killer_cases": [
+        "NAT-08",
+        "ADV-11D",
+        "ADV-11G"
+      ],
+      "expected_status": "INVALID",
+      "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
+      "reference_status": "READY_NATIVE_DIRECT",
+      "iut_status": "PENDING_STAGE2B_IUT"
+    }
+  ]
+}

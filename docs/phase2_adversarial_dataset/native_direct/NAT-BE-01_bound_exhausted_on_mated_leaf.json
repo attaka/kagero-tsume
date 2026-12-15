@@ -23,16 +23,28 @@
         "path_dependent": false,
         "edges": [
           {
+            "move": "2c2b",
+            "child": 1
+          },
+          {
+            "move": "2c2b+",
+            "child": 2
+          },
+          {
+            "move": "G*1b",
+            "child": 3
+          },
+          {
             "move": "G*2b",
-            "to": 1
+            "child": 4
           },
           {
             "move": "G*3a",
-            "to": 2
+            "child": 5
           },
           {
             "move": "G*3b",
-            "to": 3
+            "child": 6
           }
         ]
       },
@@ -50,6 +62,24 @@
       },
       {
         "id": 3,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 4,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 5,
+        "kind": "bound_exhausted",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 6,
         "kind": "bound_exhausted",
         "path_dependent": false,
         "edges": []

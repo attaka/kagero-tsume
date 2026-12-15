@@ -2,7 +2,7 @@
   "schema_version": "kagero.native_direct_gate.v1",
   "aligned_spec_commit": "b4d88dc8be74c35c0d031b3e0f5e3eceb0409e25",
   "policy": "STRICT_NATIVE_DIRECT_NO_COMPAT_ADAPTER",
-  "total_cases": 9,
+  "total_cases": 10,
   "cases": [
     {
       "case_id": "NAT-01",
@@ -84,6 +84,17 @@
       "expected_failure_kind": "MALFORMED_HEADER_OR_SFEN",
       "expected_cli_exit_code": 1,
       "description": "切断JSON生入力に対するパーサ耐性直接確認"
+    },
+    {
+      "case_id": "NAT-BE-02",
+      "file": "NAT-BE-02_bound_exhausted_non_mated_d1.json",
+      "input_mode": "native_direct_no_adapter",
+      "expected_status": "VALID",
+      "expected_status_if_ruling_d_plus_1": "INVALID",
+      "expected_failure_kind": "NONE",
+      "expected_failure_kind_if_ruling_d_plus_1": "BOUND_VIOLATION",
+      "expected_cli_exit_code": 0,
+      "description": "非詰み1手先BOUND_EXHAUSTED(lb=Finite(1), d=1): 閾値差(d vs d+1)と非詰み検査欠落(NAT-BE-01)を独立識別する境界ケース"
     }
   ]
 }

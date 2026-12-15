@@ -2461,4 +2461,334 @@ end Task71To75Obligations
 #print axioms thm_74_global_bundle_nonvacuous
 #print axioms thm_75_unknown_not_defect_free
 
+section Task76To80Formalization
+
+/-- TASK-76: Parsed SFEN input domain separating board, attacker hand, explicit defender hand, and turn. -/
+@[ext]
+structure ParsedSfenInput where
+  board : Fin 81 → Nat
+  atkHand : Fin 8 → Nat
+  defHand : Fin 8 → Nat
+  turn : Turn
+
+def pre03aMapKey (total : Fin 8 → Nat) (boardCount : (Fin 81 → Nat) → Fin 8 → Nat)
+    (inp : ParsedSfenInput) : BoardKeySpec where
+  board := inp.board
+  blackHand := inp.atkHand
+  whiteHand i := if i.val = 0 then 0 else total i - boardCount inp.board i - inp.atkHand i
+  turn := inp.turn
+
+def strictMapKey (inp : ParsedSfenInput) : BoardKeySpec where
+  board := inp.board
+  blackHand := inp.atkHand
+  whiteHand := inp.defHand
+  turn := inp.turn
+
+def serializeStrictKey (k : BoardKeySpec) : ParsedSfenInput where
+  board := k.board
+  atkHand := k.blackHand
+  defHand := k.whiteHand
+  turn := k.turn
+
+/-- TASK-76: Exact iff condition for two distinct inputs collapsing to the same ExactBoardKey under PRE-03a. -/
+theorem thm_76_sfen_collision_iff (total : Fin 8 → Nat)
+    (boardCount : (Fin 81 → Nat) → Fin 8 → Nat) (inp1 inp2 : ParsedSfenInput) :
+    pre03aMapKey total boardCount inp1 = pre03aMapKey total boardCount inp2 ↔
+      inp1.board = inp2.board ∧ inp1.atkHand = inp2.atkHand ∧ inp1.turn = inp2.turn := by
+  constructor
+  · intro h
+    refine ⟨?_, ?_, ?_⟩
+    · funext i; exact congrFun (congrArg BoardKeySpec.board h) i
+    · funext i; exact congrFun (congrArg BoardKeySpec.blackHand h) i
+    · exact congrArg BoardKeySpec.turn h
+  · rintro ⟨hb, ha, ht⟩
+    ext i
+    · exact congrFun hb i
+    · exact congrFun ha i
+    · simp only [pre03aMapKey, hb, ha]
+    · exact ht
+
+/-- TASK-76: Strict SFEN round-trip and injectivity (root-position binding guarantee). -/
+theorem thm_76_strict_roundtrip (k : BoardKeySpec) :
+    strictMapKey (serializeStrictKey k) = k := by
+  ext i <;> rfl
+
+theorem thm_76_strict_injective (inp1 inp2 : ParsedSfenInput) :
+    strictMapKey inp1 = strictMapKey inp2 ↔ inp1 = inp2 := by
+  constructor
+  · intro h
+    ext i
+    · exact congrFun (congrArg BoardKeySpec.board h) i
+    · exact congrFun (congrArg BoardKeySpec.blackHand h) i
+    · exact congrFun (congrArg BoardKeySpec.whiteHand h) i
+    · exact congrArg BoardKeySpec.turn h
+  · intro h; subst h; rfl
+
+/-- TASK-78: Multi-ply (3-ply), defender-branching (`1 -> [2, 3]`), non-empty mudaai reduction chain
+    witness for `GlobalSolverBundle`.
+    - `0` (atk) -> `1` (def, in check)
+    - `1` (def) -> `2` (atk, e.g. king move/capture), `3` (atk, e.g. interposition)
+    - `2` (atk) -> `4` (mated), `3` (atk) -> `4` (mated)
+    - `p0 = unitCost3`: all edges cost 1 (`ExactPrice = 3`).
+    - `p1 = red13Cost`: reduces `(1, 3)` to 0 while `(1, 2)` remains 1 (`ExactPrice` preserved at every node). -/
+def mate3BranchBridge : ShogiRulesetBridge Nat Nat where
+  turn n := if n = 0 ∨ n = 2 ∨ n = 3 then Turn.atk else Turn.def
+  isInCheck n t := decide ((n = 1 ∨ n = 4) ∧ t = Turn.def)
+  legalChecks n := match n with
+    | 0 => [1]
+    | 2 => [4]
+    | 3 => [4]
+    | _ => []
+  legalEvasions n := if n = 1 then [2, 3] else []
+  applyMove _ m := m
+
+def unitCost3 : Nat → Nat → Nat := fun _ _ => 1
+def red13Cost : Nat → Nat → Nat := fun x y => if x = 1 ∧ y = 3 then 0 else 1
+
+theorem mate3_p1_preserves :
+    ∀ s b, (∃ h, PriceWins mate3BranchBridge.toGame red13Cost h b s) ↔
+           (∃ h, PriceWins mate3BranchBridge.toGame unitCost3 h b s) := by
+  apply thm_27_global_value_preservation mate3BranchBridge.toGame (u := 1)
+  · intro x y; by_cases h : x = 1 ∧ y = 3 <;> simp [red13Cost, unitCost3, h]
+  · intro x y hne
+    have hnot : ¬(x = 1 ∧ y = 3) := fun hc => hne hc.1
+    simp [red13Cost, unitCost3, hnot]
+  · intro b ⟨h, hw⟩
+    cases hw with
+    | mated _ hm => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hm
+    | atk hatk _ _ _ => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hatk
+    | @defender h' _ _ _ _ _ hcap hall =>
+        have h2_mem : (2 : Nat) ∈ mate3BranchBridge.toGame.succ 1 := by
+          simp [mate3BranchBridge, ShogiRulesetBridge.toGame]
+        have hc2 : red13Cost 1 2 ≤ b := hcap 2 h2_mem
+        have hb1 : 1 ≤ b := by simpa [red13Cost] using hc2
+        have hw2 : PriceWins mate3BranchBridge.toGame red13Cost h' (b - 1) 2 := by
+          simpa [red13Cost] using hall 2 h2_mem
+        cases hw2 with
+        | mated ht _ => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at ht
+        | @atk _ _ k _ q _ hmem hq hcost =>
+            have hq4 : q = 4 := by simpa [mate3BranchBridge, ShogiRulesetBridge.toGame] using hmem
+            subst hq4
+            have hcost1 : 1 + k ≤ b - 1 := by simpa [red13Cost] using hcost
+            have hb2 : 2 ≤ b := by omega
+            refine ⟨2, PriceWins.defender rfl (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+              ⟨2, h2_mem⟩ (fun q hq => by simp [unitCost3]; omega) (fun q hq => ?_)⟩
+            have hq23 : q = 2 ∨ q = 3 := by
+              simpa [mate3BranchBridge, ShogiRulesetBridge.toGame] using hq
+            rcases hq23 with rfl | rfl
+            · exact PriceWins.atk (k := 0) (q := 4)
+                (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+                (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+                (PriceWins.mated rfl (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame]))
+                (by simp [unitCost3]; omega)
+            · exact PriceWins.atk (k := 0) (q := 4)
+                (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+                (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+                (PriceWins.mated rfl (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame]))
+                (by simp [unitCost3]; omega)
+        | defender hdef _ _ _ _ => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hdef
+
+theorem thm_78_multipath_bundle_nonvacuous :
+    Nonempty (GlobalSolverBundle mate3BranchBridge mate3BranchBridge (fun a b => a = b)
+      0 0 3 2 unitCost3 [red13Cost] 3 2 1) := by
+  have h1_wpos : WPos mate3BranchBridge.toGame 2 1 := by
+    refine Or.inr (Or.inr ⟨rfl, fun q hq => ?_⟩)
+    have hq23 : q = 2 ∨ q = 3 := by
+      simpa [mate3BranchBridge, ShogiRulesetBridge.toGame] using hq
+    rcases hq23 with rfl | rfl
+    · exact Or.inr (Or.inl ⟨rfl, 4, by simp [mate3BranchBridge, ShogiRulesetBridge.toGame],
+        ⟨rfl, by simp [mate3BranchBridge, ShogiRulesetBridge.toGame]⟩⟩)
+    · exact Or.inr (Or.inl ⟨rfl, 4, by simp [mate3BranchBridge, ShogiRulesetBridge.toGame],
+        ⟨rfl, by simp [mate3BranchBridge, ShogiRulesetBridge.toGame]⟩⟩)
+  have h0_not2 : ¬ WPos mate3BranchBridge.toGame 2 0 := by
+    intro hw
+    rcases hw with hw1 | ⟨_, q, hq, hwq⟩ | ⟨hdef, _⟩
+    · rcases hw1 with hw0 | ⟨_, q, hq, hwq⟩ | ⟨hdef, _⟩
+      · rcases hw0 with ⟨ht, _⟩; simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at ht
+      · have hq1 : q = 1 := by simpa [mate3BranchBridge, ShogiRulesetBridge.toGame] using hq
+        subst hq1
+        rcases hwq with ⟨_, hm⟩; simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hm
+      · simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hdef
+    · have hq1 : q = 1 := by simpa [mate3BranchBridge, ShogiRulesetBridge.toGame] using hq
+      subst hq1
+      rcases hwq with hw0 | ⟨hatk, _⟩ | ⟨_, hall⟩
+      · rcases hw0 with ⟨_, hm⟩; simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hm
+      · simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hatk
+      · have h2 := hall 2 (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+        rcases h2 with ⟨ht, _⟩; simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at ht
+    · simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hdef
+  refine ⟨{
+    bridge := ?_
+    rel := rfl
+    upper_mate := Or.inr (Or.inl ⟨rfl, 1, by simp [mate3BranchBridge, ShogiRulesetBridge.toGame], h1_wpos⟩)
+    lb_tree := LBTree.attackAll 0 [LBTree.defendChoice 1 (LBTree.boundExhausted 2)]
+    lb_pos := rfl
+    lb_valid := ?_
+    lb_bound := by simp [lbVal, lbFold, add1Bound, minBound, leOptNat]
+    mudaai_chain := ⟨mate3_p1_preserves, trivial⟩
+    mudaai_exact := ?_
+    sakui_short := ?_
+    sakui_cook := ?_
+  }⟩
+  · refine ⟨fun _ _ h => by subst h; rfl, fun _ _ h => by subst h; rfl, ?_, ?_, ?_, ?_⟩
+    · intro s1 s2 h _ m1 hm1; subst h; exact ⟨m1, hm1, rfl⟩
+    · intro s1 s2 h _ m2 hm2; subst h; exact ⟨m2, hm2, rfl⟩
+    · intro s1 s2 h _ m1 hm1; subst h; exact ⟨m1, hm1, rfl⟩
+    · intro s1 s2 h _ m2 hm2; subst h; exact ⟨m2, hm2, rfl⟩
+  · simp only [ValidLBTree, mate3BranchBridge, ShogiRulesetBridge.toGame]
+    refine ⟨rfl, ?_, ?_⟩
+    · intro q hq; simp at hq; subst hq
+      exact ⟨LBTree.defendChoice 1 (LBTree.boundExhausted 2), by simp, rfl⟩
+    · intro c hc; simp at hc; subst hc
+      simp only [ValidLBTree, LBTree.pos]
+      exact ⟨rfl, rfl, by simp, Or.inl rfl⟩
+  · refine ⟨⟨3, PriceWins.atk (k := 2) (q := 1) rfl (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+      (PriceWins.defender rfl (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+        ⟨2, by simp [mate3BranchBridge, ShogiRulesetBridge.toGame]⟩
+        (fun q hq => by
+          have hq23 : q = 2 ∨ q = 3 := by simpa [mate3BranchBridge, ShogiRulesetBridge.toGame] using hq
+          rcases hq23 with rfl | rfl <;> simp [lastPrice, red13Cost])
+        (fun q hq => by
+          have hq23 : q = 2 ∨ q = 3 := by simpa [mate3BranchBridge, ShogiRulesetBridge.toGame] using hq
+          rcases hq23 with rfl | rfl
+          · exact PriceWins.atk (k := 0) (q := 4)
+              (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+              (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+              (PriceWins.mated rfl (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame]))
+              (by simp [lastPrice, red13Cost])
+          · exact PriceWins.atk (k := 0) (q := 4)
+              (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+              (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame])
+              (PriceWins.mated rfl (by simp [mate3BranchBridge, ShogiRulesetBridge.toGame]))
+              (by simp [lastPrice, red13Cost])))
+      (by simp [lastPrice, red13Cost])⟩, fun n hn h hw => ?_⟩
+    cases hw with
+    | mated ht _ => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at ht
+    | @atk _ _ k _ q _ hmem hq hcost =>
+        have hq1 : q = 1 := by simpa [mate3BranchBridge, ShogiRulesetBridge.toGame] using hmem
+        subst hq1
+        have hck : 1 + k ≤ n := by simpa [lastPrice, red13Cost] using hcost
+        cases hq with
+        | mated _ hm => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hm
+        | atk hatk _ _ _ => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hatk
+        | @defender _ _ _ _ _ _ hcap2 hall2 =>
+            have h2m : (2 : Nat) ∈ mate3BranchBridge.toGame.succ 1 := by
+              simp [mate3BranchBridge, ShogiRulesetBridge.toGame]
+            have hc2 : 1 ≤ k := by simpa [lastPrice, red13Cost] using hcap2 2 h2m
+            have hw2 := hall2 2 h2m
+            simp only [lastPrice, red13Cost] at hw2
+            cases hw2 with
+            | mated ht _ => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at ht
+            | @atk _ _ k2 _ q2 _ hmem2 _ hcost2 =>
+                have hq4 : q2 = 4 := by simpa [mate3BranchBridge, ShogiRulesetBridge.toGame] using hmem2
+                subst hq4
+                have hc4 : 1 + k2 ≤ k - 1 := by simpa [lastPrice, red13Cost] using hcost2
+                omega
+            | defender hdef _ _ _ _ => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hdef
+    | defender hdef _ _ _ _ => simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hdef
+  · refine ⟨Or.inr (Or.inl ⟨rfl, 1, by simp [mate3BranchBridge, ShogiRulesetBridge.toGame], h1_wpos⟩),
+      fun n hn => ?_⟩
+    have hn2 : n ≤ 2 := by omega
+    intro hwn
+    exact h0_not2 (wpos_mono mate3BranchBridge.toGame hn2 hwn)
+  · refine ⟨rfl, by simp [mate3BranchBridge, ShogiRulesetBridge.toGame], h1_wpos, fun m' hm' hne => ?_⟩
+    simp [mate3BranchBridge, ShogiRulesetBridge.toGame] at hm'
+    exact absurd hm' hne
+
+/-- TASK-79: Stage 2F Mudaai reduction step certificate and sequential chain soundness. -/
+structure MudaaiStepCert (Pos : Type) where
+  p_prev : Pos → Pos → Nat
+  p_next : Pos → Pos → Nat
+  u : Pos
+  w : Pos
+
+def ValidMudaaiStep {Pos : Type} (G : Game Pos) (st : MudaaiStepCert Pos) : Prop :=
+  (∀ x y, st.p_next x y ≤ st.p_prev x y) ∧
+  (∀ x y, x ≠ st.u → st.p_next x y = st.p_prev x y) ∧
+  (∀ b, (∃ h, PriceWins G st.p_next h b st.u) → (∃ h, PriceWins G st.p_prev h b st.u))
+
+def ValidMudaaiCertChain {Pos : Type} [DecidableEq Pos] (G : Game Pos)
+    (p0 : Pos → Pos → Nat) : List (MudaaiStepCert Pos) → Prop
+  | [] => True
+  | s :: ss =>
+      s.p_prev = p0 ∧
+      ValidMudaaiStep G s ∧
+      ValidMudaaiCertChain G s.p_next ss
+
+def mudaaiFinalPrice {Pos : Type} (p0 : Pos → Pos → Nat) :
+    List (MudaaiStepCert Pos) → (Pos → Pos → Nat)
+  | [] => p0
+  | s :: ss => mudaaiFinalPrice s.p_next ss
+
+theorem thm_79_mudaai_cert_soundness {Pos : Type} [DecidableEq Pos] (G : Game Pos)
+    (p0 : Pos → Pos → Nat) (steps : List (MudaaiStepCert Pos))
+    (hvalid : ValidMudaaiCertChain G p0 steps) :
+    ∀ s v, ExactPrice G (mudaaiFinalPrice p0 steps) s v ↔ ExactPrice G p0 s v := by
+  induction steps generalizing p0 with
+  | nil =>
+      intro s v; rfl
+  | cons st ss ih =>
+      rcases hvalid with ⟨hprev, hstep, htail⟩
+      rcases hstep with ⟨hle, hother, hlocal⟩
+      have hpres : ∀ s b, (∃ h, PriceWins G st.p_next h b s) ↔ (∃ h, PriceWins G p0 h b s) := by
+        rw [← hprev]
+        exact thm_27_global_value_preservation G hle hother hlocal
+      intro s v
+      have htail_iff := ih st.p_next htail s v
+      refine htail_iff.trans ?_
+      constructor
+      · intro ⟨hw, hmin⟩
+        refine ⟨(hpres s v).mp hw, fun n hn h hwn => ?_⟩
+        rcases (hpres s n).mpr ⟨h, hwn⟩ with ⟨h', hwn'⟩
+        exact hmin n hn h' hwn'
+      · intro ⟨hw, hmin⟩
+        refine ⟨(hpres s v).mpr hw, fun n hn h hwn => ?_⟩
+        rcases (hpres s n).mp ⟨h, hwn⟩ with ⟨h', hwn'⟩
+        exact hmin n hn h' hwn'
+
+theorem thm_79_mudaai_fail_closed (st : CertStatus) (sound : Prop)
+    (hnot : st ≠ .valid) : ¬ (st = .valid ∧ sound) :=
+  fun ⟨hv, _⟩ => hnot hv
+
+/-- TASK-80: Stage 2G Compositional Completeness Certificate & UNKNOWN Fail-Closed gate. -/
+structure CompletenessCertWitness {Pos : Type} (G : Game Pos)
+    (p0 p_mudaai : Pos → Pos → Nat) (root m_sakui m_rep : Pos)
+    (v_short v_mudaai : Nat) : Prop where
+  short_ok : ShortestPos G root (v_short + 1)
+  mudaai_pres : ∀ s v, ExactPrice G p_mudaai s v ↔ ExactPrice G p0 s v
+  mudaai_val : ExactPrice G p_mudaai root v_mudaai
+  cook_free_root : CookFreeAt G root v_short m_sakui
+  rep_in_sakui : m_rep = m_sakui
+
+theorem thm_80_completeness_composition {Pos : Type} (G : Game Pos)
+    {p0 p_mudaai : Pos → Pos → Nat} {root m_sakui m_rep : Pos}
+    {v_short v_mudaai : Nat}
+    (hw : CompletenessCertWitness G p0 p_mudaai root m_sakui m_rep v_short v_mudaai) :
+    (∀ n, ShortestPos G root n → n = v_short + 1) ∧
+    ExactPrice G p0 root v_mudaai ∧
+    (∀ m' ∈ G.succ root, WPos G v_short m' → m' = m_rep) := by
+  have hsakui := thm_48_sakui_bundle_soundness G hw.short_ok hw.cook_free_root
+  refine ⟨hsakui.1, (hw.mudaai_pres root v_mudaai).mp hw.mudaai_val, fun m' hm' hwm' => ?_⟩
+  rw [hw.rep_in_sakui]
+  exact hsakui.2 m' hm' hwm'
+
+theorem thm_80_unknown_layer_fail_closed (layers : List CertStatus)
+    (hunk : CertStatus.unknown ∈ layers) :
+    ¬ (∀ s ∈ layers, s = CertStatus.valid) := by
+  intro hall
+  have heq := hall CertStatus.unknown hunk
+  cases heq
+
+end Task76To80Formalization
+
+#print axioms thm_76_sfen_collision_iff
+#print axioms thm_76_strict_roundtrip
+#print axioms thm_76_strict_injective
+#print axioms mate3_p1_preserves
+#print axioms thm_78_multipath_bundle_nonvacuous
+#print axioms thm_79_mudaai_cert_soundness
+#print axioms thm_79_mudaai_fail_closed
+#print axioms thm_80_completeness_composition
+#print axioms thm_80_unknown_layer_fail_closed
+
 end KageroPhase2

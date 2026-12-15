@@ -901,6 +901,20 @@ struct Position {
         return false;
     }
 
+    // Double-king uchifuzume check for a pawn-drop interposition by `dropper` onto `to`.
+    // Zero-cost fast reject unless `king_sq[opp(dropper)]` sits directly ahead of `to`.
+    bool is_pawn_drop_mate_for(Color dropper, Square to) const {
+        Color target = opp(dropper);
+        Square tksq = king_sq[target];
+        if (tksq == SQ_NONE) return false;
+        int dy = (dropper == BLACK) ? -1 : 1;
+        if (sq_x(tksq) != sq_x(to) || sq_y(tksq) != sq_y(to) + dy) return false;
+        Position tmp = *this;
+        tmp.side = dropper;
+        tmp.do_move(Move::make_drop(PAWN, to));
+        return !tmp.has_any_evasion(target);
+    }
+
     bool has_any_evasion(Color defender) const {
         Square ksq = king_sq[defender];
         if (ksq == SQ_NONE) return false;
@@ -963,7 +977,10 @@ struct Position {
                     PieceType ptype = static_cast<PieceType>(pt);
                     if (hand_count(hand[defender], ptype) == 0) continue;
                     if (is_dead_square(defender, ptype, y)) continue;
-                    if (ptype == PAWN && has_unpromoted_pawn_on_file(defender, x)) continue;
+                    if (ptype == PAWN) {
+                        if (has_unpromoted_pawn_on_file(defender, x)) continue;
+                        if (is_pawn_drop_mate_for(defender, mid)) continue;
+                    }
                     return true;
                 }
                 for (int i = 0; i < g.knight_from_cnt[defender][mid]; ++i) {
@@ -1273,7 +1290,10 @@ struct Position {
                 for (PieceType pt : {PAWN, LANCE, KNIGHT, SILVER, GOLD, BISHOP, ROOK}) {
                     if (hand_count(hand[us], pt) == 0) continue;
                     if (is_dead_square(us, pt, y)) continue;
-                    if (pt == PAWN && has_unpromoted_pawn_on_file(us, x)) continue;
+                    if (pt == PAWN) {
+                        if (has_unpromoted_pawn_on_file(us, x)) continue;
+                        if (is_pawn_drop_mate_for(us, mid)) continue;
+                    }
                     out.push_back(Move::make_drop(pt, mid));
                 }
                 x += DIR_DX[d];
@@ -3342,12 +3362,19 @@ private:
 
     VerifyResult verify_from_bounded_tt(Position pos, int max_plies) {
         std::unordered_map<uint64_t, VerifyResult> memo;
-        return verify_bounded_rec(pos, max_plies, memo);
+        size_t deep_tiebreak_nodes = 1500;
+        return verify_bounded_rec(pos, max_plies, memo, deep_tiebreak_nodes, false);
     }
 
     VerifyResult verify_bounded_rec(Position& pos, int plies_left,
-                                    std::unordered_map<uint64_t, VerifyResult>& memo) {
+                                    std::unordered_map<uint64_t, VerifyResult>& memo,
+                                    size_t& deep_tiebreak_nodes,
+                                    bool in_deep_tiebreak) {
         if (plies_left < 0) return {false, 0, {}, 0};
+        if (in_deep_tiebreak) {
+            if (deep_tiebreak_nodes == 0) return {false, 0, {}, 0};
+            --deep_tiebreak_nodes;
+        }
         uint64_t mkey = bounded_key(pos) ^ (static_cast<uint64_t>(plies_left) * 0x94D049BB133111EBULL);
         auto it = memo.find(mkey);
         if (it != memo.end()) return it->second;
@@ -3412,10 +3439,18 @@ private:
                 bool hinted = is_best ||
                               bproof_probe(pos.board_hash, WHITE, pos.hand[BLACK], static_cast<uint16_t>(child_limit), cco) ||
                               (btt_probe(bounded_key(pos), static_cast<uint16_t>(child_limit), cco) && cco.pn == 0);
-                const bool try_surplus_tiebreak =
-                    best.ok && best.surplus_count > min_possible_r && child_limit <= 8;
+                bool try_surplus_tiebreak = false;
+                bool child_deep_tb = in_deep_tiebreak;
+                if (best.ok && best.surplus_count > min_possible_r) {
+                    if (child_limit <= 8) {
+                        try_surplus_tiebreak = true;
+                    } else if (!hinted && child_limit <= 12 && deep_tiebreak_nodes > 0) {
+                        try_surplus_tiebreak = true;
+                        child_deep_tb = true;
+                    }
+                }
                 if (hinted || (!best.ok && (checks.size() <= 4 || child_limit <= 10)) || try_surplus_tiebreak) {
-                    auto sub = verify_bounded_rec(pos, child_limit, memo);
+                    auto sub = verify_bounded_rec(pos, child_limit, memo, deep_tiebreak_nodes, child_deep_tb);
                     if (sub.ok && sub.plies + 1 <= plies_left) {
                         int cp = sub.plies + 1;
                         if (!best.ok || cp < best.plies || (cp == best.plies && sub.surplus_count < best.surplus_count)) {
@@ -3440,7 +3475,7 @@ private:
                 return best;
             }
             VerifyResult fail{false, 0, {}, 0};
-            memo[mkey] = fail;
+            if (!in_deep_tiebreak || deep_tiebreak_nodes > 0) memo[mkey] = fail;
             return fail;
         } else {
             MoveList evasions;
@@ -3457,11 +3492,11 @@ private:
             std::vector<Move> worst_pv;
             for (Move m : evasions) {
                 pos.do_move(m);
-                auto sub = verify_bounded_rec(pos, plies_left - 1, memo);
+                auto sub = verify_bounded_rec(pos, plies_left - 1, memo, deep_tiebreak_nodes, in_deep_tiebreak);
                 pos.undo_move(m);
                 if (!sub.ok || sub.plies + 1 > plies_left) {
                     VerifyResult fail{false, 0, {}, 0};
-                    memo[mkey] = fail;
+                    if (!in_deep_tiebreak || deep_tiebreak_nodes > 0) memo[mkey] = fail;
                     return fail;
                 }
                 int cand = sub.plies + 1;

@@ -2647,26 +2647,21 @@ private:
             for (Move m : moves) {
                 pos.do_move(m);
                 bool mated = !pos.has_any_evasion(WHITE);
+                Hand child_ph = HAND_EMPTY;
+                if (mated) {
+                    child_ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
+                }
                 pos.undo_move(m);
                 if (mated) {
                     lst.mate1_hits++;
-                    Hand ph = backprop_proof_or(pos, m, HAND_EMPTY);
+                    Hand ph = backprop_proof_or(pos, m, child_ph);
                     tt_.store(pos.board_hash, ph, 0, INF_PN, m, ST_PROVEN, udepth);
                     return {0, INF_PN, ph, m, false};
                 }
             }
         } else {
             pos.generate_evasions(moves);
-            Square checkers[2];
-            int nchk = pos.find_checkers(WHITE, checkers);
-            if (nchk == 1) {
-                int d = geom().dir_between[pos.king_sq[WHITE]][checkers[0]];
-                if (d >= 0) {
-                    int dist = std::max(std::abs(sq_x(pos.king_sq[WHITE]) - sq_x(checkers[0])),
-                                        std::abs(sq_y(pos.king_sq[WHITE]) - sq_y(checkers[0])));
-                    if (dist >= 2) has_interpose_sq = true;
-                }
-            }
+            has_interpose_sq = has_interpose_square(pos);
         }
 
         if (moves.empty()) {
@@ -2675,8 +2670,9 @@ private:
                 tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 return {INF_PN, 0, dh, Move::none(), false};
             } else {
-                tt_.store(pos.board_hash, HAND_EMPTY, 0, INF_PN, Move::none(), ST_PROVEN, udepth);
-                return {0, INF_PN, HAND_EMPTY, Move::none(), false};
+                Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_sq);
+                tt_.store(pos.board_hash, ph, 0, INF_PN, Move::none(), ST_PROVEN, udepth);
+                return {0, INF_PN, ph, Move::none(), false};
             }
         }
 
@@ -3000,6 +2996,17 @@ private:
         return hand_min(ph, pos.hand[BLACK]);
     }
 
+    static bool has_interpose_square(const Position& pos) {
+        Square checkers[2];
+        int nchk = pos.find_checkers(WHITE, checkers);
+        if (nchk != 1) return false;
+        int d = geom().dir_between[pos.king_sq[WHITE]][checkers[0]];
+        if (d < 0) return false;
+        int dist = std::max(std::abs(sq_x(pos.king_sq[WHITE]) - sq_x(checkers[0])),
+                            std::abs(sq_y(pos.king_sq[WHITE]) - sq_y(checkers[0])));
+        return dist >= 2;
+    }
+
     Hand backprop_proof_and(const Position& pos, Hand merged_child_ph, bool has_interpose_sq) const {
         Hand ph = merged_child_ph;
         if (has_interpose_sq) {
@@ -3068,26 +3075,21 @@ private:
             for (Move m : moves) {
                 pos.do_move(m);
                 bool mated = !pos.has_any_evasion(WHITE);
+                Hand child_ph = HAND_EMPTY;
+                if (mated) {
+                    child_ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
+                }
                 pos.undo_move(m);
                 if (mated) {
                     stats_.mate1_hits++;
-                    Hand ph = backprop_proof_or(pos, m, HAND_EMPTY);
+                    Hand ph = backprop_proof_or(pos, m, child_ph);
                     tt_.store(pos.board_hash, ph, 0, INF_PN, m, ST_PROVEN, udepth);
                     return {0, INF_PN, ph, m, false};
                 }
             }
         } else {
             pos.generate_evasions(moves);
-            Square checkers[2];
-            int nchk = pos.find_checkers(WHITE, checkers);
-            if (nchk == 1) {
-                int d = geom().dir_between[pos.king_sq[WHITE]][checkers[0]];
-                if (d >= 0) {
-                    int dist = std::max(std::abs(sq_x(pos.king_sq[WHITE]) - sq_x(checkers[0])),
-                                        std::abs(sq_y(pos.king_sq[WHITE]) - sq_y(checkers[0])));
-                    if (dist >= 2) has_interpose_sq = true;
-                }
-            }
+            has_interpose_sq = has_interpose_square(pos);
         }
 
         if (moves.empty()) {
@@ -3096,8 +3098,9 @@ private:
                 tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 return {INF_PN, 0, dh, Move::none(), false};
             } else {
-                tt_.store(pos.board_hash, HAND_EMPTY, 0, INF_PN, Move::none(), ST_PROVEN, udepth);
-                return {0, INF_PN, HAND_EMPTY, Move::none(), false};
+                Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_sq);
+                tt_.store(pos.board_hash, ph, 0, INF_PN, Move::none(), ST_PROVEN, udepth);
+                return {0, INF_PN, ph, Move::none(), false};
             }
         }
 
@@ -6446,15 +6449,60 @@ inline int run_self_test(bool verbose_stats = false) {
         std::cout << "\n";
         if (ok) passed++;
     }
+    // Synthetic regression test: distant-check mate-in-1 must record White's empty-hand
+    // dependency in proof_hand so TT hand-dominance never returns false ST_PROVEN when
+    // White later holds an interposition piece (tested in both 1T and 4T paths).
+    int extra_total = 0, extra_passed = 0;
+    {
+        const char* sfen_white_empty_3ply =
+            "7l1/7nk/6+R2/6S2/9/snnnlll2/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p+p+p1/rbbggggss b P 1";
+        const char* sfen_white_has_pawn_nomate =
+            "7lk/7n1/7+R1/6S2/9/snnnlll2/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p+p+p1/rbbggggss b - 1";
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver reg_solver(1u << 14);
+            DfPnSolver::Config rcfg;
+            rcfg.max_nodes = 200000;
+            rcfg.find_shortest = false;
+            rcfg.verify_proof = true;
+            rcfg.num_threads = nthreads;
+            Position p_mate, p_nomate;
+            bool ok = p_mate.parse_sfen(sfen_white_empty_3ply) &&
+                      p_nomate.parse_sfen(sfen_white_has_pawn_nomate);
+            SolveResult r1, r2;
+            if (ok) {
+                r1 = reg_solver.solve(p_mate, rcfg);
+                r2 = reg_solver.solve(p_nomate, rcfg);
+                ok = (r1.verdict == Verdict::MATE && r1.verified &&
+                      r1.verified_max_plies == 3 &&
+                      r2.verdict == Verdict::NO_MATE);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T17_distant_m1_ph_1T" : "T18_distant_m1_ph_4T")
+                      << " " << std::setw(7)
+                      << (r2.verdict == Verdict::NO_MATE ? "NO_MATE" :
+                          r2.verdict == Verdict::MATE ? "MATE" : "UNKNOWN")
+                      << " plies=" << std::setw(2) << r1.verified_max_plies
+                      << " ver=" << (ok ? "OK" : "NG")
+                      << " nodes=" << std::setw(6) << (r1.stats.nodes + r2.stats.nodes)
+                      << " ms=" << std::fixed << std::setprecision(2) << std::setw(6)
+                      << (r1.stats.elapsed_ms + r2.stats.elapsed_ms) << "\n";
+            if (ok) extra_passed++;
+        }
+    }
+
+    const int total_cases = static_cast<int>(suite.size()) + extra_total;
+    const int total_passed = passed + extra_passed;
     double nps = (total_ms > 0.0) ? (total_nodes * 1000.0 / total_ms) : 0.0;
-    std::cout << "Summary: " << passed << "/" << suite.size()
+    std::cout << "Summary: " << total_passed << "/" << total_cases
               << " passed | total_nodes=" << total_nodes
               << " tt_hits=" << total_tt
               << " mudaai_skips=" << total_mudaai
               << " tca_bumps=" << total_tca
               << " total_time=" << std::fixed << std::setprecision(2) << total_ms << "ms"
               << " (" << static_cast<uint64_t>(nps) << " nps)\n";
-    return (passed == static_cast<int>(suite.size())) ? 0 : 1;
+    return (total_passed == total_cases) ? 0 : 1;
 }
 
 inline void run_usi() {

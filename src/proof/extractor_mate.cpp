@@ -476,7 +476,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
 
         if (auto mit = memo.find(state); mit != memo.end()) {
             const MemoVal& mv = mit->second;
-            if (depth + mv.ub_plies <= max_allowed_depth && can_share_memo(mv.id)) {
+            if (mv.ub_plies <= max_allowed_depth && depth <= max_allowed_depth - mv.ub_plies && can_share_memo(mv.id)) {
                 return {true, mv.id, mv.ub_plies};
             }
         }
@@ -525,6 +525,14 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
             const bool allow_fallback = !req.strict_hint_only &&
                                         (req.allow_unhinted_fallback || !req.hint_fn);
             if (allow_fallback) {
+                for (size_t i = 0; i < checks.size(); ++i) {
+                    if (used[i]) continue;
+                    ExactBoardKey child = rules::apply_move(state, checks[i]);
+                    if (rules::generate_legal_evasions(child, hdr.ruleset).empty()) {
+                        ordered.push_back(checks[i]);
+                        used[i] = 1;
+                    }
+                }
                 for (size_t i = 0; i < checks.size(); ++i) {
                     if (!used[i]) ordered.push_back(checks[i]);
                 }
@@ -722,8 +730,10 @@ ProofSaveResult ProofStore::save_json_atomic(
     if (path.empty()) {
         return {false, "empty proof store path", 0};
     }
-    const std::string tmp_path = path + ".tmp." + std::to_string(static_cast<long>(::getpid()));
-    int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    static std::atomic<uint64_t> tmp_seq{0};
+    const uint64_t seq = tmp_seq.fetch_add(1, std::memory_order_relaxed);
+    const std::string tmp_path = path + ".tmp." + std::to_string(static_cast<long>(::getpid())) + "." + std::to_string(seq);
+    int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fd < 0) {
         return {false, std::string("open failed: ") + std::strerror(errno), 0};
     }

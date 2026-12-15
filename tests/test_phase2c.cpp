@@ -43,6 +43,7 @@ std::string read_file_str(const std::string& path) {
 } // namespace
 
 int main() {
+    std::cout << std::unitbuf;
     std::cout << "=== Stage 2C E2E & Adverse Condition Tests ===\n";
 
     // 1. E2E MATE & VALUE_UPPER_BOUND across 1..11 plies + JSON round-trip + ProofStore
@@ -229,18 +230,18 @@ int main() {
         const int threads[] = {1, 2, 4, 8};
         bool all_par_ok = true;
         int par_runs = 0;
+        DfPnSolver par_solver(1u << 15);
         for (const auto& pc : par_cases) {
             Position pos;
             assert(pos.parse_sfen(pc.sfen));
             for (int nt : threads) {
-                DfPnSolver solver;
                 SolverConfig cfg;
                 cfg.num_threads = nt;
                 cfg.find_shortest = true;
                 cfg.verify_proof = true;
                 cfg.generate_proof_cert = true;
                 cfg.export_proof_json = true;
-                auto res = solver.solve(pos, cfg);
+                auto res = par_solver.solve(pos, cfg);
                 ++par_runs;
                 if (res.verdict != Verdict::MATE || res.proof_status != VerificationStatus::VALID) {
                     all_par_ok = false;
@@ -256,14 +257,14 @@ int main() {
         bool t42_ok = true;
         Position pos_t42;
         assert(pos_t42.parse_sfen("7nk/6pg1/5PPPP/9/9/9/9/9/9 b R2G 1"));
+        DfPnSolver t42_solver(1u << 15);
         for (int iter = 0; iter < 100; ++iter) {
             std::atomic<bool> stop_flag{true};
-            DfPnSolver solver;
             SolverConfig cfg;
             cfg.num_threads = (iter % 2 == 0) ? 1 : 4;
             cfg.external_stop = &stop_flag;
             cfg.generate_proof_cert = true;
-            auto res = solver.solve(pos_t42, cfg);
+            auto res = t42_solver.solve(pos_t42, cfg);
             if (res.verdict != Verdict::UNKNOWN ||
                 res.proof_status != VerificationStatus::UNKNOWN ||
                 res.proof_cert.has_value()) {

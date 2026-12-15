@@ -28,9 +28,9 @@ Phase 2 の対象は**無駄合排除を導入しない基本モデル $\mathcal
 #### 単玉・双玉の不変条件および `remaining` / `explicit` 持駒解釈
 1. **`single_king` 不変条件**: 盤上に玉方玉が正確に 1 枚存在し、攻方玉は存在しない（0 枚）。
 2. **`dual_king` 不変条件**: 盤上に攻方玉・玉方玉がそれぞれ正確に 1 枚ずつ存在する。
-   - **駒保存則（`PRE-03a` vs `PRE-03b` の選択根拠）**: 単玉時は全残余駒を $H_{\text{def}}$ に補完するため、`PRE-03a`（全経路上で盤上＋持駒総和が一定）が常に成立する。双玉時において逆王手を含む応手では `PRE-03a`（実戦型駒保存）が自然だが、`PRE-03b`（`single_king` 相当の片側優越）との混在は双方向不等式破綻（`CNT-04`）を招く。よって Kagero 内部でも **`dual_king` 時は `PRE-03a`（全駒総和保存＋持駒優越無効／厳密一致のみ）** を採用し、`remaining` 補完時は SFEN 記載の玉方持駒との総和が $T(\text{pt})$ を超えない範囲で残余を玉方へ補完する。
+   - **駒保存則（`PRE-03a` vs `PRE-03b` の選択根拠）**: 単玉時は全残余駒を $H_{\text{def}}$ に補完するため、`PRE-03a`（全経路上で盤上＋持駒総和が一定）が常に成立する。双玉時において逆王手を含む応手では `PRE-03a`（実戦型駒保存）が自然だが、`PRE-03b`（`single_king` 相当の片側優越）との混在は双方向不等式破綻（`CNT-04`）を招く。よって Kagero 内部でも **`dual_king` 時は `PRE-03a`（全駒総和保存＋持駒優越無効／厳密一致のみ）** を採用し、`remaining` 補完時は SFEN 記載の玉方持駒との総和が $T(\text{pt})$ を超えない範囲で残余を玉方へ補完する。独立参照オラクル側でも `dual_king`（`PRE-03a`）比較時は S3=`exact`（厳密一致）かつ S5=`forbid`（持駒優越禁止）に固定する。
 3. **`remaining` vs `explicit` 持駒解釈と矛盾検出**:
-   - `remaining`: 盤上駒と SFEN 明記持駒の合計 $S(\text{pt})$ に対し、$S(\text{pt}) > T(\text{pt})$ なら**不正局面（`INVALID: MALFORMED_HEADER_OR_SFEN`）**として拒否する。$S(\text{pt}) \le T(\text{pt})$ なら残余 $T(\text{pt}) - S(\text{pt})$ を玉方持駒へ補完する。**注**: SFEN に玉方持駒が明記されている場合、その明記枚数を含めて $S(\text{pt}) \le T(\text{pt})$ を検査した上で残余を加算する（明記枚数が負や総数超過の場合は不正局面）。
+   - `remaining`: 玉（`King`）を除く各駒種 $\text{pt} \in \{\text{P, L, N, S, G, B, R}\}$ について、盤上駒と SFEN 明記持駒の合計 $S(\text{pt})$ に対し、$S(\text{pt}) > T(\text{pt})$ なら**不正局面（`INVALID: MALFORMED_HEADER_OR_SFEN`）**として拒否する。$S(\text{pt}) \le T(\text{pt})$ なら残余 $T(\text{pt}) - S(\text{pt})$ を玉方持駒へ補完する（玉は持駒に存在せず `single_king`/`dual_king` 不変条件で管理されるため補完対象外）。**注**: SFEN に玉方持駒が明記されている場合、その明記枚数を含めて $S(\text{pt}) \le T(\text{pt})$ を検査した上で残余を加算する（明記枚数が負や総数超過、または玉の持駒指定がある場合は不正局面）。
    - `explicit`: SFEN 明記の持駒のみをそのまま用い、残余補完を行わない（RT 初期パーサの挙動）。Kagero Phase 2 検証器は `explicit` プロファイルを受理せず、不正局面（`INVALID`）と区別して **`UNKNOWN (UNSUPPORTED_PROFILE)`** を返す。
 4. **ルート局面 $P_0$ の初期正当性条件**:
    - $\text{turn}(P_0) = \text{ATK}$ であること。
@@ -40,45 +40,49 @@ Phase 2 の対象は**無駄合排除を導入しない基本モデル $\mathcal
 
 ---
 
-### 1.2 経路履歴を含む探索状態・初期履歴・千日手規則の分離（`BLK-01`, `BLK-02`）
+## 1.2 経路履歴を含む探索状態・初期履歴・千日手規則の分離（`BLK-01`, `BLK-02`）
 
-#### 初期履歴（`initial_history_moves`）の合法性・再生・終端規定
-履歴の起点局面を $P_{\text{start}}$ とし、`initial_history_moves` $= [m_1, \dots, m_r]$（$r \ge 0$）を $P_{\text{start}}$ から順方向に適用して局面列 $\pi_0 = [Q_0, Q_1, \dots, Q_r]$（$Q_0 = P_{\text{start}}$, $Q_r = P_0$）を得る。以下をすべて満たさない場合、証明書は **`INVALID (MALFORMED_HEADER_OR_SFEN / HISTORY_REVISIT)`** とする：
-1. **合法性・再生可能性**: 各 $m_i$（$1 \le i \le r$）は一般将棋の合法手集合 $L_{\text{shogi}}(Q_{i-1})$ に属し（非王手手も許容）、$Q_i = Q_{i-1} \cdot m_i$ が一意に再生可能であること。
+#### 初期履歴（`initial_history_moves`）の合法性・再生・終端規定（5 条件）
+履歴の起点局面を $P_{\text{start}}$ とし、`initial_history_moves` $= [m_1, \dots, m_r]$（$r \ge 0$）を $P_{\text{start}}$ から順方向に適用して局面列 $\pi_0 = [Q_0, Q_1, \dots, Q_r]$（$Q_0 = P_{\text{start}}$, $Q_r = P_0$）を得る。以下をすべて満たさない場合、証明書は **`INVALID (MALFORMED_HEADER_OR_SFEN / HISTORY_REVISIT)`** とする（独立参照オラクル `tsume_oracle` も同一の 5 条件を事前検査する）：
+1. **合法性・再生可能性**: 各 $m_i$（$1 \le i \le r$）は一般将棋の合法手集合 $L_{\text{shogi}}(Q_{i-1}; R)$ に属し（非王手手も許容）、$Q_i = Q_{i-1} \cdot m_i$ が一意に再生可能であること。
 2. **現在局面との一致**: 再生終端 $Q_r$ が証明ルート局面 $P_0$ と `ExactBoardKey` で一致し、かつ $P_0$ が 1.1 の初期正当性条件を満たすこと。
-3. **接頭辞内の終端・千日手発生済み履歴の扱い**: 接頭辞 $Q_0, \dots, Q_{r-1}$ の途中で詰み・ステイルメイト等の終端状態に達していてはならない。また、履歴契約 $\mathcal{C}_{\text{hist}}$ 下で $\pi_0$ 自身が既に千日手を発生させている場合（例：`ContractB` で $\exists 0 \le i < j \le r.\; Q_i \equiv Q_j$、または実将棋 4 回千日手が既に成立済み）、`P_0` 上の詰み証明は **`INVALID (HISTORY_REVISIT)`** とし、有界不詰みでは `REPETITION` 条件との整合のみ許容する。
+3. **接頭辞内の非終端性**: 接頭辞 $Q_0, \dots, Q_{r-1}$ の途中で詰み・ステイルメイト等の終端状態に達していてはならない。
+4. **接頭辞内の既発千日手の禁止**: 履歴契約 $\mathcal{C}_{\text{hist}}$ 下で接頭辞内部に既に千日手が発生している場合（`ContractB` で $\exists 0 \le i < j < r.\; Q_i \equiv Q_j$、`ContractA` で $\exists 1 \le i < j < r.\; Q_i \equiv Q_j$、または実将棋 4 回千日手が接頭辞内で既に成立済み）は、詰み証明・有界不詰み証明（`ValueLowerBound`）・不詰み証明のいずれであっても **`INVALID (HISTORY_REVISIT)`** とする。
+5. **終端 $Q_r = P_0$ での初回重複の扱い**: 重複が終端 $Q_r = P_0$ で初めて発生する場合（例: `ContractB` で $\exists 0 \le i < r.\; Q_i \equiv Q_r$、または `ContractA` で $\exists 1 \le i < r.\; Q_i \equiv Q_r$）に限り、詰み証明では **`INVALID (HISTORY_REVISIT)`**、有界不詰み証明ではルートノードが `REPETITION` 葉である場合のみ合法とする。
 
 #### 4 つの規則・判定の厳格分離（`BLK-02`）
 | 規則・機構 | 状態空間 | 終端（敗北／反則）条件 | 適用範囲 | 他規則との同値性・関係 |
 | --- | --- | --- | --- | --- |
 | **`ContractB`**（標準既定） | $(P, \pi)$ | $P_k \in \text{Rec}_B(\pi) = \{Q_0, \dots, Q_{k-1}\}$ | 履歴付き詰将棋ゲーム $\mathcal{G}_{\mathrm{hist}}^{(B)}$ | 空初期履歴＋連続王手下で `PerpetualCheck(4)` への**健全帰着（十分条件）** |
 | **`ContractA`** | $(P, \pi)$ | $P_k \in \text{Rec}_A(\pi) = \{Q_1, \dots, Q_{k-1}\}$ | RT 互換比較用 | **`PerpetualCheck(4)` とは非同値**（`TV-09` / `ADV-05A`）。詰みでは `ContractB ⇒ ContractA` だが逆は偽 |
-| **`PerpetualCheck(4)`** | $(P, \pi)$（出現回数写像） | 連続王手中の同一局面 4 回出現 | 実将棋規則 | 規則自体としては初回再到達と非同値（非空初期履歴・非王手手・`ContractA` で乖離） |
+| **`PerpetualCheck(4)`** | $(P, \pi)$（出現回数写像） | 連続王手中の同一局面 4 回出現 | 実将棋規則（オラクル S2=4 相当） | 規則自体としては初回再到達と非同値（非空初期履歴・非王手手・`ContractA` で乖離）。オラクル S2=4 は連続王手要件を含む点で `contract_a` と区別される |
 | **探索上の閉路除去**（`hand_ge` 等） | 探索スタック $(P, H)$ | `anc.black_hand >= cur.black_hand` 等 | `DfPnSolver` 内部探索のみ | **千日手終端規則ではない**（`ADV-06C` / `CNT-01`）。`REPETITION` 葉への変換禁止 |
 
 #### 初回再到達を攻方失敗と扱える条件の再証明（`[PROVEN]`）
 定理（連続王手環境での初回再到達の健全帰着）：
-前提条件 **(a)** `history_contract == ContractB`、**(b)** `initial_history_moves == []`（空初期履歴、したがって $\pi_0 = [P_0]$ に重複なし）、**(c)** すべての攻方着手は王手である（連続王手環境）、**(d)** 玉方の各局面での選択が固定された戦略 $\sigma$（あるいは有限記憶戦略）に従う、の 4 条件が満たされるとする。このとき、探索木上の経路 $\pi$ で初めて $P_k \in \text{Rec}_B(\pi)$（ある $j < k$ で $P_k \equiv P_j$）が生じたならば、玉方は $j \to k$ の応手列 $\sigma(P_{j+1}), \sigma(P_{j+3}), \dots$ をそのまま反復適用する履歴依存戦略（あるいは $P_j \dots P_k$ 区間が同一局面周期であるため位置不変部分戦略）により、攻方に同一局面を 4 回出現させて `PerpetualCheck(4)` による攻方反則負けを強制できる。
+前提条件 **(a)** `history_contract == ContractB`、**(b)** `initial_history_moves == []`（空初期履歴、したがって $\pi_0 = [P_0]$ に重複なし）、**(c)** すべての攻方着手は王手である（連続王手環境）の下で、以下のいずれかが成立する場合を考える。
+- **Case 1（玉方が閉じた位置不変の逃れ戦略 $\sigma$ に従う場合）**: 玉方が全攻方着手に対して詰みを許さず `ExactBoardKey` のみに依存する位置不変戦略 $\sigma$（`NoMateCertificate` が与える閉じた戦略グラフ）に従うならば、有限状態空間 $S$ 上で詰みを回避し続ける任意の攻方（履歴依存戦略を含む）は、鳩の巣原理により高々 $3|S| + 1$ プライ以内にいずれかの局面を 4 回出現させざるを得ず、連続王手により `PerpetualCheck(4)` で攻方反則負けとなる。すなわち、`NoMate` 判定において `ContractB` 下の位置不変戦略存在は `PerpetualCheck(4)` 下での不詰みの十分条件である。
+- **Case 2（単一の閉路区間での強制反復：双方の位置不変戦略）**: 探索木上の単一経路 $\pi$ で $P_k \equiv P_j$（$j < k$）が観測されただけでは、攻方が 2 回目の $P_j$ 到達時に別手 $m' \neq m_1$ を選んで詰ませる可能性があるため（攻方履歴依存性の反例）、単一経路の初回再到達のみから攻方敗北を導くには **攻方・玉方双方が位置不変戦略に従う** か、**全攻方分岐において位置不変戦略 $\sigma$ で再び閉路へ誘導可能である（Case 1）** ことが必要となる。
 - **非空初期履歴で崩れる理由**: $r > 0$ で初期履歴に既に重複や非王手手が含まれる場合、$j < r$ への初回再到達は必ずしも「連続王手のみによる 4 回出現」を意味しない。
-- **戦略の履歴依存性に関する注記**: もし玉方が位置不変戦略 $\sigma$ ではなく経路依存的に異なる応手を選んでいた場合でも、$P_j$ 以降で同じ履歴サフィックスを繰り返す戦略をとれば 4 回出現を強制できる。ただしこれを位置不変戦略グラフ（`NoMateCertificate`）へ圧縮するには閉じた位置不変構造が必要となる。
-- **実装契約の境界**: 上記以外の未証明の同値性（特に `ContractA ⇔ PerpetualCheck(4)` や `hand_ge ⇔ REPETITION`）は実装契約に一切含めない。
+- **実装契約の境界**: 上記以外の未証明の同値性（特に `ContractA ⇔ PerpetualCheck(4)`、`hand_ge ⇔ REPETITION`、および攻方が履歴依存し得る場面での単一閉路のみによる勝敗確定）は実装契約に一切含めない。
 
 ---
 
 ## 2. 合法手集合と終端条件
 
-局面 $P$ における合法手集合 $\text{Legal}(P)$ は手番に応じて以下で定義される。
+局面 $P$ における合法手集合 $\text{Legal}(P)$ は手番およびルールセット $R$ に応じて以下で定義される。
 - **攻方手番 ($\text{turn} = \text{ATK}$)**:
-  $$\text{Legal}_{\text{atk}}(P) = \{\, m \mid m \in L_{\text{shogi}}(P) \land \text{InCheck}(P \cdot m) \,\}$$
-  （打ち歩詰め・二歩・行き所のない駒・自玉王手放置は $L_{\text{shogi}}(P)$ で除外済み）。
+  $$\text{Legal}_{\text{atk}}(P) = \{\, m \mid m \in L_{\text{shogi}}(P; R) \land \text{InCheck}(P \cdot m) \,\}$$
+  （$L_{\text{shogi}}(P; R)$ には二歩・行き所のない駒・自玉王手放置に加え、$R.\text{uchifuzume} = \text{forbidden}$ に基づく打ち歩詰め禁止の除外が含まれる）。
 - **玉方手番 ($\text{turn} = \text{DEF}$、前提: $\text{InCheck}(P)$)**:
-  $$\text{Legal}_{\text{def}}(P) = \{\, m \mid m \in L_{\text{shogi}}(P) \land \neg\text{InCheck}(P \cdot m) \,\}$$
+  $$\text{Legal}_{\text{def}}(P) = \{\, m \mid m \in L_{\text{shogi}}(P; R) \land \neg\text{InCheck}(P \cdot m) \,\}$$
 
-### 終端条件
+### 終端条件と $d = 0$ 時の判定優先順位
 1. **詰み終端 (`MATED`)**: $\text{turn}(P) = \text{DEF} \land \text{InCheck}(P) \land \text{Legal}_{\text{def}}(P) = \emptyset \land P \notin \text{Rec}(\pi)$。
-2. **王手なし終端 (`NO_CHECKS`)**: $\text{turn}(P) = \text{ATK} \land \text{Legal}_{\text{atk}}(P) = \emptyset$。
-3. **千日手終端 (`REPETITION`)**: 履歴契約 $\mathcal{C}_{\text{hist}}$ の下で $P \in \text{Rec}(\pi)$。
-4. **有界手数上限終端 (`BOUND_EXHAUSTED`)**: 残り許容手数 $d = 0$ かつ詰み終端でない状態（$\text{turn}(P) = \text{ATK}$、または $\text{turn}(P) = \text{DEF} \land \text{InCheck}(P) \land \text{Legal}_{\text{def}}(P) \neq \emptyset$）。
+2. **千日手終端 (`REPETITION`)**: 履歴契約 $\mathcal{C}_{\text{hist}}$ の下で $P \in \text{Rec}(\pi)$。
+3. **王手なし終端 (`NO_CHECKS`)**: $\text{turn}(P) = \text{ATK} \land \text{Legal}_{\text{atk}}(P) = \emptyset$。
+4. **有界手数上限終端 (`BOUND_EXHAUSTED`)**: 残り許容手数 $d = 0$ かつ詰み終端・千日手終端・王手なし終端のいずれでもない状態（$\text{turn}(P) = \text{ATK} \land \text{Legal}_{\text{atk}}(P) \neq \emptyset$、または $\text{turn}(P) = \text{DEF} \land \text{InCheck}(P) \land \text{Legal}_{\text{def}}(P) \neq \emptyset$）。
+- **$d = 0$ 時の終端優先順位**: 独立参照オラクルの S8=`rep_first` と整合し、**`MATED` $\to$ `REPETITION` $\to$ `NO_CHECKS` $\to$ `BOUND_EXHAUSTED`** の順で判定する（`NO_CHECKS` と `REPETITION` が両方成立する局面がある場合は `REPETITION` 優先でもともに `SatBound::Infinite` となるため `proven_lb` 値は不変）。
 
 ---
 
@@ -105,15 +109,16 @@ Phase 2 の対象は**無駄合排除を導入しない基本モデル $\mathcal
 - 攻方手番で $\text{Legal}_{\text{atk}}(P) = \emptyset$ の局面を `ATTACK_ALL`（辺 0 本）として表現し、`min_{c ∈ ∅} proven_lb(c)` の空虚真により不正通過させることを禁止する。
 - 仕様規則: **`ATTACK_ALL` は $\text{Legal}_{\text{atk}}(P) \neq \emptyset$（`edges.size() >= 1`）を必須条件**とし、$\text{Legal}_{\text{atk}}(P) = \emptyset$ の終端は必ず専用ノード種別 **`NO_CHECKS`** で処理しなければならない（違反は `INVALID: MISSING_BRANCH` / `INVALID_TERMINAL`）。
 
-### 4.2 飽和算術（`SatBound`）の厳密定義
+### 4.2 飽和算術（`SatBound`）の厳密定義とオラクルとの対応
 `proven_lb(v)` の計算において、`UINT32_MAX` をそのまま「無限大」とみなすと、`bound_plies = UINT32_MAX` の検査時に有限上限との区別が失われる危険がある（`ADV-08D`）。よって検証器内部では以下の直和型 `SatBound` を用いる：
 ```
 SatBound := Infinite | Finite(uint32_t value)   // ただし Finite の値域は 0 ..= UINT32_MAX - 1
 ```
 - **定数**: `BOUND_EXHAUSTED` $\mapsto \text{Finite}(0)$、`NO_CHECKS` / `REPETITION` $\mapsto \text{Infinite}$。
-- **加算 `sat_add1(b)`**: `Infinite` $\mapsto$ `Infinite`; `Finite(x)` で $x < \text{UINT32\_MAX} - 1$ なら `Finite(x + 1)`、$x = \text{UINT32\_MAX} - 1$ なら検証予算超過・表現上限として `UNKNOWN (VERIFY_MEMORY_LIMIT / BOUND_OVERFLOW)`（決して `Infinite` へ昇格させない）。
+- **加算 `sat_add1(b)`**: `Infinite` $\mapsto$ `Infinite`; `Finite(x)` で $x < \text{UINT32\_MAX} - 1$ なら `Finite(x + 1)`、$x = \text{UINT32\_MAX} - 1$ なら検証予算超過・表現上限として `UNKNOWN (VERIFY_BOUND_OVERFLOW)`（決して `Infinite` へ昇格させない）。
 - **集約**: `ATTACK_ALL` は $\min_c \text{proven\_lb}(c)$ に対して `sat_add1`、`DEFEND_CHOICE` は唯一子に対して `sat_add1`（`Infinite` は `Finite(_)` より常に大）。
-- **閾値判定**: `bound_plies` $d$ は `0 <= d <= UINT32_MAX - 1` に制限する（超過ヘッダは `MALFORMED_HEADER_OR_SFEN`）。比較 `proven_lb(v) >= Finite(d)` は `Infinite` なら常に真、`Finite(x)` なら `x >= d`。これにより `Finite` の飽和が無限大に化ける誤判定を完全に排除する。
+- **閾値判定**: `bound_plies` $d$ は `ValueLowerBound` で `0 <= d <= UINT32_MAX - 1`（`ValueUpperBound` では奇数 `1 <= d <= UINT32_MAX - 2`）に制限する（超過ヘッダは `MALFORMED_HEADER_OR_SFEN`）。比較 `proven_lb(v) >= Finite(d)` は `Infinite` なら常に真、`Finite(x)` なら `x >= d`。これにより `Finite` の飽和が無限大に化ける誤判定を完全に排除する。
+- **オラクル状態との対応（S7=`check_only` 時）**: `tsume_oracle` における `BOUNDED_NO_MATE(d)`（全探索木が深さ $d$ に達するか全分岐が詰まない状態で終了）は `SatBound::Finite(d)` 以上の下界（$\ge d$）に対応し、`UNBOUNDED_NO_MATE`（$d$ に達する前に全分岐が `NO_CHECKS` または千日手終端で閉じた場合）は `SatBound::Infinite` に対応する。
 
 ---
 
@@ -121,29 +126,31 @@ SatBound := Infinite | Finite(uint32_t value)   // ただし Finite の値域は
 
 ### 5.1 詰み DAG の `AncUnion` と `Reach` による検証条件
 固定された非巡回 DAG $G = (V, E, \text{root})$ と各ノード $v \in V$ の束縛状態 $\lambda(v) = \text{node\_state}[v]$（`ExactBoardKey`）に対し、
-- $\text{AncUnion}(v)$: $\text{root}$ から $v$ へ至る**すべての有向パス**上の真の祖先（初期履歴の記録済み集合 $\text{Rec}(\pi_0)$ を含む）に現れる `ExactBoardKey` の和集合。
+- $\text{AncUnion}(v)$: 履歴契約 $\mathcal{C}_{\text{hist}}$ の下で、$\text{root}$ から $v$ へ至る**すべての有向パス**上の記録対象祖先（`ContractB` では初期履歴 $\text{Rec}_B(\pi_0) = \{Q_0, \dots, Q_{r-1}\}$ および `root` を含む真の祖先、`ContractA` では $Q_0$（空初期履歴時は `root` 自体）を除外した $\text{Rec}_A(\pi_0) = \{Q_1, \dots, Q_{r-1}\}$ および $Q_0$ 以外の真の祖先）に現れる `ExactBoardKey` の和集合。
 - $\text{Reach}(v)$: $\{\lambda(v)\} \cup \bigcup_{(v, w) \in E} \text{Reach}(w)$（$v$ から到達可能な全子孫の `ExactBoardKey` 集合）。
 
 **必要十分条件定理（`DAG_VALIDATION_THEOREM`、`[PROVEN]`）**:
-> 任意の DAG において、すべての根葉パスが履歴再到達を持たないことと、すべてのノード $v \in V$ で $\text{AncUnion}(v) \cap \text{Reach}(v) = \emptyset$（等価的に、すべての $v \in V$ で $\lambda(v) \notin \text{AncUnion}(v)$）が成り立つことは**必要十分**である。
+> 履歴契約 $\mathcal{C}_{\text{hist}}$ の下で定義された $\text{AncUnion}(v)$ に対し、任意の DAG においてすべての根葉パスが契約上の履歴再到達を持たないことと、すべてのノード $v \in V$ で $\lambda(v) \notin \text{AncUnion}(v)$（$\text{ContractB}$ 等で $\text{AncUnion}(v)$ が全祖先へ単調引き継がれる場合は $\text{AncUnion}(v) \cap \text{Reach}(v) = \emptyset$ と等価）が成り立つことは**必要十分**である。
 
 ### 5.2 正規化によって保存される性質と適用範囲
-- **単一局面正規化（1 `ExactBoardKey` $\leftrightarrow$ 1 `NodeId`）**: 詰み DAG において同一 `ExactBoardKey` を複数ノードへ分裂させない正規化を行うと、任意の有向パス上のノード列は相異なる `ExactBoardKey` を持つ。したがって、非巡回性と空初期履歴（$\text{Rec}(\pi_0) = \emptyset$）の下では**DAG 内部の祖先重複は非巡回性のみから構造上不可能**となる。
-- **複数履歴合流・非空初期履歴の扱い**: 複数経路から共有ノード $v$ へ合流する場合、ある経路でのみ再到達するケースを逃さないため、検証器は（正規化の有無を信頼せず）以下の手順を明示実行する：
-  1. `initial_history_moves == []` かつ全ノードが相異なる `ExactBoardKey`（単一局面正規化済み）であることを線形マップで確認できた場合: 非巡回性検査のみで全経路無再到達が確定する。
-  2. 非単一正規化または `initial_history_moves != []` の場合:
-     - 初期履歴 $\text{Rec}(\pi_0)$ に含まれる局面が DAG 内の任意ノード $\lambda(v)$ に現れないこと（$\forall v \in V.\; \lambda(v) \notin \text{Rec}(\pi_0)$）を検査し、さらにトポロジカル順で $\text{AncUnion}(v)$ を伝播して $\lambda(v) \notin \text{AncUnion}(v)$ を検査する（`VerifyBudget` 超過時は `UNKNOWN`）。
+- **単一局面正規化（1 `ExactBoardKey` $\leftrightarrow$ 1 `NodeId`）**: 詰み DAG において同一 `ExactBoardKey` を複数ノードへ分裂させない正規化を行うと、任意の有向パス上のノード列は相異なる `ExactBoardKey` を持つ。したがって、`ContractB` の空初期履歴（$\text{Rec}_B(\pi_0) = \emptyset$）の下では**DAG 内部の祖先重複は非巡回性のみから構造上不可能**となる（一方 `ContractA` ではルート $v_0$ への再到達が合法となり得るため、線形最適化の適用対象は **`ContractB` かつ `initial_history_moves == []`** のみに限定する）。
+- **複数履歴合流・非空初期履歴・`ContractA` の扱い**: 複数経路から共有ノード $v$ へ合流する場合、ある経路でのみ再到達するケースを逃さないため、検証器は以下の手順を明示実行する：
+  1. **`ContractB` かつ `initial_history_moves == []`** かつ全ノードが相異なる `ExactBoardKey`（単一局面正規化済み）であることを線形マップで確認できた場合: 非巡回性検査のみで全経路無再到達が確定する。
+  2. 上記以外（非単一正規化、`initial_history_moves != []`、または `ContractA`）の場合:
+     - 初期履歴 $\text{Rec}(\pi_0)$ に含まれる局面が DAG 内の任意ノード $\lambda(v)$（`ContractA` で `r == 0` の場合は $v_0$ を除く）に現れないことを検査し、さらにトポロジカル順で $\text{AncUnion}(v)$ を伝播（`ContractA` かつ `r == 0` の場合は $v_0$ の $\lambda(v_0)$ を $\text{AncUnion}$ に注入しない）して $\lambda(v) \notin \text{AncUnion}(v)$ を検査する（`VerifyBudget` 超過時は `UNKNOWN`）。
 
 ### 5.3 計算量解析（正確な上界の明示）
 1 `ExactBoardKey` の比較・ハッシュコストを $|K| = O(1)$（固定長 9×9 盤面＋持駒）、頂点数を $|V|$、辺数を $|E|$、初期履歴長を $r = |\pi_0|$ とする。
 - **一般 DAG（集合伝播）**: 各ノードが最大 $|V| + r$ 要素の集合を持つため、最悪時間計算量は $O((|V| + |E|) \cdot (|V| + r) \cdot |K|)$、補助記憶量は $O(|V| \cdot (|V| + r) \cdot |K|)$ となる（**無条件 $O(|V|)$ ではない**）。
-- **単一局面正規化＋空初期履歴時（`r = 0`）**: 状態マップで各 $\lambda(v)$ の一意性を検査し非巡回 DFS を行うのみで済むため、**時間 $O((|V| + |E|) \cdot |K|)$、補助記憶 $O(|V| \cdot |K|)$** となる。
-- **非空初期履歴＋単一局面正規化時**: $\text{Rec}(\pi_0)$ との照合 $O((|V| + r) \cdot |K|)$ を加え、**時間 $O((|V| + |E| + r) \cdot |K|)$** となる。
+- **単一局面正規化＋空初期履歴時（`r = 0`、`ContractB`）**: 状態マップで各 $\lambda(v)$ の一意性を検査し非巡回 DFS を行うのみで済むため、**時間 $O((|V| + |E|) \cdot |K|)$、補助記憶 $O(|V| \cdot |K|)$** となる。
+- **非空初期履歴＋単一局面正規化時（`ContractB`）**: $\text{Rec}_B(\pi_0)$ との照合 $O((|V| + r) \cdot |K|)$ を加え、**時間 $O((|V| + |E| + r) \cdot |K|)$** となる。
 - したがって仕様上、一般非正規化 DAG では集合伝播の上界 $O((|V| + |E|)(|V| + r)|K|)$ を認め、メモリ・時間超過時は `VerifyBudget` により確実に `UNKNOWN` を返す設計とする。
 
 ### 5.4 有界不詰み DAG の `REPETITION` 文脈依存性と `Dep(v)` 検証
 - `REPETITION` 葉は「その葉へ到達した経路の真の祖先 $\text{Rec}(\pi)$ に $\lambda(v)$ が含まれる」という**経路文脈依存**の規則である。
-- したがって `ValueLowerBoundCertificate` では、検証器がボトムアップで $\text{Dep}(v)$（`REPETITION` 葉なら $\{\lambda(v)\}$、その他葉なら $\emptyset$、内部ノードなら $\bigcup_c \text{Dep}(c)$）と `proven_lb(v)`（`SatBound`）を算出し、
+- `Dep(v)` は各ノード $v \in V$ に対して以下の通り帰納的に定義される：
+  $$\text{Dep}(v) = \begin{cases} \emptyset & v \text{ が } \texttt{BOUND\_EXHAUSTED} \text{ または } \texttt{NO\_CHECKS} \text{ 葉} \\ \{\lambda(v)\} & v \text{ が } \texttt{REPETITION} \text{ 葉} \\ \bigcup_{(v, w) \in E} \text{Dep}(w) & v \text{ が内部ノード（}\texttt{ATTACK\_ALL} \text{ または } \texttt{DEFEND\_CHOICE}\text{）} \end{cases}$$
+- `ValueLowerBoundCertificate` では、検証器がボトムアップで $\text{Dep}(v)$ と `proven_lb(v)`（`SatBound`）を算出し、以下を強制する：
   1. `path_dependent == false` なのに $\text{Dep}(v) \neq \emptyset$ である偽装を拒否（`INVALID: PATH_DEPENDENT_SHARING`）。
   2. $\text{Dep}(v) \neq \emptyset$ のノードの入次数 $> 1$ の共有を拒否（`INVALID: PATH_DEPENDENT_SHARING`）。
   3. 実際の DFS 到達時に `REPETITION` 葉で $\lambda(v) \in \text{Rec}(\pi)$ を直接確認する。

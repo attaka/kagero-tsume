@@ -1,0 +1,100 @@
+{
+  "format_version": "kagero.cert.v1",
+  "certificate_kind": "no_mate",
+  "ruleset": {
+    "king_mode": "single_king",
+    "history_contract": "contract_b",
+    "mudaai_mode": "none_base_model",
+    "uchifuzume": "forbidden"
+  },
+  "initial_sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
+  "initial_history_moves": [],
+  "attacker": "black",
+  "bound_plies": null,
+  "claim": "unbounded_no_mate",
+  "dag": {
+    "root": 0,
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "attack_all",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2b1b",
+            "child": 1
+          },
+          {
+            "move": "2b1b+",
+            "child": 3
+          },
+          {
+            "move": "2b2a",
+            "child": 4
+          },
+          {
+            "move": "2b2a+",
+            "child": 6
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "1a1b",
+            "child": 0
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "kind": "no_checks",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 3,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "1a1b",
+            "child": 2
+          }
+        ]
+      },
+      {
+        "id": 4,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "1a2a",
+            "child": 5
+          }
+        ]
+      },
+      {
+        "id": 5,
+        "kind": "no_checks",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 6,
+        "kind": "defend_choice",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "1a2a",
+            "child": 5
+          }
+        ]
+      }
+    ]
+  },
+  "claim_scope": "positional_and_history"
+}

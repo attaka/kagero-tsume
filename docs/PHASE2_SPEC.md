@@ -43,8 +43,17 @@ Phase 2 では Zero-Trust Solver アーキテクチャを採用し、**探索結
    - 有界不詰み DAG では検証器自身がボトムアップで `Dep(v)` と `SatBound`（`Infinite | Finite(0..UINT32_MAX-1)`）を算出し、`path_dependent: false` 偽装・共有違反（`PATH_DEPENDENT_SHARING`）・境界不足（`BOUND_VIOLATION`）を拒否し、表現上限超過時は `UNKNOWN (VERIFY_BOUND_OVERFLOW)` を返す。
 4. **3 値分離**: `VALID` / `INVALID`（証明義務違反） / `UNKNOWN`（未知形式 `UNSUPPORTED_FORMAT_VERSION`・非対応プロファイル `UNSUPPORTED_PROFILE`・未知規則 `UNSUPPORTED_PROOF_RULE`・予算超過 `VERIFY_*_LIMIT`・外部停止 `VERIFY_EXTERNAL_STOP`）を厳格分離する。
 
-### 2.2 信頼基盤（TCB）の境界と共倒れ防止
-- **共有 TCB**: Phase 2 独立検証器は `Position`（盤面表現・`do_move`/`undo_move`・`parse_sfen`・`generate_checks`・`generate_evasions`・`in_check`）のみを共有 TCB として使用する。探索器（`DfPnSolver`）・TT・評価関数・段階合駒・優越判定は **TCB 外** である。
+### 2.2 信頼基盤（TCB）のエンドツーエンド境界と共倒れ防止
+従来の「共有 TCB は `Position` のみ」という表現を改め、**偽陽性 `VALID` を防ぐために正当性を信頼しなければならないエンドツーエンドの信頼境界（詳細は `docs/PHASE2_TCB.md`）**として TCB を定義する：
+- **TCB 内（検証器側信頼境界）**:
+  1. **共有盤面・将棋規則プリミティブ**: `Position`（盤面表現・`do_move`/`undo_move`・`in_check`・`generate_checks`・`generate_evasions`・打歩詰/二歩/行所のない駒判定）。
+  2. **独立証明書検証器コア (`IndependentVerifier`)**: DAG 構造（到達可能性・非循環・ID 範囲）、分岐網羅性・重複排除、終端正当性、状態一致・共有禁止。
+  3. **履歴・同値検証機構**: `initial_history_moves` 合法再生、`ExactBoardKey` 完全同値判定、`AncUnion`/`Reach`、`Dep(v)`、千日手規則（ContractA/B）。
+  4. **構文解析・入力バリデータ**: 厳格 JSON スキーマ検証（未知フィールド拒否・評価順序固定）、`parse_sfen`、USI 指し手パーサ、ヘッダ整合検証。
+  5. **算術・資源境界ガード**: `SatBound` 飽和算術（即 `VERIFY_BOUND_OVERFLOW` 遷移）、ノード／時間／メモリ／外部停止予算監視。
+  6. **命題等価性ゲート（相互運用時）**: `tsume.cert.v1` 等から変換された場合でも変換前後で命題・規則が等価であることの確認。
+- **TCB 外（信頼不要・バグがあっても TCB が `INVALID`/`UNKNOWN` で弾く層）**:
+  `DfPnSolver`・TT / `BoundedTT`・`pn`/`dn`・優越判定・`hand_ge` 劣勢持駒カット・段階合駒展開・評価/並び替えヒューリスティック・`CertificateExtractor`。
 - **3 層防御**: (1) TCB 境界のコード分離、(2) 素朴全疑似合法手フィルタとの単体差分テスト（Stage 2B 必須）、(3) 独立全幅オラクル（`225e241`）および RT（`c3ead9d`）との相互照合。
 
 ---
@@ -66,7 +75,7 @@ Phase 2 では Zero-Trust Solver アーキテクチャを採用し、**探索結
 | 段階 | 名称 | 主な実装内容 | 依存 | 実装前受入条件（AC） | 実装後検証 |
 | :---: | --- | --- | :---: | --- | --- |
 | **2A** | 型契約・`kagero.cert.v1` | `CertificateHeader` (`claim_scope` 含む), `ProofDag`, `SatBound`, `VerificationResult`（`INVALID`/`UNKNOWN` 分離）と JSON 往復 | 仕様 `APPROVE` | 警告 0 ビルド、全型境界値（`UINT32_MAX-1`）・プロファイル拒否（`explicit` → `UNKNOWN`）単体仕様定義 | `--self-test` 新規ユニットテスト、`-Wall -Wextra -Werror` |
-| **2B** | 独立検証器＋TCB単体検証 | TT 非依存 `IndependentVerifier`（全 4 種、`SatBound`、非空 `ATTACK_ALL`、`AncUnion`/`Reach`、履歴契約 A/B、3 値分離）＋素朴全合法手差分 | 2A | 正常 4 種 `VALID`、敵対 44 件（`BASE-01`〜`04`, `ADV-01A`〜`11E`）全件 `INVALID`/`UNKNOWN` 一致、TCB 単体 100% 一致 | 敵対スイート全件＋予算中断 4 種＋ASan/UBSan |
+| **2B** | 独立検証器＋TCB単体検証 | TT 非依存 `IndependentVerifier`（全 4 種、`SatBound`、非空 `ATTACK_ALL`、`AncUnion`/`Reach`、履歴契約 A/B、3 値分離）＋素朴全合法手差分 | 2A | 正常 4 種 `VALID`、敵対 47 件（`BASE-01`〜`04`, `ADV-01A`〜`11F`）全件 `INVALID`/`UNKNOWN` 一致、TCB 単体 100% 一致 | 敵対スイート全件＋予算中断 4 種＋ASan/UBSan |
 | **2C** | 詰み証明書生成 | `DfPnSolver` → `CertificateExtractor` → `IndependentVerifier` 統合（抽出失敗時 `UNKNOWN` 降格） | 2B | 全詰みテストで `MateCertificate` / `ValueUpperBoundCertificate` が `VALID` | 既存 52 件 + 1T/4T + `formal-52` 上界検証 |
 | **2D** | 有界不詰み・最短確定 | `ValueLowerBoundCertificate` 抽出（**`hand_ge` カット依存時は再構築または `UNKNOWN` 降格**）、上界＋下界双方 `VALID` かつ空初期履歴のみで `strict_mate_exact` | 2C | **`ADV-06C / CNT-01` 必須回帰通過**（`REPETITION` 誤変換ゼロ）、最短確定局面で上下界双方 `VALID` | `ADV-06C`, 3〜11 手詰スイート, 独立オラクル照合 |
 | **2E** | 無制限不詰み証明 | `NoMateCertificate` 抽出（`BOUND_EXHAUSTED`/`REPETITION` 禁止、閉包位置不変戦略のみ、抽出不能時 `UNKNOWN`） | 2B | 不詰みスイート（`T02`, `T12`, `T13`, `T16` 等）で `VALID`、探索打ち切り時非生成 | 不詰みスイート＋改ざんテスト |

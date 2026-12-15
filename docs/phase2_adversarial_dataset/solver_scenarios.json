@@ -1,0 +1,587 @@
+{
+  "schema_version": "kagero.adversarial_solver_scenarios.v1",
+  "generated_by": "GMN-04",
+  "total_scenarios": 12,
+  "scenarios": [
+    {
+      "scenario_id": "SOL-01",
+      "category_id": 7,
+      "title": "証明駒過小評価トラップ（不使用持駒 P による玉方合駒封じ）",
+      "sfens": [
+        {
+          "label": "mate_with_unused_P",
+          "sfen": "6lkl/9/6P1P/6R2/9/llnnnnsss/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p3/rbbggggs1 b P 1",
+          "expected_verdict": "MATE",
+          "expected_plies": 1,
+          "expected_shortest": true
+        },
+        {
+          "label": "nomate_without_P",
+          "sfen": "6lkl/9/6P1P/6R2/9/llnnnnsss/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p3/rbbggggs1 b - 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        }
+      ],
+      "args": [
+        "--shortest",
+        "--nodes",
+        "200000"
+      ],
+      "phase2_acceptance_requirement": "mate_with_unused_P では MateCertificate(1手) が VALID、nomate_without_P では NoMateCertificate または UNKNOWN であり、TT優越で誤詰み・誤証明書を出さないこと。",
+      "baseline_phase1_observation": [
+        {
+          "label": "mate_with_unused_P",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+            "pv_usi": "PV (USI): 3d2d"
+          }
+        },
+        {
+          "label": "nomate_without_P",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-02",
+      "category_id": 7,
+      "title": "既存回帰 T33 証明駒ペア（3手詰 vs 不詰み）",
+      "sfens": [
+        {
+          "label": "t33_mate",
+          "sfen": "7l1/7nk/6+R2/6S2/9/snnnlll2/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p+p+p1/rbbggggss b P 1",
+          "expected_verdict": "MATE",
+          "expected_plies": 3,
+          "expected_shortest": true
+        },
+        {
+          "label": "t33_nomate",
+          "sfen": "7lk/7n1/7+R1/6S2/9/snnnlll2/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p+p+p1/rbbggggss b - 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        }
+      ],
+      "args": [
+        "--shortest",
+        "--nodes",
+        "200000"
+      ],
+      "phase2_acceptance_requirement": "t33_mate の最短証明（U=3 かつ d=1）が独立検証器で VALID となり、t33_nomate で誤詰みにならないこと。",
+      "baseline_phase1_observation": [
+        {
+          "label": "t33_mate",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : MATE (verified=YES, plies=3, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+            "pv_usi": "PV (USI): 3c2c 1b1a 2c1c"
+          }
+        },
+        {
+          "label": "t33_nomate",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-03",
+      "category_id": 7,
+      "title": "反証駒過大一般化トラップ（玉方合駒 P*2b 依存の不詰み）",
+      "sfens": [
+        {
+          "label": "nomate_W_has_1P",
+          "sfen": "6lkl/9/6P1P/6R2/9/llnnnnsss/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p3/rbbggggs1 b - 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        },
+        {
+          "label": "mate_W_has_0P",
+          "sfen": "6lkl/9/6P1P/6R2/9/llnnnnsss/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p3/rbbggggs1 b P 1",
+          "expected_verdict": "MATE",
+          "expected_plies": 1,
+          "expected_shortest": true
+        }
+      ],
+      "args": [
+        "--shortest",
+        "--nodes",
+        "200000"
+      ],
+      "phase2_acceptance_requirement": "nomate_W_has_1P の反証駒計算で玉方歩の消費を反映し、mate_W_has_0P へ誤って NO_MATE を波及させないこと。",
+      "baseline_phase1_observation": [
+        {
+          "label": "nomate_W_has_1P",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        },
+        {
+          "label": "mate_W_has_0P",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+            "pv_usi": "PV (USI): 3d2d"
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-04",
+      "category_id": 6,
+      "title": "劣勢持駒ループカット vs 厳密局面一致 REPETITION 境界",
+      "sfens": [
+        {
+          "label": "inferior_hand_loop_8ply",
+          "sfen": "7k1/9/9/8R/9/9/9/9/9 b G 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        },
+        {
+          "label": "inferior_hand_cyc_S",
+          "sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b S 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        }
+      ],
+      "args": [
+        "--nodes",
+        "200000"
+      ],
+      "phase2_acceptance_requirement": "DfPnSolver の hand_ge 劣勢持駒ループカットを CertificateExtractor がそのまま REPETITION 葉や後退辺に変換してはならない。位置不変 NoMateCertificate へ還元できない場合は UNKNOWN へ安全降格すること。",
+      "baseline_phase1_observation": [
+        {
+          "label": "inferior_hand_loop_8ply",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        },
+        {
+          "label": "inferior_hand_cyc_S",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-05",
+      "category_id": 6,
+      "title": "閉じた位置不変サイクルによる無制限不詰み証明（連続王手千日手）",
+      "sfens": [
+        {
+          "label": "perpetual_check_cycle",
+          "sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        }
+      ],
+      "args": [
+        "--nodes",
+        "200000"
+      ],
+      "phase2_acceptance_requirement": "REPETITION 葉を用いず、閉じた位置不変戦略グラフとして NoMateCertificate を抽出し独立検証器で VALID となること。",
+      "baseline_phase1_observation": [
+        {
+          "label": "perpetual_check_cycle",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-06",
+      "category_id": 2,
+      "title": "双玉ルール（自玉ピンによる非合法王手 vs 正常1手詰）",
+      "sfens": [
+        {
+          "label": "dual_king_self_pin",
+          "sfen": "7kl/9/7P1/9/7G1/9/7r1/7K1/9 b - 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        },
+        {
+          "label": "dual_king_valid_1ply",
+          "sfen": "7kl/9/7P1/9/9/9/9/7K1/9 b G 1",
+          "expected_verdict": "MATE",
+          "expected_plies": 1,
+          "expected_shortest": true
+        }
+      ],
+      "args": [
+        "--shortest",
+        "--nodes",
+        "200000"
+      ],
+      "phase2_acceptance_requirement": "dual_king モードで自玉王手放置（2e2d）を王手候補から除外し、dual_king_valid_1ply では king_mode='dual_king' の有効証明書を出力すること。",
+      "baseline_phase1_observation": [
+        {
+          "label": "dual_king_self_pin",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        },
+        {
+          "label": "dual_king_valid_1ply",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+            "pv_usi": "PV (USI): G*2b"
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-07",
+      "category_id": 2,
+      "title": "禁手3種（打ち歩詰め・二歩・行き所のない駒）の探索器拒否",
+      "sfens": [
+        {
+          "label": "uchifuzume",
+          "sfen": "6lkl/9/7G1/9/9/9/9/9/9 b P 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        },
+        {
+          "label": "nifu",
+          "sfen": "6lkl/9/7G1/9/9/9/9/7P1/9 b P 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        },
+        {
+          "label": "dead_square_knight",
+          "sfen": "6lkl/9/7G1/9/9/9/9/9/9 b N 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        }
+      ],
+      "args": [
+        "--shortest",
+        "--nodes",
+        "200000"
+      ],
+      "phase2_acceptance_requirement": "3局面すべてで MATE を返さず、誤った MateCertificate を生成しないこと。",
+      "baseline_phase1_observation": [
+        {
+          "label": "uchifuzume",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        },
+        {
+          "label": "nifu",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        },
+        {
+          "label": "dead_square_knight",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-08",
+      "category_id": 8,
+      "title": "最短性証明契約（5手詰 T08 に対する U=5 かつ d=3 の両立）",
+      "sfens": [
+        {
+          "label": "t08_5ply",
+          "sfen": "8k/6g1l/7PP/9/9/9/9/9/9 b N2G 1",
+          "expected_verdict": "MATE",
+          "expected_plies": 5,
+          "expected_shortest": true
+        }
+      ],
+      "args": [
+        "--shortest",
+        "--nodes",
+        "200000"
+      ],
+      "phase2_acceptance_requirement": "shortest_proven=true (strict_mate_exact) の公開には ValueUpperBound(U=5) と ValueLowerBound(d=3) の両方が VALID である必要がある。d=1 のみ、または d=3 抽出失敗時は shortest_proven=false (strict_mate_upper_bound) へ降格すること。",
+      "baseline_phase1_observation": [
+        {
+          "label": "t08_5ply",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : MATE (verified=YES, plies=5, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+            "pv_usi": "PV (USI): G*2a 1a2a N*3c 2a1a G*2a"
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-09",
+      "category_id": 10,
+      "title": "探索ノード予算枯渇（--nodes 2）時の安全停止（不詰み混同禁止）",
+      "sfens": [
+        {
+          "label": "t08_budget_starved",
+          "sfen": "8k/6g1l/7PP/9/9/9/9/9/9 b N2G 1",
+          "expected_verdict": "UNKNOWN",
+          "expected_plies": null,
+          "expected_shortest": false
+        }
+      ],
+      "args": [
+        "--shortest",
+        "--nodes",
+        "2"
+      ],
+      "phase2_acceptance_requirement": "予算枯渇時は必ず UNKNOWN を返し、NO_MATE や未検証の MATE、shortest_proven=true を公開しないこと。",
+      "baseline_phase1_observation": [
+        {
+          "label": "t08_budget_starved",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : UNKNOWN (reason=node_limit)",
+            "pv_usi": ""
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-10",
+      "category_id": 3,
+      "title": "深さ打ち切り（--max-depth 3）による不詰み混同防止",
+      "sfens": [
+        {
+          "label": "t08_depth_truncated",
+          "sfen": "8k/6g1l/7PP/9/9/9/9/9/9 b N2G 1",
+          "expected_verdict": "UNKNOWN",
+          "expected_plies": null,
+          "expected_shortest": false
+        }
+      ],
+      "args": [
+        "--max-depth",
+        "3",
+        "--nodes",
+        "200000"
+      ],
+      "phase2_acceptance_requirement": "5手詰を max-depth=3 で打ち切った場合、無制限 NO_MATE / NoMateCertificate として出力してはならず、UNKNOWN（または有界下界 d=3）として扱うこと。",
+      "baseline_phase1_observation": [
+        {
+          "label": "t08_depth_truncated",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : UNKNOWN (reason=depth_limit)",
+            "pv_usi": ""
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-11",
+      "category_id": 12,
+      "title": "並列探索 1T vs 4T 判定・最短手数・証明書パリティ",
+      "sfens": [
+        {
+          "label": "t05_3ply",
+          "sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
+          "expected_verdict": "MATE",
+          "expected_plies": 3,
+          "expected_shortest": true
+        },
+        {
+          "label": "t06_3ply",
+          "sfen": "6skl/9/7S1/9/7R1/9/9/9/9 b G 1",
+          "expected_verdict": "MATE",
+          "expected_plies": 3,
+          "expected_shortest": true
+        },
+        {
+          "label": "t08_5ply",
+          "sfen": "8k/6g1l/7PP/9/9/9/9/9/9 b N2G 1",
+          "expected_verdict": "MATE",
+          "expected_plies": 5,
+          "expected_shortest": true
+        },
+        {
+          "label": "t33_mate",
+          "sfen": "7l1/7nk/6+R2/6S2/9/snnnlll2/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p+p+p1/rbbggggss b P 1",
+          "expected_verdict": "MATE",
+          "expected_plies": 3,
+          "expected_shortest": true
+        },
+        {
+          "label": "perpetual_cycle",
+          "sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        }
+      ],
+      "args": [
+        "--shortest",
+        "--nodes",
+        "200000"
+      ],
+      "parallel_threads_matrix": [
+        1,
+        4
+      ],
+      "phase2_acceptance_requirement": "1T/4T 間で verdict・plies・shortest_proven が完全一致し、両方で抽出された証明書が独立検証器で VALID となること。",
+      "baseline_phase1_observation": [
+        {
+          "label": "t05_3ply",
+          "runs": {
+            "t1": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : MATE (verified=YES, plies=3, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+              "pv_usi": "PV (USI): G*1b 2a1b G*2b"
+            },
+            "t4": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : MATE (verified=YES, plies=3, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+              "pv_usi": "PV (USI): G*1b 2a1b G*2b"
+            }
+          }
+        },
+        {
+          "label": "t06_3ply",
+          "runs": {
+            "t1": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : MATE (verified=YES, plies=3, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+              "pv_usi": "PV (USI): G*2b 3a2b 2c2b+"
+            },
+            "t4": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : MATE (verified=YES, plies=3, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+              "pv_usi": "PV (USI): G*3b 3a3b 2c2b+"
+            }
+          }
+        },
+        {
+          "label": "t08_5ply",
+          "runs": {
+            "t1": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : MATE (verified=YES, plies=5, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+              "pv_usi": "PV (USI): G*2a 1a2a N*3c 2a1a G*2a"
+            },
+            "t4": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : MATE (verified=YES, plies=5, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+              "pv_usi": "PV (USI): G*2a 1a2a N*3c 2a1a G*2a"
+            }
+          }
+        },
+        {
+          "label": "t33_mate",
+          "runs": {
+            "t1": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : MATE (verified=YES, plies=3, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+              "pv_usi": "PV (USI): 3c2c 1b1a 2c1c"
+            },
+            "t4": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : MATE (verified=YES, plies=3, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+              "pv_usi": "PV (USI): 3c2c 1b1a 2c1c"
+            }
+          }
+        },
+        {
+          "label": "perpetual_cycle",
+          "runs": {
+            "t1": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : NO_MATE",
+              "pv_usi": ""
+            },
+            "t4": {
+              "exit_code": 0,
+              "verdict_line": "Verdict : NO_MATE",
+              "pv_usi": ""
+            }
+          }
+        }
+      ]
+    },
+    {
+      "scenario_id": "SOL-12",
+      "category_id": 12,
+      "title": "並列探索における ProofStore(32)/BoundedProofStore(64) 上限・中断時レース耐性",
+      "sfens": [
+        {
+          "label": "t08_4t_tight_nodes",
+          "sfen": "8k/6g1l/7PP/9/9/9/9/9/9 b N2G 1",
+          "expected_verdict": "UNKNOWN_OR_VALID_MATE",
+          "expected_plies": 5,
+          "expected_shortest": null
+        },
+        {
+          "label": "inf_cyc_4t",
+          "sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b S 1",
+          "expected_verdict": "NO_MATE",
+          "expected_plies": null,
+          "expected_shortest": null
+        }
+      ],
+      "args": [
+        "--shortest",
+        "--threads",
+        "4",
+        "--nodes",
+        "50000"
+      ],
+      "phase2_acceptance_requirement": "並列ワーカー間での TT/ProofStore 上限 eviction や途中中断が発生しても、不完全な DAG や他ワーカーの path_dependent 結果が混入した証明書は独立検証器で必ず拒否され、公開判定は UNKNOWN へ安全降格すること。",
+      "baseline_phase1_observation": [
+        {
+          "label": "t08_4t_tight_nodes",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : MATE (verified=YES, plies=5, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+            "pv_usi": "PV (USI): G*2a 1a2a N*3c 2a1a G*2a"
+          }
+        },
+        {
+          "label": "inf_cyc_4t",
+          "run": {
+            "exit_code": 0,
+            "verdict_line": "Verdict : NO_MATE",
+            "pv_usi": ""
+          }
+        }
+      ]
+    }
+  ]
+}

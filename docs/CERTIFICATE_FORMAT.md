@@ -32,13 +32,15 @@
 | `initial_sfen` | `string` | 必須 | 履歴の起点局面 $P_{\text{start}}$ の正規 SFEN。 |
 | `initial_history_moves` | `string[]` | 必須 | $P_{\text{start}} \to P_0$ の順方向 USI 着手列（通常 `[]`）。 |
 | `attacker` | `enum` | 必須 | `"black"` / `"white"`。$P_0$ の手番と一致必須。 |
-| `bound_plies` | `uint32 \| null` | 条件必須 | `value_upper_bound`: 奇数 $1 \le U \le \text{UINT32\_MAX} - 1$。<br>`value_lower_bound`: 非負整数 $0 \le d \le \text{UINT32\_MAX} - 1$。<br>`mate` / `no_mate`: `null`。 |
-| `claim` | `string` | 必須 | `"forced_mate"` / `"unbounded_no_mate"` / `"mate_upper_bound"` / `"mate_lower_bound"` |
-| `claim_scope` | `enum` | 必須 | `"positional_and_history"`（`initial_history_moves == []` 時のみ許可）または `"conditional_on_initial_history"`（`initial_history_moves != []` 時必須）。 |
+| `bound_plies` | `uint32 \| null` | 条件必須 | `value_upper_bound`: **奇数 $1 \le U \le \text{UINT32\_MAX} - 2$**（`UINT32_MAX - 1` は偶数のため実質上限は `UINT32_MAX - 2`）。<br>`value_lower_bound`: 非負整数 $0 \le d \le \text{UINT32\_MAX} - 1$。<br>`mate` / `no_mate`: `null` 必須。違反（偶数・0・超過・非 `null`）は `INVALID (MALFORMED_HEADER_OR_SFEN)`。 |
+| `claim` | `string` | 必須 | `"forced_mate"` / `"unbounded_no_mate"` / `"mate_upper_bound"` / `"mate_lower_bound"`（`certificate_kind` と 1 対 1 一致必須） |
+| `claim_scope` | `enum` | 必須 | `"positional_and_history"`（`initial_history_moves == []` 時のみ必須）または `"conditional_on_initial_history"`（`initial_history_moves != []` 時のみ必須）。 |
 
-> **ヘッダ整合規則（`BLK-01`, `BLK-03`）**:
-> - `initial_history_moves` が非空なのに `claim_scope == "positional_and_history"` を主張する証明書、または `no_mate` に `initial_history_moves != []` を指定する証明書は `INVALID (MALFORMED_HEADER_OR_SFEN)`（または非対応条件付き主張として `UNKNOWN (UNSUPPORTED_PROFILE)`）で位置的主張への昇格を阻止する。
-> - `defender_hand_mode == "explicit"` や未知プロファイルは **`UNKNOWN (UNSUPPORTED_PROFILE)`** を返す（`INVALID` と混同しない）。
+> **ヘッダ整合・スキーマ・評価順序規則（`BLK-01`, `BLK-03`, `BLK-06`）**:
+> - **未知 JSON フィールド禁止**: `kagero.cert.v1` はヘッダ・`ruleset`・`dag`・各ノード／辺における未知フィールド（`additionalProperties: false`）を全面禁止し、検出時は `INVALID (MALFORMED_HEADER_OR_SFEN)` とする（`tsume.cert.v1` の `producer` は任意オブジェクトで型検査のみ・正当性根拠不使用）。
+> - **評価順序の固定**: 検証器は必ず **(1) JSON 構文・`format_version`**（未知バージョンは `UNKNOWN: UNSUPPORTED_FORMAT_VERSION`）→ **(2) 未知フィールド検査・`profile` / `ruleset`**（未知/未対応組合せは `UNKNOWN: UNSUPPORTED_PROFILE`）→ **(3) ヘッダ構文・SFEN・`claim_scope`・`bound_plies` 整合**（不整合は `INVALID: MALFORMED_HEADER_OR_SFEN`）→ **(4) DAG 構造・`ProofDag` 規則**（未知規則種別は `UNKNOWN: UNSUPPORTED_PROOF_RULE`）・**局面遷移** の順に評価する。
+> - **`claim_scope` 一意化**: `initial_history_moves` 非空で `claim_scope == "positional_and_history"`、空で `claim_scope == "conditional_on_initial_history"`、または `no_mate` で `initial_history_moves != []` の証明書はいずれも一貫して **`INVALID (MALFORMED_HEADER_OR_SFEN)`** を返す。
+> - **`explicit` プロファイル**: `defender_hand_mode == "explicit"` や未知プロファイルは **`UNKNOWN (UNSUPPORTED_PROFILE)`** を返す（`INVALID` と混同しない）。
 
 ---
 
@@ -69,7 +71,7 @@ enum class DagNodeKind : uint8_t {
 | --- | --- | --- |
 | **`MateCertificate`** | `MATED`, `ATTACK_OR`, `DEFEND_AND` | 1. 非循環（`CYCLE_DETECTED`）。<br>2. `DEFEND_AND` は `Legal_def(P) != ∅` かつ重複なく全件一致（`MISSING_BRANCH` / `EXTRA_OR_DUPLICATE_BRANCH`）。<br>3. 全経路で `AncUnion(v) ∩ Reach(v) == ∅`（`HISTORY_REVISIT`）。 |
 | **`ValueUpperBoundCertificate`** | 同上 | `MateCertificate` の全義務 ＋ ボトムアップ最長パス長 $h(\text{root}) \le U$（`BOUND_VIOLATION`）。 |
-| **`ValueLowerBoundCertificate`** | `ATTACK_ALL`, `DEFEND_CHOICE`, `NO_CHECKS`, `REPETITION`, `BOUND_EXHAUSTED` | 1. 非循環。<br>2. `ATTACK_ALL` は **`Legal_atk(P) != ∅`（`edges.size() >= 1`）** かつ全合法王手一致（空虚真禁止）。<br>3. `BOUND_EXHAUSTED` は攻方手番、または `Legal_def(P) != ∅` の玉方手番のみ（詰み偽装は `INVALID_TERMINAL`）。<br>4. `REPETITION` は到達時 `P ∈ Rec(π)`。<br>5. 検証器算出 `Dep(v)` と `path_dependent` 整合、かつ `Dep(v) != ∅` の共有禁止（`PATH_DEPENDENT_SHARING`）。<br>6. `SatBound` による `proven_lb(root) >= Finite(d)`（`BOUND_VIOLATION`）。 |
+| **`ValueLowerBoundCertificate`** | `ATTACK_ALL`, `DEFEND_CHOICE`, `NO_CHECKS`, `REPETITION`, `BOUND_EXHAUSTED` | 1. 非循環。<br>2. `ATTACK_ALL` は **`edges.size() >= 1` を先に検査（`edges.size() == 0` は `MISSING_BRANCH`）** した上で `Legal_atk(P) != ∅` かつ全合法王手一致（空虚真禁止）。<br>3. `BOUND_EXHAUSTED` は攻方手番、または `Legal_def(P) != ∅` の玉方手番のみ（詰み偽装は `INVALID_TERMINAL`）。<br>4. `REPETITION` は到達時 `P ∈ Rec(π)`。<br>5. 検証器算出 `Dep(v)` と `path_dependent` 整合、かつ `Dep(v) != ∅` の共有禁止（`PATH_DEPENDENT_SHARING`）。<br>6. `SatBound` による `proven_lb(root) >= Finite(d)`（`BOUND_VIOLATION`）。 |
 | **`NoMateCertificate`** | `ATTACK_ALL`, `DEFEND_CHOICE`, `NO_CHECKS` | 1. `initial_history_moves == []`。<br>2. `MATED`, `BOUND_EXHAUSTED`, `REPETITION` 全面禁止（`FORBIDDEN_NODE_KIND`）。<br>3. `ATTACK_ALL` は `edges.size() >= 1` かつ全合法王手一致。<br>4. サイクル・合流を許容しつつ全流入エッジの `STATE_MISMATCH` なし。 |
 
 ---
@@ -111,7 +113,10 @@ enum class VerificationFailureKind : uint8_t {
 };
 ```
 
-> **重要（`BLK-06`）**: 旧仕様では `UNSUPPORTED_FORMAT_VERSION` が `INVALID` 相当と混在し得たため、改訂版では**未知バージョン・未知プロファイル・未知証明規則・予算枯渇・算術表現上限超過をすべて `VerificationStatus::UNKNOWN` 側へ明確に分離**する。
+> **重要（`BLK-06`）**:
+> - 旧仕様では `UNSUPPORTED_FORMAT_VERSION` が `INVALID` 相当と混在し得たため、改訂版では**未知バージョン・未知プロファイル・未知証明規則・予算枯渇・算術表現上限超過をすべて `VerificationStatus::UNKNOWN` 側へ明確に分離**する。
+> - `UNSUPPORTED_PROFILE` は `profile` 名または `ruleset` フィールド組合せが未対応の場合、`UNSUPPORTED_PROOF_RULE` は `ProofDag` 内の個別ノード／証明規則種別が未対応の場合に返す。
+> - `SatBound` の飽和算術で表現上限（`UINT32_MAX - 1` への `sat_add1`）に達した場合は、飽和値のまま継続評価せず**即座に `UNKNOWN (VERIFY_BOUND_OVERFLOW)`** を返す。
 
 ---
 

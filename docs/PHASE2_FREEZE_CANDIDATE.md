@@ -46,10 +46,13 @@
 
 ---
 
-## 4. TCB 境界と依存関係
+## 4. TCB 境界と依存関係（詳細は `docs/PHASE2_TCB.md`）
 
-- **共有 TCB**: `Position`（盤面表現、`parse_sfen`、`do_move` / `undo_move`、`in_check`、`generate_checks`、`generate_evasions`、打ち歩詰め判定）のみ。
-- **TCB 外**: `DfPnSolver`、探索 TT / `BoundedTT`、`pn`/`dn`、優越判定、`hand_ge` 劣勢持駒カット、段階合駒展開、評価・並び替えヒューリスティック。
+- **エンドツーエンド TCB**:
+  1. `Position` 基盤（盤面表現、`parse_sfen`、`do_move` / `undo_move`、`in_check`、`generate_checks`、`generate_evasions`、打ち歩詰め・二歩・行き所のない駒・自玉王手放置判定）
+  2. `IndependentVerifier` コア（構造・合法手網羅・`ExactBoardKey`・`AncUnion`/`Reach`・`Dep(v)`・`SatBound` 飽和算術・履歴 5 条件検証）
+  3. 境界・予算・パーサ（厳格 JSON パーサ〔未知フィールド拒否〕、4 段階評価順、`VerifyBudget` 強制、`core.v1` / `tsume.cert.v1` 境界チェック）
+- **TCB 外**: `DfPnSolver`、探索 TT / `BoundedTT`、`pn`/`dn`、優越判定、`hand_ge` 劣勢持駒カット、段階合駒展開、評価・並び替えヒューリスティック、`CertificateExtractor`。
 - **共倒れ防止策**:
   1. 独立検証器は `DfPnSolver` および TT を一切参照しない純粋関数として実装（2B）。
   2. `generate_checks` / `generate_evasions` は素朴全疑似合法手フィルタとの単体差分テストを 2B で必須化。

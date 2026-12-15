@@ -901,4 +901,98 @@ end MudaaiComposition
 #print axioms thm_27_seq_composition
 #print axioms thm_27_non_confluence
 
+section CompositionAndSakui
+
+variable {Pos : Type} (G : Game Pos)
+
+/-- Uniqueness of ExactPrice (TASK-33) -/
+theorem thm_33_exact_price_unique {price : Pos → Pos → Nat} {p : Pos} {v1 v2 : Nat}
+    (h1 : ExactPrice G price p v1) (h2 : ExactPrice G price p v2) : v1 = v2 := by
+  rcases Nat.lt_trichotomy v1 v2 with hlt | rfl | hgt
+  · rcases h1.1 with ⟨h, hw⟩
+    exact absurd hw (h2.2 v1 hlt h)
+  · rfl
+  · rcases h2.1 with ⟨h, hw⟩
+    exact absurd hw (h1.2 v2 hgt h)
+
+/-- Global ExactPrice preservation under single-node local reduction (TASK-33) -/
+theorem thm_33_global_exact_preservation [DecidableEq Pos]
+    {p1 p2 : Pos → Pos → Nat} {u : Pos}
+    (hle : ∀ x y, p2 x y ≤ p1 x y)
+    (hother : ∀ x y, x ≠ u → p2 x y = p1 x y)
+    (hlocal : ∀ b, (∃ h, PriceWins G p2 h b u) → (∃ h, PriceWins G p1 h b u)) :
+    ∀ s v, ExactPrice G p2 s v ↔ ExactPrice G p1 s v := by
+  intro s v
+  have hiff := thm_27_global_value_preservation G hle hother hlocal
+  constructor
+  · intro ⟨hw, hmin⟩
+    refine ⟨(hiff s v).mp hw, fun n hn h hwn => ?_⟩
+    rcases (hiff s n).mpr ⟨h, hwn⟩ with ⟨h', hwn'⟩
+    exact hmin n hn h' hwn'
+  · intro ⟨hw, hmin⟩
+    refine ⟨(hiff s v).mpr hw, fun n hn h hwn => ?_⟩
+    rcases (hiff s n).mp ⟨h, hwn⟩ with ⟨h', hwn'⟩
+    exact hmin n hn h' hwn'
+
+/-- Sequential ExactPrice preservation across a re-evaluated reduction chain (TASK-33) -/
+theorem thm_33_seq_exact_preservation (p0 : Pos → Pos → Nat) (ps : List (Pos → Pos → Nat))
+    (hchain : ChainPreserves G p0 ps) :
+    ∀ s v, ExactPrice G (lastPrice p0 ps) s v ↔ ExactPrice G p0 s v := by
+  intro s v
+  have hiff := thm_27_seq_composition G p0 ps hchain
+  constructor
+  · intro ⟨hw, hmin⟩
+    refine ⟨(hiff s v).mp hw, fun n hn h hwn => ?_⟩
+    rcases (hiff s n).mpr ⟨h, hwn⟩ with ⟨h', hwn'⟩
+    exact hmin n hn h' hwn'
+  · intro ⟨hw, hmin⟩
+    refine ⟨(hiff s v).mpr hw, fun n hn h hwn => ?_⟩
+    rcases (hiff s n).mp ⟨h, hwn⟩ with ⟨h', hwn'⟩
+    exact hmin n hn h' hwn'
+
+/-- Positional shortest mate value predicate (TASK-34) -/
+def ShortestPos (p : Pos) (v : Nat) : Prop :=
+  WPos G v p ∧ ∀ n < v, ¬ WPos G n p
+
+theorem thm_34_shortest_pos_unique {p : Pos} {v1 v2 : Nat}
+    (h1 : ShortestPos G p v1) (h2 : ShortestPos G p v2) : v1 = v2 := by
+  rcases Nat.lt_trichotomy v1 v2 with hlt | rfl | hgt
+  · exact absurd h1.1 (h2.2 v1 hlt)
+  · rfl
+  · exact absurd h2.1 (h1.2 v2 hgt)
+
+/-- Cook-free attacker move predicate at node `p` for shortest mate `v + 1` (TASK-34):
+    `m_sakui` wins in `v` plies, and no alternative successor `m'` wins in `v` plies. -/
+def CookFreeAt (p : Pos) (v : Nat) (m_sakui : Pos) : Prop :=
+  G.turn p = Turn.atk ∧
+  m_sakui ∈ G.succ p ∧
+  WPos G v m_sakui ∧
+  (∀ m' ∈ G.succ p, m' ≠ m_sakui → ¬ WPos G v m')
+
+/-- Uniqueness of cook-free attacker choice at an ATK node (TASK-34) -/
+theorem thm_34_cook_free_unique_move {p : Pos} {v : Nat} {m1 m2 : Pos}
+    (hc1 : CookFreeAt G p v m1) (hc2 : CookFreeAt G p v m2) : m1 = m2 :=
+  Classical.byContradiction fun hne =>
+    hc1.2.2.2 m2 hc2.2.1 (fun heq => hne heq.symm) hc2.2.2.1
+
+/-- Order-independent Sakui value certification (TASK-34):
+    If two reduction sequences `pA` and `pB` both preserve `ExactPrice` wrt `p0`,
+    they agree on `ExactPrice` at every node regardless of reduction order. -/
+theorem thm_34_order_independent_sakui_cert
+    {p0 pA pB : Pos → Pos → Nat}
+    (hA : ∀ s v, ExactPrice G pA s v ↔ ExactPrice G p0 s v)
+    (hB : ∀ s v, ExactPrice G pB s v ↔ ExactPrice G p0 s v) :
+    ∀ s v, ExactPrice G pA s v ↔ ExactPrice G pB s v := by
+  intro s v
+  exact (hA s v).trans (hB s v).symm
+
+end CompositionAndSakui
+
+#print axioms thm_33_exact_price_unique
+#print axioms thm_33_global_exact_preservation
+#print axioms thm_33_seq_exact_preservation
+#print axioms thm_34_shortest_pos_unique
+#print axioms thm_34_cook_free_unique_move
+#print axioms thm_34_order_independent_sakui_cert
+
 end KageroPhase2

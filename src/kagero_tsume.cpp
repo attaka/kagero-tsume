@@ -351,16 +351,32 @@ inline bool neon_u64x2_nonzero(uint64x2_t v) {
 #endif
 
 struct MoveList {
-    static constexpr int CAP = 256;
+    // Standard Shogi theoretical max legal moves = 593 (tsume-shogi checks/evasions <= 593).
+    // Inline capacity 600 avoids heap allocations for all legal positions; any overflow
+    // spills into overflow_buf and sets overflowed=true so legal moves are never silently dropped.
+    static constexpr int CAP = 600;
     Move buf[CAP];
     int n = 0;
+    bool overflowed = false;
+    std::vector<Move> overflow_buf;
 
-    void clear() { n = 0; }
-    void push_back(Move m) { if (n < CAP) buf[n++] = m; }
-    bool empty() const { return n == 0; }
-    size_t size() const { return static_cast<size_t>(n); }
-    Move& operator[](size_t i) { return buf[i]; }
-    const Move& operator[](size_t i) const { return buf[i]; }
+    void clear() { n = 0; overflowed = false; overflow_buf.clear(); }
+    void push_back(Move m) {
+        if (n < CAP) {
+            buf[n++] = m;
+        } else {
+            overflowed = true;
+            overflow_buf.push_back(m);
+        }
+    }
+    bool empty() const { return n == 0 && overflow_buf.empty(); }
+    size_t size() const { return static_cast<size_t>(n) + overflow_buf.size(); }
+    Move& operator[](size_t i) {
+        return (i < static_cast<size_t>(CAP)) ? buf[i] : overflow_buf[i - static_cast<size_t>(CAP)];
+    }
+    const Move& operator[](size_t i) const {
+        return (i < static_cast<size_t>(CAP)) ? buf[i] : overflow_buf[i - static_cast<size_t>(CAP)];
+    }
     Move* begin() { return buf; }
     Move* end() { return buf + n; }
     const Move* begin() const { return buf; }
@@ -3325,6 +3341,13 @@ private:
             }
         }
 
+        if (moves.overflowed) {
+            uint8_t expected = 0;
+            shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::MOVELIST_OVERFLOW), std::memory_order_relaxed);
+            labort = true;
+            stop_flag.store(true, std::memory_order_relaxed);
+            return {1, 1, HAND_EMPTY, Move::none(), true, false};
+        }
         lpath.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
 
         const size_t n = moves.size();
@@ -3946,6 +3969,10 @@ private:
             }
         }
 
+        if (moves.overflowed) {
+            record_abort(AbortReason::MOVELIST_OVERFLOW);
+            return {1, 1, HAND_EMPTY, Move::none(), true, false};
+        }
         path_.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
 
         const size_t n = moves.size();
@@ -4485,6 +4512,10 @@ private:
             return {INF_PN, 0, Move::none(), dh};
         }
 
+        if (moves.overflowed) {
+            record_abort(AbortReason::MOVELIST_OVERFLOW);
+            return {1, 1, Move::none(), HAND_EMPTY};
+        }
         const size_t n = moves.size();
         size_t awake = (!is_or && has_interpose_sq)
             ? partition_staged_evasions(pos, moves, staged_interpositions_, stats_)
@@ -4895,6 +4926,13 @@ private:
             return {INF_PN, 0, Move::none(), dh};
         }
 
+        if (moves.overflowed) {
+            uint8_t expected = 0;
+            shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::MOVELIST_OVERFLOW), std::memory_order_relaxed);
+            labort = true;
+            stop_flag.store(true, std::memory_order_relaxed);
+            return {1, 1, Move::none(), HAND_EMPTY};
+        }
         const size_t n = moves.size();
         size_t awake = (!is_or && has_interpose_sq)
             ? partition_staged_evasions(pos, moves, staged_interpositions_, lst)

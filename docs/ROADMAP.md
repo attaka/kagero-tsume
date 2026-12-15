@@ -69,12 +69,12 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
 
 ### 段階的実装計画（`2A`〜`2G`）
 - **2A**：数学的仕様と型契約（`MateCertificate`, `NoMateCertificate`, `ValueUpperBoundCertificate`, `ValueLowerBoundCertificate`, `ProofDag`, `VerificationResult`）
-- **2B**：TT 非依存の独立検証器（合法手再生成・網羅性・履歴契約・DAG 共有検証・リソース中断 `UNKNOWN` 分離）
+- **2B**：TT 非依存の独立検証器＋TCB 単体検証（合法手再生成・網羅性・履歴契約・ゼロトラスト DAG 共有検証・リソース中断 `UNKNOWN` 分離）
 - **2C**：詰み証明書生成（強制詰み・手数上界証明書の抽出と統合検証）
-- **2D**：有界不詰み・手数境界証明（`ValueLowerBoundCertificate` 抽出と `UB == LB` 最短確定）
-- **2E**：無制限不詰み証明（玉方不変戦略 `NoMateCertificate` の抽出と独立検証）
+- **2D**：有界不詰み・手数境界証明（`ValueLowerBoundCertificate` 抽出と上界 $\text{Mate}_{\le n}$＋下界 $\text{NoMate}_{\le n-2}$ による最短確定）
+- **2E**：無制限不詰み証明（閉じた位置不変・玉方不変戦略 `NoMateCertificate` の抽出と独立検証）
 - **2F**：`ProofDag` 共有・JSON 永続化・外部検証 API（`--export-cert` / `--verify-cert`）
-- **2G**：差分検証・攻撃的改ざんテスト・Sanitizer・`formal-52` 比較・独立レビュー
+- **2G**：C++ オラクル＋RT 相互照合・22種攻撃的改ざんテスト・Sanitizer・`formal-52` 比較・独立レビュー
 
 ### 完了条件
 - 詰み証明を外部へ出力できること。

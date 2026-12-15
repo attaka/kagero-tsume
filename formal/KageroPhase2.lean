@@ -995,4 +995,104 @@ end CompositionAndSakui
 #print axioms thm_34_cook_free_unique_move
 #print axioms thm_34_order_independent_sakui_cert
 
+section ShogiBridge
+
+/-- Concrete Shogi ruleset interface bridging 9x9 implementation (`ExactBoardKey` + legal move generators)
+    to the abstract `Game State` model (ASM-BRIDGE-01..03, TASK-40). -/
+structure ShogiRulesetBridge (State Move : Type) where
+  turn : State → Turn
+  isInCheck : State → Turn → Bool
+  legalChecks : State → List Move
+  legalEvasions : State → List Move
+  applyMove : State → Move → State
+
+def ShogiRulesetBridge.toGame {State Move : Type} (B : ShogiRulesetBridge State Move) : Game State where
+  turn := B.turn
+  succ s := match B.turn s with
+    | Turn.atk => (B.legalChecks s).map (B.applyMove s)
+    | Turn.def => (B.legalEvasions s).map (B.applyMove s)
+  isMated s := decide (B.turn s = Turn.def) && B.isInCheck s Turn.def && (B.legalEvasions s).isEmpty
+
+theorem thm_40_bridge_mated_iff {State Move : Type} (B : ShogiRulesetBridge State Move) (s : State) :
+    B.toGame.isMated s = true ↔
+      B.turn s = Turn.def ∧ B.isInCheck s Turn.def = true ∧ B.legalEvasions s = [] := by
+  simp only [ShogiRulesetBridge.toGame, Bool.and_eq_true, decide_eq_true_eq, List.isEmpty_iff]
+  constructor
+  · rintro ⟨⟨ht, hc⟩, he⟩
+    exact ⟨ht, hc, he⟩
+  · rintro ⟨ht, hc, he⟩
+    exact ⟨⟨ht, hc⟩, he⟩
+
+theorem thm_40_bridge_root_equiv {State Move : Type} (B : ShogiRulesetBridge State Move) :
+    ∀ d s, WPos B.toGame d s ↔ WHistB B.toGame d s [] :=
+  root_equiv_empty B.toGame
+
+theorem thm_40_bridge_satbound_sound {State Move : Type} (B : ShogiRulesetBridge State Move) :
+    ∀ (t : LBTree State) d,
+      ValidLBTree B.toGame true [] t → leOptNat d (lbVal t) → ¬ WPos B.toGame d t.pos :=
+  fun t d hvalid hle => thm_17_guarded_lb_root_soundness B.toGame t d hvalid hle
+
+theorem thm_40_bridge_nomate_sound {State Move : Type} (B : ShogiRulesetBridge State Move) :
+    ∀ S, IsClosedDefenderSet B.toGame S → ∀ d s, S s → ¬ WPos B.toGame d s :=
+  thm_08_nomate_soundness B.toGame
+
+/-- Concrete hand-dominance conditions on ShogiRulesetBridge (TASK-37 / TASK-40) -/
+def ShogiHandDominates {State Move : Type} (B : ShogiRulesetBridge State Move)
+    (le : State → State → Prop) : Prop :=
+  ∀ s s', le s s' →
+    B.turn s = B.turn s' ∧
+    (B.turn s = Turn.def → B.isInCheck s Turn.def = true → B.isInCheck s' Turn.def = true) ∧
+    (B.turn s = Turn.atk →
+      ∀ m ∈ B.legalChecks s, ∃ m' ∈ B.legalChecks s', le (B.applyMove s m) (B.applyMove s' m')) ∧
+    (B.turn s = Turn.def →
+      ∀ m' ∈ B.legalEvasions s', ∃ m ∈ B.legalEvasions s, le (B.applyMove s m) (B.applyMove s' m'))
+
+theorem thm_40_bridge_hand_dominance_pos {State Move : Type}
+    (B : ShogiRulesetBridge State Move) (le : State → State → Prop)
+    (hdom : ShogiHandDominates B le) :
+    ∀ d s s', le s s' → WPos B.toGame d s → WPos B.toGame d s' := by
+  apply thm_05_hand_dominance_pos B.toGame le
+  intro s s' hle
+  rcases hdom s s' hle with ⟨hteq, hchk, hatk, hdef⟩
+  refine ⟨hteq, ?_, ?_, ?_⟩
+  · intro ht hm
+    rw [thm_40_bridge_mated_iff] at hm ⊢
+    rcases hm with ⟨_, hcs, hes⟩
+    refine ⟨hteq.symm.trans ht, hchk ht hcs, ?_⟩
+    cases hlist : B.legalEvasions s' with
+    | nil => rfl
+    | cons m' _ =>
+        have hmem' : m' ∈ B.legalEvasions s' := by simp [hlist]
+        rcases hdef ht m' hmem' with ⟨m, hmem, _⟩
+        rw [hes] at hmem
+        cases hmem
+  · intro hta q hq
+    simp only [ShogiRulesetBridge.toGame] at hta hq
+    rw [hta] at hq
+    simp only [List.mem_map] at hq
+    rcases hq with ⟨m, hm, rfl⟩
+    rcases hatk hta m hm with ⟨m', hm', hle'⟩
+    refine ⟨B.applyMove s' m', ?_, hle'⟩
+    simp only [ShogiRulesetBridge.toGame]
+    rw [hteq.symm.trans hta]
+    exact List.mem_map.mpr ⟨m', hm', rfl⟩
+  · intro htd q' hq'
+    simp only [ShogiRulesetBridge.toGame] at htd hq'
+    rw [hteq.symm.trans htd] at hq'
+    simp only [List.mem_map] at hq'
+    rcases hq' with ⟨m', hm', rfl⟩
+    rcases hdef htd m' hm' with ⟨m, hm, hle'⟩
+    refine ⟨B.applyMove s m, ?_, hle'⟩
+    simp only [ShogiRulesetBridge.toGame]
+    rw [htd]
+    exact List.mem_map.mpr ⟨m, hm, rfl⟩
+
+end ShogiBridge
+
+#print axioms thm_40_bridge_mated_iff
+#print axioms thm_40_bridge_root_equiv
+#print axioms thm_40_bridge_satbound_sound
+#print axioms thm_40_bridge_nomate_sound
+#print axioms thm_40_bridge_hand_dominance_pos
+
 end KageroPhase2

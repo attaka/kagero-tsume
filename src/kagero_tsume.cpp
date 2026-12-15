@@ -1912,6 +1912,44 @@ public:
         return (nom.found && nom.pv.size() == 1);
     }
 
+    // Regression: verify minimax-sound PV minimization never over-shortens a line below
+    // an ancestor AND-node's longest non-futile defense (1T/4T).
+    bool test_pv_minimax_ancestor_regression(Position pos, int num_threads) {
+        Config cfg;
+        cfg.max_nodes = 200000;
+        cfg.num_threads = num_threads;
+        cfg.find_shortest = true;
+        cfg.verify_proof = true;
+        cfg.find_nominal = true;
+        auto res = solve(pos, cfg);
+        if (res.verdict != Verdict::MATE || !res.verified || !res.shortest_proven ||
+            res.verified_max_plies != 5 || res.mudaai_excluded_plies != 5) {
+            return false;
+        }
+        // Build a legal 5-ply PV taking shorter ply-2 defense 3b3a (mate in 3 via G*2b)
+        // while ancestor AND-node j=1 has 5-ply defense L*2b.
+        static const char* usi_line[5] = {"R*1b", "3b3a", "1b1a+", "3a3b", "G*3c"};
+        std::vector<Move> crafted;
+        crafted.reserve(5);
+        Position cur = pos;
+        MoveList legal;
+        for (const char* u : usi_line) {
+            if (cur.side == BLACK) cur.generate_checks(legal);
+            else cur.generate_evasions(legal);
+            Move found = Move::none();
+            for (Move m : legal) {
+                if (m.to_usi() == u) { found = m; break; }
+            }
+            if (found.is_none()) return false;
+            crafted.push_back(found);
+            cur.do_move(found);
+        }
+        if (!verify_line_modulo(pos, crafted)) return false;
+        // Must refuse to over-shorten 5 -> 3 (ancestor j=1 has 5-ply L*2b).
+        bool ch = NominalExclusionSolver::minimize_nominal_pv(pos, crafted, this);
+        return (!ch && crafted.size() == 5);
+    }
+
     SolveResult solve(Position pos, const Config& cfg = Config{}) {
         auto t0 = std::chrono::steady_clock::now();
         SolveResult res;
@@ -2093,7 +2131,7 @@ public:
                             res.sakui_candidates = std::move(nom.sakui_candidates);
                             res.sakui_truncated = nom.sakui_truncated;
                         }
-                        if (res.mudaai_excluded_pv.size() >= 3 &&
+                        if (!nom.found && res.mudaai_excluded_pv.size() >= 3 &&
                             NominalExclusionSolver::minimize_nominal_pv(pos, res.mudaai_excluded_pv, this)) {
                             res.mudaai_removed_pairs = 0;
                             res.mudaai_cut_plies = 0;
@@ -5699,6 +5737,7 @@ private:
                 }
             };
 
+            s1.minimize_proven_pv(root, best_ev.pv);
             int sur1 = compute_pv_surplus_count(root, best_ev.pv);
             int target_len = static_cast<int>(best_ev.pv.size());
             if (sur1 == 0) {
@@ -5725,14 +5764,17 @@ private:
                     std::vector<uint64_t> epath2;
                     epath2.reserve(static_cast<size_t>(target_len + 4));
                     Eval ev2 = s2.extract_dfpn_pv_or(ep2, target_len, epath2);
-                    total_nodes += s2.nodes_;
                     if (!s2.aborted_ && ev2.mated && !ev2.pv.empty() &&
                         verify_line_modulo(root, ev2.pv) &&
                         compute_pv_surplus_count(root, ev2.pv) <= target_r) {
+                        s2.minimize_proven_pv(root, ev2.pv);
+                        total_nodes += s2.nodes_;
+                        int len2 = static_cast<int>(ev2.pv.size());
                         Result res{std::move(ev2.pv), true, total_nodes, {}, false};
-                        build_sakui_cands(s2, target_len, res);
+                        build_sakui_cands(s2, len2, res);
                         return res;
                     }
+                    total_nodes += s2.nodes_;
                 } else {
                     total_nodes += s2.nodes_;
                 }
@@ -5741,6 +5783,80 @@ private:
             Result res{std::move(best_ev.pv), true, total_nodes, {}, false};
             build_sakui_cands(s1, target_len, res);
             return res;
+        }
+
+        // Minimax-sound bottom-up PV minimizer on an already-proven NominalExclusionSolver:
+        // probes intermediate OR-nodes for shorter mates to tighten ntt_/nproof_, then ALWAYS
+        // re-extracts from root so every ancestor AND-node switches to its longest defense.
+        bool minimize_proven_pv(const Position& root, std::vector<Move>& pv,
+                                uint64_t step_nodes = 150000,
+                                double step_ms = 300.0,
+                                double total_budget_ms = 1500.0) {
+            if (pv.size() < 3) return false;
+            const uint64_t saved_max_nodes = max_nodes_;
+            const double saved_max_ms = max_ms_;
+            const bool saved_aborted = aborted_;
+            auto t_start = std::chrono::steady_clock::now();
+            bool changed = false;
+            int restarts = 0;
+            int k = static_cast<int>(pv.size()) - 3;
+            while (k >= 2 && restarts < 16) {
+                double used_total = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t_start).count();
+                if (used_total >= total_budget_ms) break;
+                Position cur = root;
+                std::vector<uint64_t> prefix_path;
+                prefix_path.reserve(static_cast<size_t>(k) + 32);
+                for (int i = 0; i < k; ++i) {
+                    prefix_path.push_back(nominal_key(cur));
+                    cur.do_move(pv[static_cast<size_t>(i)]);
+                }
+                int rem = static_cast<int>(pv.size()) - k;
+                if (cur.side != BLACK || rem < 3) { k -= 2; continue; }
+                bool updated_ntt = false;
+                while (rem >= 3) {
+                    double rem_total = total_budget_ms - std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t_start).count();
+                    if (rem_total <= 5.0) break;
+                    int d = rem - 2;
+                    double elapsed_s = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0_).count();
+                    aborted_ = false;
+                    max_nodes_ = nodes_ + step_nodes;
+                    max_ms_ = elapsed_s + std::min(step_ms, rem_total);
+                    Position cpos = cur;
+                    std::vector<uint64_t> cpath = prefix_path;
+                    NominalOutcome no = mid_nominal_or(cpos, INF_PN - 1, INF_PN - 1, d, cpath);
+                    if (aborted_ || no.pn != 0) break;
+                    updated_ntt = true;
+                    rem = d;
+                }
+                if (updated_ntt) {
+                    double elapsed_s = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0_).count();
+                    aborted_ = false;
+                    max_nodes_ = nodes_ + 200000;
+                    max_ms_ = elapsed_s + 500.0;
+                    Position ep = root;
+                    std::vector<uint64_t> epath;
+                    epath.reserve(pv.size() + 4);
+                    Eval ev = extract_dfpn_pv_or(ep, static_cast<int>(pv.size()), epath);
+                    if (!aborted_ && ev.mated && !ev.pv.empty() && ev.pv != pv &&
+                        verify_line_modulo(root, ev.pv) &&
+                        (max_surplus_ < 0 || compute_pv_surplus_count(root, ev.pv) <= max_surplus_)) {
+                        pv = std::move(ev.pv);
+                        changed = true;
+                        ++restarts;
+                        k = static_cast<int>(pv.size()) - 3;
+                        continue;
+                    }
+                }
+                k -= 2;
+            }
+            max_nodes_ = saved_max_nodes;
+            max_ms_ = saved_max_ms;
+            aborted_ = saved_aborted;
+            return changed;
         }
 
         static bool minimize_nominal_pv(const Position& root, std::vector<Move>& pv,
@@ -5780,18 +5896,24 @@ private:
                     std::vector<uint64_t> epath = prefix_path;
                     Eval ev = ns.extract_dfpn_pv_or(epos, d, epath);
                     if (ns.aborted_ || !ev.mated || ev.pv.empty() || static_cast<int>(ev.pv.size()) >= rem) break;
-                    if (k >= 2) {
-                        // Ensure parent AND-node (k - 1) has no longer-resisting defender move
+                    // Ensure EVERY ancestor AND-node (k - 1, k - 3, ..., 1) has no longer-resisting defense
+                    bool all_ancestors_ok = true;
+                    for (int j = k - 1; j >= 1; j -= 2) {
                         Position ppos = root;
                         std::vector<uint64_t> ppath;
-                        ppath.reserve(static_cast<size_t>(k) + 32);
-                        for (int i = 0; i < k - 1; ++i) {
+                        ppath.reserve(static_cast<size_t>(j) + 32);
+                        for (int i = 0; i < j; ++i) {
                             ppath.push_back(nominal_key(ppos));
                             ppos.do_move(pv[static_cast<size_t>(i)]);
                         }
-                        NominalOutcome pno = ns.mid_nominal_and(ppos, INF_PN - 1, INF_PN - 1, static_cast<int>(ev.pv.size()) + 1, ppath);
-                        if (ns.aborted_ || pno.pn != 0) break;
+                        int anc_limit = (k - j) + static_cast<int>(ev.pv.size());
+                        NominalOutcome pno = ns.mid_nominal_and(ppos, INF_PN - 1, INF_PN - 1, anc_limit, ppath);
+                        if (ns.aborted_ || pno.pn != 0) {
+                            all_ancestors_ok = false;
+                            break;
+                        }
                     }
+                    if (!all_ancestors_ok) break;
                     std::vector<Move> cand;
                     cand.reserve(static_cast<size_t>(k) + ev.pv.size());
                     cand.insert(cand.end(), pv.begin(), pv.begin() + k);
@@ -8363,6 +8485,21 @@ inline int run_self_test(bool verbose_stats = false) {
                       << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
                       << " plies=" << std::setw(2) << nm_pl
                       << " ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
+        // T37/T38: Minimax-sound PV minimization ancestor AND-node regression (1T/4T)
+        const std::string sfen_pv_minimax = "5l3/5pk2/7p1/5PPPP/9/9/9/9/9 b RG 1";
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver spv(1u << 15);
+            Position p_pv;
+            bool ok = p_pv.parse_sfen(sfen_pv_minimax) &&
+                      spv.test_pv_minimax_ancestor_regression(p_pv, nthreads);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T37_pv_minimax_anc_1T" : "T38_pv_minimax_anc_4T")
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " plies=5  ver=" << (ok ? "OK" : "NG") << "\n";
             if (ok) extra_passed++;
         }
     }

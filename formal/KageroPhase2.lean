@@ -1551,4 +1551,716 @@ end Task58ShogiBridgeDecomposition
 #print axioms thm_58_piece_conservation_capture
 #print axioms thm_58_uchifuzume_filter_sound
 
+section Task61GeometricVerification
+
+inductive ShogiColor | black | white
+deriving DecidableEq, Repr
+
+inductive ShogiPieceType
+  | none | pawn | lance | knight | silver | gold | bishop | rook | king
+  | proPawn | proLance | proKnight | proSilver | horse | dragon
+deriving DecidableEq, Repr
+
+/-- Exact C++ DX[8] from `src/proof/verifier.cpp` -/
+def dirDx : Fin 8 → Int
+  | ⟨0, _⟩ => 0
+  | ⟨1, _⟩ => 1
+  | ⟨2, _⟩ => 1
+  | ⟨3, _⟩ => 1
+  | ⟨4, _⟩ => 0
+  | ⟨5, _⟩ => -1
+  | ⟨6, _⟩ => -1
+  | ⟨7, _⟩ => -1
+
+/-- Exact C++ DY[8] from `src/proof/verifier.cpp` -/
+def dirDy : Fin 8 → Int
+  | ⟨0, _⟩ => -1
+  | ⟨1, _⟩ => -1
+  | ⟨2, _⟩ => 0
+  | ⟨3, _⟩ => 1
+  | ⟨4, _⟩ => 1
+  | ⟨5, _⟩ => 1
+  | ⟨6, _⟩ => 0
+  | ⟨7, _⟩ => -1
+
+/-- Opposite direction `(d + 4) & 7` used by `is_square_attacked_naive` -/
+def oppDir (d : Fin 8) : Fin 8 := ⟨(d.val + 4) % 8, by omega⟩
+
+theorem thm_61_opp_dir_neg (d : Fin 8) :
+    dirDx (oppDir d) = - dirDx d ∧
+    dirDy (oppDir d) = - dirDy d ∧
+    oppDir (oppDir d) = d := by
+  rcases d with ⟨d, hd⟩
+  match d with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide +revert
+  | _ + 8 => omega
+
+/-- Exact C++ `STEP_MASK[2][15]` from `src/proof/verifier.cpp` -/
+def cppStepMask : ShogiColor → ShogiPieceType → Nat
+  | .black, .none      => 0x00
+  | .black, .pawn      => 0x01
+  | .black, .lance     => 0x00
+  | .black, .knight    => 0x00
+  | .black, .silver    => 0xAB
+  | .black, .gold      => 0xD7
+  | .black, .bishop    => 0x00
+  | .black, .rook      => 0x00
+  | .black, .king      => 0xFF
+  | .black, .proPawn   => 0xD7
+  | .black, .proLance  => 0xD7
+  | .black, .proKnight => 0xD7
+  | .black, .proSilver => 0xD7
+  | .black, .horse     => 0x55
+  | .black, .dragon    => 0xAA
+  | .white, .none      => 0x00
+  | .white, .pawn      => 0x10
+  | .white, .lance     => 0x00
+  | .white, .knight    => 0x00
+  | .white, .silver    => 0xBA
+  | .white, .gold      => 0x7D
+  | .white, .bishop    => 0x00
+  | .white, .rook      => 0x00
+  | .white, .king      => 0xFF
+  | .white, .proPawn   => 0x7D
+  | .white, .proLance  => 0x7D
+  | .white, .proKnight => 0x7D
+  | .white, .proSilver => 0x7D
+  | .white, .horse     => 0x55
+  | .white, .dragon    => 0xAA
+
+/-- Exact C++ `SLIDE_MASK[2][15]` from `src/proof/verifier.cpp` -/
+def cppSlideMask : ShogiColor → ShogiPieceType → Nat
+  | .black, .none      => 0x00
+  | .black, .pawn      => 0x00
+  | .black, .lance     => 0x01
+  | .black, .knight    => 0x00
+  | .black, .silver    => 0x00
+  | .black, .gold      => 0x00
+  | .black, .bishop    => 0xAA
+  | .black, .rook      => 0x55
+  | .black, .king      => 0x00
+  | .black, .proPawn   => 0x00
+  | .black, .proLance  => 0x00
+  | .black, .proKnight => 0x00
+  | .black, .proSilver => 0x00
+  | .black, .horse     => 0xAA
+  | .black, .dragon    => 0x55
+  | .white, .none      => 0x00
+  | .white, .pawn      => 0x00
+  | .white, .lance     => 0x10
+  | .white, .knight    => 0x00
+  | .white, .silver    => 0x00
+  | .white, .gold      => 0x00
+  | .white, .bishop    => 0xAA
+  | .white, .rook      => 0x55
+  | .white, .king      => 0x00
+  | .white, .proPawn   => 0x00
+  | .white, .proLance  => 0x00
+  | .white, .proKnight => 0x00
+  | .white, .proSilver => 0x00
+  | .white, .horse     => 0xAA
+  | .white, .dragon    => 0x55
+
+def cppHasStep (c : ShogiColor) (pt : ShogiPieceType) (d : Fin 8) : Bool :=
+  (((cppStepMask c pt) >>> d.val) &&& 1) == 1
+
+def cppHasSlide (c : ShogiColor) (pt : ShogiPieceType) (d : Fin 8) : Bool :=
+  (((cppSlideMask c pt) >>> d.val) &&& 1) == 1
+
+/-- Pure 9x9 coordinate-geometry predicates (no bitmasks) -/
+def fwdDy : ShogiColor → Int
+  | .black => -1
+  | .white => 1
+
+def isCardUnit (dx dy : Int) : Bool :=
+  (dx == 0 && (dy == 1 || dy == -1)) || (dy == 0 && (dx == 1 || dx == -1))
+
+def isDiagUnit (dx dy : Int) : Bool :=
+  (dx == 1 || dx == -1) && (dy == 1 || dy == -1)
+
+def geoCanStep (c : ShogiColor) (pt : ShogiPieceType) (dx dy : Int) : Bool :=
+  match pt with
+  | .pawn => dx == 0 && dy == fwdDy c
+  | .silver => isDiagUnit dx dy || (dx == 0 && dy == fwdDy c)
+  | .gold | .proPawn | .proLance | .proKnight | .proSilver =>
+      isCardUnit dx dy || (isDiagUnit dx dy && dy == fwdDy c)
+  | .king => isCardUnit dx dy || isDiagUnit dx dy
+  | .horse => isCardUnit dx dy
+  | .dragon => isDiagUnit dx dy
+  | _ => false
+
+def geoCanSlide (c : ShogiColor) (pt : ShogiPieceType) (dx dy : Int) : Bool :=
+  match pt with
+  | .lance => dx == 0 && dy == fwdDy c
+  | .bishop | .horse => isDiagUnit dx dy
+  | .rook | .dragon => isCardUnit dx dy
+  | _ => false
+
+/-- Equivalence of `STEP_MASK` and coordinate geometry across all 240 `(color, piece, dir)` cases -/
+theorem thm_61_step_mask_equiv_geo (c : ShogiColor) (pt : ShogiPieceType) (d : Fin 8) :
+    cppHasStep c pt d = geoCanStep c pt (dirDx d) (dirDy d) := by
+  rcases d with ⟨d, hd⟩
+  cases c <;> cases pt <;> (
+    match d with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide +revert
+    | _ + 8 => omega)
+
+/-- Equivalence of `SLIDE_MASK` and coordinate geometry across all 240 `(color, piece, dir)` cases -/
+theorem thm_61_slide_mask_equiv_geo (c : ShogiColor) (pt : ShogiPieceType) (d : Fin 8) :
+    cppHasSlide c pt d = geoCanSlide c pt (dirDx d) (dirDy d) := by
+  rcases d with ⟨d, hd⟩
+  cases c <;> cases pt <;> (
+    match d with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide +revert
+    | _ + 8 => omega)
+
+/-- Forward ray-clear predicate for intermediate squares `1 .. k-1` along `(dx, dy)` -/
+def rayClear (occ : Int → Int → Bool) (sx sy dx dy : Int) (k : Nat) : Bool :=
+  (List.range k).all fun idx =>
+    if idx == 0 then true else !occ (sx + Int.ofNat idx * dx) (sy + Int.ofNat idx * dy)
+
+/-- Ray-blocker symmetry between move generation `(sx, sy) -> (tx, ty)` along `d`
+    and attack scan `(tx, ty) -> (sx, sy)` along `oppDir d` -/
+theorem thm_61_attack_ray_symmetry (occ : Int → Int → Bool)
+    (sx sy : Int) (d : Fin 8) (k : Nat) (_hk : k ≥ 1) :
+    let dx := dirDx d
+    let dy := dirDy d
+    let tx := sx + Int.ofNat k * dx
+    let ty := sy + Int.ofNat k * dy
+    (rayClear occ sx sy dx dy k = true ↔
+     rayClear occ tx ty (dirDx (oppDir d)) (dirDy (oppDir d)) k = true) := by
+  intro dx dy tx ty
+  rcases thm_61_opp_dir_neg d with ⟨hdx, hdy, _⟩
+  simp only [rayClear, List.all_eq_true, List.mem_range]
+  constructor
+  · intro h j hj
+    by_cases hj0 : j = 0
+    · simp [hj0]
+    · have hj_lt : j < k := hj
+      have hkj_pos : 0 < k - j ∧ k - j < k := by omega
+      have hf := h (k - j) hkj_pos.2
+      have hne : (k - j == 0) = false := by
+        simp only [beq_eq_false_iff_ne, ne_eq]
+        omega
+      simp only [hne, Bool.false_eq_true, ↓reduceIte] at hf
+      have hj_ne : (j == 0) = false := by
+        simp only [beq_eq_false_iff_ne, ne_eq]
+        exact hj0
+      simp only [hj_ne, Bool.false_eq_true, ↓reduceIte]
+      have hx : tx + Int.ofNat j * dirDx (oppDir d) = sx + Int.ofNat (k - j) * dx := by
+        rw [hdx]
+        have hk_eq : (k : Int) = ((k - j : Nat) : Int) + (j : Int) := by omega
+        have hmul : (k : Int) * dirDx d = ((k - j : Nat) : Int) * dirDx d + (j : Int) * dirDx d := by
+          rw [hk_eq, Int.add_mul]
+        dsimp only [tx, dx, Int.ofNat_eq_natCast]
+        rw [Int.mul_neg]
+        omega
+      have hy : ty + Int.ofNat j * dirDy (oppDir d) = sy + Int.ofNat (k - j) * dy := by
+        rw [hdy]
+        have hk_eq : (k : Int) = ((k - j : Nat) : Int) + (j : Int) := by omega
+        have hmul : (k : Int) * dirDy d = ((k - j : Nat) : Int) * dirDy d + (j : Int) * dirDy d := by
+          rw [hk_eq, Int.add_mul]
+        dsimp only [ty, dy, Int.ofNat_eq_natCast]
+        rw [Int.mul_neg]
+        omega
+      rw [hx, hy]
+      exact hf
+  · intro h j hj
+    by_cases hj0 : j = 0
+    · simp [hj0]
+    · have hj_lt : j < k := hj
+      have hkj_pos : 0 < k - j ∧ k - j < k := by omega
+      have hb := h (k - j) hkj_pos.2
+      have hne : (k - j == 0) = false := by
+        simp only [beq_eq_false_iff_ne, ne_eq]
+        omega
+      simp only [hne, Bool.false_eq_true, ↓reduceIte] at hb
+      have hj_ne : (j == 0) = false := by
+        simp only [beq_eq_false_iff_ne, ne_eq]
+        exact hj0
+      simp only [hj_ne, Bool.false_eq_true, ↓reduceIte]
+      have hx : tx + Int.ofNat (k - j) * dirDx (oppDir d) = sx + Int.ofNat j * dx := by
+        rw [hdx]
+        have hk_eq : (k : Int) = ((k - j : Nat) : Int) + (j : Int) := by omega
+        have hmul : (k : Int) * dirDx d = ((k - j : Nat) : Int) * dirDx d + (j : Int) * dirDx d := by
+          rw [hk_eq, Int.add_mul]
+        dsimp only [tx, dx, Int.ofNat_eq_natCast]
+        rw [Int.mul_neg]
+        omega
+      have hy : ty + Int.ofNat (k - j) * dirDy (oppDir d) = sy + Int.ofNat j * dy := by
+        rw [hdy]
+        have hk_eq : (k : Int) = ((k - j : Nat) : Int) + (j : Int) := by omega
+        have hmul : (k : Int) * dirDy d = ((k - j : Nat) : Int) * dirDy d + (j : Int) * dirDy d := by
+          rw [hk_eq, Int.add_mul]
+        dsimp only [ty, dy, Int.ofNat_eq_natCast]
+        rw [Int.mul_neg]
+        omega
+      rw [← hx, ← hy]
+      exact hb
+
+end Task61GeometricVerification
+
+#print axioms thm_61_opp_dir_neg
+#print axioms thm_61_step_mask_equiv_geo
+#print axioms thm_61_slide_mask_equiv_geo
+#print axioms thm_61_attack_ray_symmetry
+
+section Task62BoardKeyAndSfen
+
+def ShogiPieceType.toNat : ShogiPieceType → Nat
+  | .none      => 0
+  | .pawn      => 1
+  | .lance     => 2
+  | .knight    => 3
+  | .silver    => 4
+  | .gold      => 5
+  | .bishop    => 6
+  | .rook      => 7
+  | .king      => 8
+  | .proPawn   => 9
+  | .proLance  => 10
+  | .proKnight => 11
+  | .proSilver => 12
+  | .horse     => 13
+  | .dragon    => 14
+
+def natToPieceType : Nat → Option ShogiPieceType
+  | 1  => some .pawn
+  | 2  => some .lance
+  | 3  => some .knight
+  | 4  => some .silver
+  | 5  => some .gold
+  | 6  => some .bishop
+  | 7  => some .rook
+  | 8  => some .king
+  | 9  => some .proPawn
+  | 10 => some .proLance
+  | 11 => some .proKnight
+  | 12 => some .proSilver
+  | 13 => some .horse
+  | 14 => some .dragon
+  | _  => Option.none
+
+/-- C++ `make_piece(c, pt)` encoding: bit 4 = color, bits 0..3 = pt -/
+def encodePiece (c : ShogiColor) (pt : ShogiPieceType) : Nat :=
+  if pt == .none then 0 else (match c with | .black => 0 | .white => 16) + pt.toNat
+
+def decodePiece (code : Nat) : Option (ShogiColor × ShogiPieceType) :=
+  if code == 0 || code ≥ 32 then Option.none
+  else
+    let c := if code / 16 == 0 then ShogiColor.black else ShogiColor.white
+    (natToPieceType (code % 16)).map fun pt => (c, pt)
+
+theorem thm_62_piece_roundtrip (c : ShogiColor) (pt : ShogiPieceType) (hne : pt ≠ .none) :
+    decodePiece (encodePiece c pt) = some (c, pt) := by
+  cases c <;> cases pt <;> simp at hne <;> decide
+
+theorem thm_62_piece_injective (c1 c2 : ShogiColor) (pt1 pt2 : ShogiPieceType)
+    (h1 : pt1 ≠ .none) (h2 : pt2 ≠ .none)
+    (heq : encodePiece c1 pt1 = encodePiece c2 pt2) :
+    c1 = c2 ∧ pt1 = pt2 := by
+  have hdec := congrArg decodePiece heq
+  rw [thm_62_piece_roundtrip c1 pt1 h1, thm_62_piece_roundtrip c2 pt2 h2] at hdec
+  injection hdec with hpair
+  injection hpair with hc hpt
+  exact ⟨hc, hpt⟩
+
+/-- SFEN piece token encoding & decoding round-trip -/
+def sfenEncodePiece (c : ShogiColor) (pt : ShogiPieceType) : Option String :=
+  match c, pt with
+  | _, .none => Option.none
+  | .black, .pawn => some "P"
+  | .black, .lance => some "L"
+  | .black, .knight => some "N"
+  | .black, .silver => some "S"
+  | .black, .gold => some "G"
+  | .black, .bishop => some "B"
+  | .black, .rook => some "R"
+  | .black, .king => some "K"
+  | .black, .proPawn => some "+P"
+  | .black, .proLance => some "+L"
+  | .black, .proKnight => some "+N"
+  | .black, .proSilver => some "+S"
+  | .black, .horse => some "+B"
+  | .black, .dragon => some "+R"
+  | .white, .pawn => some "p"
+  | .white, .lance => some "l"
+  | .white, .knight => some "n"
+  | .white, .silver => some "s"
+  | .white, .gold => some "g"
+  | .white, .bishop => some "b"
+  | .white, .rook => some "r"
+  | .white, .king => some "k"
+  | .white, .proPawn => some "+p"
+  | .white, .proLance => some "+l"
+  | .white, .proKnight => some "+n"
+  | .white, .proSilver => some "+s"
+  | .white, .horse => some "+b"
+  | .white, .dragon => some "+r"
+
+def sfenDecodePiece : String → Option (ShogiColor × ShogiPieceType)
+  | "P"  => some (.black, .pawn)
+  | "L"  => some (.black, .lance)
+  | "N"  => some (.black, .knight)
+  | "S"  => some (.black, .silver)
+  | "G"  => some (.black, .gold)
+  | "B"  => some (.black, .bishop)
+  | "R"  => some (.black, .rook)
+  | "K"  => some (.black, .king)
+  | "+P" => some (.black, .proPawn)
+  | "+L" => some (.black, .proLance)
+  | "+N" => some (.black, .proKnight)
+  | "+S" => some (.black, .proSilver)
+  | "+B" => some (.black, .horse)
+  | "+R" => some (.black, .dragon)
+  | "p"  => some (.white, .pawn)
+  | "l"  => some (.white, .lance)
+  | "n"  => some (.white, .knight)
+  | "s"  => some (.white, .silver)
+  | "g"  => some (.white, .gold)
+  | "b"  => some (.white, .bishop)
+  | "r"  => some (.white, .rook)
+  | "k"  => some (.white, .king)
+  | "+p" => some (.white, .proPawn)
+  | "+l" => some (.white, .proLance)
+  | "+n" => some (.white, .proKnight)
+  | "+s" => some (.white, .proSilver)
+  | "+b" => some (.white, .horse)
+  | "+r" => some (.white, .dragon)
+  | _    => Option.none
+
+theorem thm_62_sfen_token_roundtrip (c : ShogiColor) (pt : ShogiPieceType) (hne : pt ≠ .none) :
+    (sfenEncodePiece c pt).bind sfenDecodePiece = some (c, pt) := by
+  cases c <;> cases pt <;> simp at hne <;> decide
+
+theorem thm_62_sfen_token_injective (c1 c2 : ShogiColor) (pt1 pt2 : ShogiPieceType) (s : String)
+    (h1 : pt1 ≠ .none) (h2 : pt2 ≠ .none)
+    (e1 : sfenEncodePiece c1 pt1 = some s) (e2 : sfenEncodePiece c2 pt2 = some s) :
+    c1 = c2 ∧ pt1 = pt2 := by
+  have d1 := thm_62_sfen_token_roundtrip c1 pt1 h1
+  have d2 := thm_62_sfen_token_roundtrip c2 pt2 h2
+  rw [e1] at d1
+  rw [e2] at d2
+  simp only [Option.bind_some] at d1 d2
+  rw [d1] at d2
+  injection d2 with hpair
+  injection hpair with hc hpt
+  exact ⟨hc, hpt⟩
+
+/-- Abstract `ExactBoardKey` representation (`board[81]`, `black_hand[8]`, `white_hand[8]`, `turn`) -/
+@[ext]
+structure BoardKeySpec where
+  board : Fin 81 → Nat
+  blackHand : Fin 8 → Nat
+  whiteHand : Fin 8 → Nat
+  turn : Turn
+
+def IsValidBoardCell (v : Nat) : Prop :=
+  v = 0 ∨ (decodePiece v).isSome
+
+def normalizeCell (v : Nat) : Nat :=
+  if (decodePiece v).isSome then v else 0
+
+def normalizeKey (k : BoardKeySpec) : BoardKeySpec where
+  board i := normalizeCell (k.board i)
+  blackHand i := if i.val = 0 then 0 else k.blackHand i
+  whiteHand i := if i.val = 0 then 0 else k.whiteHand i
+  turn := k.turn
+
+def IsNormalizedKey (k : BoardKeySpec) : Prop :=
+  (∀ i : Fin 81, IsValidBoardCell (k.board i)) ∧
+  k.blackHand ⟨0, by decide⟩ = 0 ∧
+  k.whiteHand ⟨0, by decide⟩ = 0
+
+theorem normalizeCell_idempotent (v : Nat) :
+    normalizeCell (normalizeCell v) = normalizeCell v := by
+  unfold normalizeCell
+  cases h : decodePiece v with
+  | none => simp [decodePiece]
+  | some p => simp [h]
+
+theorem thm_62_normalize_idempotent (k : BoardKeySpec) :
+    normalizeKey (normalizeKey k) = normalizeKey k := by
+  ext i
+  · exact normalizeCell_idempotent (k.board i)
+  · simp only [normalizeKey]; split <;> simp_all
+  · simp only [normalizeKey]; split <;> simp_all
+  · rfl
+
+theorem thm_62_normalized_ext (k1 k2 : BoardKeySpec)
+    (hn1 : IsNormalizedKey k1) (hn2 : IsNormalizedKey k2)
+    (hb : ∀ i : Fin 81, k1.board i = k2.board i)
+    (hbh : ∀ i : Fin 8, 1 ≤ i.val → k1.blackHand i = k2.blackHand i)
+    (hwh : ∀ i : Fin 8, 1 ≤ i.val → k1.whiteHand i = k2.whiteHand i)
+    (ht : k1.turn = k2.turn) :
+    k1 = k2 := by
+  ext i
+  · exact hb i
+  · by_cases hi : i.val = 0
+    · have hi0 : i = ⟨0, by decide⟩ := Fin.ext hi
+      rw [hi0, hn1.2.1, hn2.2.1]
+    · exact hbh i (by omega)
+  · by_cases hi : i.val = 0
+    · have hi0 : i = ⟨0, by decide⟩ := Fin.ext hi
+      rw [hi0, hn1.2.2, hn2.2.2]
+    · exact hwh i (by omega)
+  · exact ht
+
+end Task62BoardKeyAndSfen
+
+#print axioms thm_62_piece_roundtrip
+#print axioms thm_62_piece_injective
+#print axioms thm_62_sfen_token_roundtrip
+#print axioms thm_62_sfen_token_injective
+#print axioms thm_62_normalize_idempotent
+#print axioms thm_62_normalized_ext
+
+section Task63UchifuzumeCompleteness
+
+/-- 2-tier well-founded model of `verifier.cpp` check/evasion generation:
+    Tier 0 (`tier0Evasions`) only calls `pseudoEvasions` and `isInCheckAfter` (no recursion).
+    Tier 1 (`tier1Checks`) filters pseudo-checks by `isInCheckAfter` and, when `forbidUchifuzume = true`,
+    excludes pawn drops whose `tier0Evasions` list is empty. -/
+def tier0Evasions {State : Type}
+    (isInCheckAfter : State → Turn → Bool)
+    (pseudoEvasions : State → List State)
+    (s : State) : List State :=
+  (pseudoEvasions s).filter fun s' => !isInCheckAfter s' Turn.def
+
+def tier1Checks {State : Type}
+    (isInCheckAfter : State → Turn → Bool)
+    (pseudoChecks : State → List (Bool × State))
+    (pseudoEvasions : State → List State)
+    (forbidUchifuzume : Bool)
+    (s : State) : List State :=
+  ((pseudoChecks s).filter fun m =>
+    isInCheckAfter m.2 Turn.def &&
+    !(forbidUchifuzume && m.1 && (tier0Evasions isInCheckAfter pseudoEvasions m.2).isEmpty)
+  ).map Prod.snd
+
+theorem thm_63_tier0_evasions_iff {State : Type}
+    (isInCheckAfter : State → Turn → Bool)
+    (pseudoEvasions : State → List State)
+    (s s' : State) :
+    s' ∈ tier0Evasions isInCheckAfter pseudoEvasions s ↔
+      s' ∈ pseudoEvasions s ∧ isInCheckAfter s' Turn.def = false := by
+  simp [tier0Evasions, List.mem_filter]
+
+theorem thm_63_uchifuzume_sound_complete {State : Type}
+    (isInCheckAfter : State → Turn → Bool)
+    (pseudoChecks : State → List (Bool × State))
+    (pseudoEvasions : State → List State)
+    (s s' : State) :
+    s' ∈ tier1Checks isInCheckAfter pseudoChecks pseudoEvasions true s ↔
+      ∃ isDropPawn : Bool,
+        (isDropPawn, s') ∈ pseudoChecks s ∧
+        isInCheckAfter s' Turn.def = true ∧
+        ¬ (isDropPawn = true ∧ tier0Evasions isInCheckAfter pseudoEvasions s' = []) := by
+  simp only [tier1Checks, List.mem_map, List.mem_filter, Bool.true_and, Bool.and_eq_true,
+    Bool.not_eq_true', Bool.and_eq_false_iff, List.isEmpty_eq_false_iff]
+  constructor
+  · rintro ⟨⟨dp, st⟩, ⟨hmem, hchk, hnot⟩, rfl⟩
+    refine ⟨dp, hmem, hchk, ?_⟩
+    rintro ⟨rfl, hemp⟩
+    simp [hemp] at hnot
+  · rintro ⟨dp, hmem, hchk, hnot⟩
+    refine ⟨(dp, s'), ⟨hmem, hchk, ?_⟩, rfl⟩
+    cases dp
+    · left; rfl
+    · right
+      cases hev : tier0Evasions isInCheckAfter pseudoEvasions s' with
+      | nil => exact absurd ⟨rfl, hev⟩ hnot
+      | cons _ _ => simp
+
+theorem thm_63_uchifuzume_allow_all_checks {State : Type}
+    (isInCheckAfter : State → Turn → Bool)
+    (pseudoChecks : State → List (Bool × State))
+    (pseudoEvasions : State → List State)
+    (s s' : State) :
+    s' ∈ tier1Checks isInCheckAfter pseudoChecks pseudoEvasions false s ↔
+      ∃ isDropPawn : Bool,
+        (isDropPawn, s') ∈ pseudoChecks s ∧
+        isInCheckAfter s' Turn.def = true := by
+  simp [tier1Checks, List.mem_map, List.mem_filter]
+
+end Task63UchifuzumeCompleteness
+
+#print axioms thm_63_tier0_evasions_iff
+#print axioms thm_63_uchifuzume_sound_complete
+#print axioms thm_63_uchifuzume_allow_all_checks
+
+section Task64GhiRelaxationConditions
+
+/- Exact ancestor dependency set `DepSet(t)` of an `LBTree`:
+   positions referenced by `repetition` leaves that are not bound by an ancestor inside `t`. -/
+mutual
+  def depSet {Pos : Type} [DecidableEq Pos] : LBTree Pos → List Pos
+    | .noChecks _ => []
+    | .repetition p => [p]
+    | .boundExhausted _ => []
+    | .attackAll p cs => (depSetList cs).filter (· != p)
+    | .defendChoice p c => (depSet c).filter (· != p)
+
+  def depSetList {Pos : Type} [DecidableEq Pos] : List (LBTree Pos) → List Pos
+    | [] => []
+    | c :: cs => depSet c ++ depSetList cs
+end
+
+private theorem mem_depSetList {Pos : Type} [DecidableEq Pos] {c : LBTree Pos}
+    {cs : List (LBTree Pos)} {x : Pos} (hc : c ∈ cs) (hx : x ∈ depSet c) :
+    x ∈ depSetList cs := by
+  induction cs with
+  | nil => cases hc
+  | cons hd tl ih =>
+      simp only [depSetList, List.mem_append]
+      rcases List.mem_cons.mp hc with rfl | htl
+      · exact Or.inl hx
+      · exact Or.inr (ih htl)
+
+/-- Sufficiency of `DepSet(t) ⊆ hist` for `ValidLBTree G true hist t` (TASK-64):
+    If `t` is valid under some `h0`, then `t` is valid under ANY `hist` containing `depSet t`. -/
+theorem thm_64_dep_subset_hist_sound {Pos : Type} [DecidableEq Pos] (G : Game Pos) :
+    ∀ (t : LBTree Pos) (h0 hist : List Pos),
+      ValidLBTree G true h0 t →
+      (∀ x ∈ depSet t, x ∈ hist) →
+      ValidLBTree G true hist t
+  | .noChecks _, _, _, hv, _ => by simpa [ValidLBTree] using hv
+  | .repetition p, _, _, _, hsub => by simpa [ValidLBTree] using hsub p (by simp [depSet])
+  | .boundExhausted _, _, _, hv, _ => by simpa [ValidLBTree] using hv
+  | .attackAll p cs, h0, hist, hv, hsub => by
+      simp only [ValidLBTree] at hv ⊢
+      rcases hv with ⟨hatk, hcov, hvalid_cs⟩
+      refine ⟨hatk, hcov, fun c hc => ?_⟩
+      apply thm_64_dep_subset_hist_sound G c (p :: h0) (p :: hist) (hvalid_cs c hc)
+      intro x hx
+      by_cases hxp : x = p
+      · subst hxp; exact List.mem_cons_self
+      · apply List.mem_cons_of_mem
+        apply hsub
+        simp only [depSet, List.mem_filter, bne_iff_ne, ne_eq]
+        exact ⟨mem_depSetList hc hx, hxp⟩
+  | .defendChoice p c, h0, hist, hv, hsub => by
+      simp only [ValidLBTree] at hv ⊢
+      rcases hv with ⟨hdef, hm, hmem, hvc⟩
+      refine ⟨hdef, hm, hmem, ?_⟩
+      apply thm_64_dep_subset_hist_sound G c (p :: h0) (p :: hist) hvc
+      intro x hx
+      by_cases hxp : x = p
+      · subst hxp; exact List.mem_cons_self
+      · apply List.mem_cons_of_mem
+        apply hsub
+        simp only [depSet, List.mem_filter, bne_iff_ne, ne_eq]
+        exact ⟨hx, hxp⟩
+
+/-- Empty dependency set (`depSet t = []`) guarantees soundness under ARBITRARY `hist`,
+    justifying DAG/TT sharing even when `in_degree > 1` (TASK-64). -/
+theorem thm_64_empty_dep_sound_any_hist {Pos : Type} [DecidableEq Pos] (G : Game Pos)
+    (t : LBTree Pos) (h0 : List Pos)
+    (hv : ValidLBTree G true h0 t) (hemp : depSet t = []) :
+    ∀ hist, ValidLBTree G true hist t := by
+  intro hist
+  exact thm_64_dep_subset_hist_sound G t h0 hist hv (fun x hx => by simp [hemp] at hx)
+
+theorem thm_64_empty_dep_lb_sound {Pos : Type} [DecidableEq Pos] (G : Game Pos)
+    (t : LBTree Pos) (h0 : List Pos) (d : Nat)
+    (hv : ValidLBTree G true h0 t) (hemp : depSet t = []) (hle : leOptNat d (lbVal t)) :
+    ∀ hist, ¬ WHistB G d t.pos hist := by
+  intro hist
+  exact thm_17_guarded_lb_hist_soundness G d t hist
+    (thm_64_empty_dep_sound_any_hist G t h0 hv hemp hist) hle
+
+end Task64GhiRelaxationConditions
+
+#print axioms thm_64_dep_subset_hist_sound
+#print axioms thm_64_empty_dep_sound_any_hist
+#print axioms thm_64_empty_dep_lb_sound
+
+section Task65GlobalSoundness
+
+/-- Unified proof-carrying solver bundle combining:
+    - `DecomposedBridgeObligations` (`ASM-BRIDGE-01..03`)
+    - Upper bound `U` (`WPos`)
+    - `SatBound` Option 1 lower bound `L` (`ValidLBTree ... true`)
+    - Sequential mudaai reduction chain (`ChainPreserves` + `ExactPrice`)
+    - `Sakui` completeness certification (`ShortestPos` + `CookFreeAt`) -/
+structure GlobalSolverBundle {S_spec M_spec S_impl M_impl : Type}
+    (B_spec : ShogiRulesetBridge S_spec M_spec)
+    (B_impl : ShogiRulesetBridge S_impl M_impl)
+    (R : S_spec → S_impl → Prop)
+    (s_spec : S_spec) (s_impl : S_impl)
+    (U L : Nat) (p0 : S_spec → S_spec → Nat) (ps : List (S_spec → S_spec → Nat))
+    (v_mudaai v_sakui : Nat) (m_sakui : S_spec) where
+  bridge : DecomposedBridgeObligations B_spec B_impl R
+  rel : R s_spec s_impl
+  upper_mate : WPos B_impl.toGame U s_impl
+  lb_tree : LBTree S_impl
+  lb_pos : lb_tree.pos = s_impl
+  lb_valid : ValidLBTree B_impl.toGame true [] lb_tree
+  lb_bound : leOptNat L (lbVal lb_tree)
+  mudaai_chain : ChainPreserves B_spec.toGame p0 ps
+  mudaai_exact : ExactPrice B_spec.toGame (lastPrice p0 ps) s_spec v_mudaai
+  sakui_short : ShortestPos B_spec.toGame s_spec (v_sakui + 1)
+  sakui_cook : CookFreeAt B_spec.toGame s_spec v_sakui m_sakui
+
+/-- Global Soundness Theorem (TASK-65) -/
+theorem thm_65_global_solver_soundness {S_spec M_spec S_impl M_impl : Type}
+    {B_spec : ShogiRulesetBridge S_spec M_spec}
+    {B_impl : ShogiRulesetBridge S_impl M_impl}
+    {R : S_spec → S_impl → Prop}
+    {s_spec : S_spec} {s_impl : S_impl}
+    {U L : Nat} {p0 : S_spec → S_spec → Nat} {ps : List (S_spec → S_spec → Nat)}
+    {v_mudaai v_sakui : Nat} {m_sakui : S_spec}
+    (hb : GlobalSolverBundle B_spec B_impl R s_spec s_impl U L p0 ps v_mudaai v_sakui m_sakui) :
+    WPos B_spec.toGame U s_spec ∧
+    ¬ WPos B_spec.toGame L s_spec ∧
+    L < U ∧
+    ExactPrice B_spec.toGame p0 s_spec v_mudaai ∧
+    (∀ n, ShortestPos B_spec.toGame s_spec n → n = v_sakui + 1) ∧
+    (∀ m' ∈ B_spec.toGame.succ s_spec, WPos B_spec.toGame v_sakui m' → m' = m_sakui) := by
+  have hspec_u : WPos B_spec.toGame U s_spec :=
+    (thm_58_decomposed_wpos_equiv B_spec B_impl R hb.bridge U s_spec s_impl hb.rel).mpr hb.upper_mate
+  have himpl_not_l : ¬ WPos B_impl.toGame L s_impl := by
+    have hlb := thm_40_bridge_satbound_sound B_impl hb.lb_tree L hb.lb_valid hb.lb_bound
+    rw [hb.lb_pos] at hlb
+    exact hlb
+  have hspec_not_l : ¬ WPos B_spec.toGame L s_spec := by
+    intro hw
+    exact himpl_not_l
+      ((thm_58_decomposed_wpos_equiv B_spec B_impl R hb.bridge L s_spec s_impl hb.rel).mp hw)
+  have hlt : L < U := by
+    apply Classical.byContradiction
+    intro hle
+    have hle' : U ≤ L := Nat.le_of_not_lt hle
+    exact hspec_not_l (wpos_mono B_spec.toGame hle' hspec_u)
+  have hmudaai : ExactPrice B_spec.toGame p0 s_spec v_mudaai :=
+    (thm_33_seq_exact_preservation B_spec.toGame p0 ps hb.mudaai_chain s_spec v_mudaai).mp
+      hb.mudaai_exact
+  have hsakui := thm_48_sakui_bundle_soundness B_spec.toGame hb.sakui_short hb.sakui_cook
+  exact ⟨hspec_u, hspec_not_l, hlt, hmudaai, hsakui.1, hsakui.2⟩
+
+/-- Global NoMate Soundness Theorem (TASK-65) -/
+theorem thm_65_global_nomate_soundness {S_spec M_spec S_impl M_impl : Type}
+    (B_spec : ShogiRulesetBridge S_spec M_spec)
+    (B_impl : ShogiRulesetBridge S_impl M_impl)
+    (R : S_spec → S_impl → Prop)
+    (hbridge : DecomposedBridgeObligations B_spec B_impl R)
+    (S_nomate : S_impl → Prop)
+    (hclosed : IsClosedDefenderSet B_impl.toGame S_nomate)
+    (s_spec : S_spec) (s_impl : S_impl)
+    (hrel : R s_spec s_impl) (hs : S_nomate s_impl) :
+    (∀ d, ¬ WPos B_spec.toGame d s_spec) ∧
+    (∀ d, ¬ WHistB B_spec.toGame d s_spec []) := by
+  have hno_impl : ∀ d, ¬ WPos B_impl.toGame d s_impl :=
+    fun d => thm_40_bridge_nomate_sound B_impl S_nomate hclosed d s_impl hs
+  have hno_spec : ∀ d, ¬ WPos B_spec.toGame d s_spec := by
+    intro d hw
+    exact hno_impl d ((thm_58_decomposed_wpos_equiv B_spec B_impl R hbridge d s_spec s_impl hrel).mp hw)
+  refine ⟨hno_spec, fun d hh => ?_⟩
+  exact hno_spec d (histB_implies_pos B_spec.toGame d s_spec [] hh)
+
+end Task65GlobalSoundness
+
+#print axioms thm_65_global_solver_soundness
+#print axioms thm_65_global_nomate_soundness
+
 end KageroPhase2

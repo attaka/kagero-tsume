@@ -733,4 +733,172 @@ end MudaaiTheory
 #print axioms sim_zeroBoth_wins_1
 #print axioms thm_23_s5_path_monotone_subset
 
+section MudaaiComposition
+
+variable {Pos : Type} (G : Game Pos)
+
+/-- Height monotonicity of PriceWins (TASK-27) -/
+theorem price_wins_height_mono {price : Pos → Pos → Nat} {h1 h2 n : Nat} {p : Pos}
+    (hle : h1 ≤ h2) (hw : PriceWins G price h1 n p) : PriceWins G price h2 n p := by
+  induction hw generalizing h2 with
+  | mated ht hm =>
+      exact PriceWins.mated ht hm
+  | @atk h n k p q hatk hmem _ hcost ih =>
+      cases h2 with
+      | zero => omega
+      | succ h' => exact PriceWins.atk hatk hmem (ih (by omega)) hcost
+  | @defender h n p hdef hm hex hcap _ ih =>
+      cases h2 with
+      | zero => omega
+      | succ h' => exact PriceWins.defender hdef hm hex hcap (fun q hq => ih q hq (by omega))
+
+/-- Uniform height witness over a finite list of successor positions -/
+theorem list_max_witness {P : Pos → Nat → Prop}
+    (hmono : ∀ q h1 h2, h1 ≤ h2 → P q h1 → P q h2) :
+    ∀ (L : List Pos), (∀ q ∈ L, ∃ h, P q h) → ∃ H, ∀ q ∈ L, P q H
+  | [], _ => ⟨0, fun _ hmem => by cases hmem⟩
+  | a :: as, hall => by
+      rcases hall a (by simp) with ⟨ha, hPa⟩
+      have htail : ∀ q ∈ as, ∃ h, P q h := fun q hq => hall q (by simp [hq])
+      rcases list_max_witness hmono as htail with ⟨Has, hPas⟩
+      refine ⟨Nat.max ha Has, fun q hmem => ?_⟩
+      rcases List.mem_cons.mp hmem with rfl | hmem_as
+      · exact hmono q ha (Nat.max ha Has) (Nat.le_max_left ha Has) hPa
+      · exact hmono q Has (Nat.max ha Has) (Nat.le_max_right ha Has) (hPas q hmem_as)
+
+/-- Local Subtree Replacement Soundness (TASK-27):
+    If `p2` only modifies outgoing edges of a single position `u`, and `u` preserves
+    all winning budgets from `p2` to `p1`, then EVERY position `s` preserves
+    all winning budgets from `p2` to `p1`. -/
+theorem thm_27_local_subtree_sound [DecidableEq Pos]
+    {p1 p2 : Pos → Pos → Nat} {u : Pos}
+    (hother : ∀ x y, x ≠ u → p2 x y = p1 x y)
+    (hlocal : ∀ b, (∃ h, PriceWins G p2 h b u) → (∃ h, PriceWins G p1 h b u)) :
+    ∀ h b s, PriceWins G p2 h b s → ∃ h', PriceWins G p1 h' b s := by
+  intro h b s hw
+  induction hw with
+  | mated ht hm =>
+      exact ⟨0, PriceWins.mated ht hm⟩
+  | @atk h n k p q hatk hmem hq hcost ih =>
+      by_cases hpu : p = u
+      · subst hpu
+        exact hlocal n ⟨h + 1, PriceWins.atk hatk hmem hq hcost⟩
+      · have heq := hother p q hpu
+        rcases ih with ⟨hq_h, hq_w⟩
+        exact ⟨hq_h + 1, PriceWins.atk hatk hmem hq_w (by omega)⟩
+  | @defender h n p hdef hm hex hcap hall ih =>
+      by_cases hpu : p = u
+      · subst hpu
+        exact hlocal n ⟨h + 1, PriceWins.defender hdef hm hex hcap hall⟩
+      · have hcap1 : ∀ q ∈ G.succ p, p1 p q ≤ n := by
+          intro q hmem
+          have heq := hother p q hpu
+          have hc := hcap q hmem
+          omega
+        have hall_ex : ∀ q ∈ G.succ p, ∃ hq, PriceWins G p1 hq (n - p1 p q) q := by
+          intro q hmem
+          have heq := hother p q hpu
+          rcases ih q hmem with ⟨hq, hwq⟩
+          rw [← heq]
+          exact ⟨hq, hwq⟩
+        have hmono : ∀ q h1 h2, h1 ≤ h2 →
+            PriceWins G p1 h1 (n - p1 p q) q → PriceWins G p1 h2 (n - p1 p q) q :=
+          fun q _ _ hle hwq => price_wins_height_mono G hle hwq
+        rcases list_max_witness hmono (G.succ p) hall_ex with ⟨H, hH⟩
+        exact ⟨H + 1, PriceWins.defender hdef hm hex hcap1 hH⟩
+
+/-- Global Value Preservation under Single-Node Local Reduction (TASK-27) -/
+theorem thm_27_global_value_preservation [DecidableEq Pos]
+    {p1 p2 : Pos → Pos → Nat} {u : Pos}
+    (hle : ∀ x y, p2 x y ≤ p1 x y)
+    (hother : ∀ x y, x ≠ u → p2 x y = p1 x y)
+    (hlocal : ∀ b, (∃ h, PriceWins G p2 h b u) → (∃ h, PriceWins G p1 h b u)) :
+    ∀ s b, (∃ h, PriceWins G p2 h b s) ↔ (∃ h, PriceWins G p1 h b s) := by
+  intro s b
+  constructor
+  · intro ⟨h, hw⟩
+    exact thm_27_local_subtree_sound G hother hlocal h b s hw
+  · intro ⟨h, hw⟩
+    exact ⟨h, thm_23_price_wins_mono G hw (Nat.le_refl b) hle⟩
+
+/-- Sequential Composition of Re-evaluated Value-Preserving Reductions (TASK-27) -/
+def ChainPreserves (G : Game Pos) (p0 : Pos → Pos → Nat) :
+    List (Pos → Pos → Nat) → Prop
+  | [] => True
+  | p1 :: ps =>
+      (∀ s b, (∃ h, PriceWins G p1 h b s) ↔ (∃ h, PriceWins G p0 h b s)) ∧
+      ChainPreserves G p1 ps
+
+def lastPrice {Pos : Type} (p0 : Pos → Pos → Nat) :
+    List (Pos → Pos → Nat) → (Pos → Pos → Nat)
+  | [] => p0
+  | p1 :: ps => lastPrice p1 ps
+
+theorem thm_27_seq_composition (p0 : Pos → Pos → Nat) (ps : List (Pos → Pos → Nat))
+    (hchain : ChainPreserves G p0 ps) :
+    ∀ s b, (∃ h, PriceWins G (lastPrice p0 ps) h b s) ↔ (∃ h, PriceWins G p0 h b s) := by
+  induction ps generalizing p0 with
+  | nil =>
+      intro s b
+      rfl
+  | cons p1 ps ih =>
+      rcases hchain with ⟨h1, htail⟩
+      intro s b
+      exact (ih p1 htail s b).trans (h1 s b)
+
+/-- Exact winning price threshold predicate (TASK-27) -/
+def ExactPrice (price : Pos → Pos → Nat) (p : Pos) (v : Nat) : Prop :=
+  (∃ h, PriceWins G price h v p) ∧ (∀ n < v, ∀ h, ¬ PriceWins G price h n p)
+
+theorem sim_unit_wins_2 : PriceWins simGame unitPrice 2 2 0 := by
+  refine PriceWins.defender rfl rfl ⟨1, by simp [simGame]⟩ (fun q hq => ?_) (fun q hq => ?_)
+  · have h12 : q = 1 ∨ q = 2 := by simpa [simGame] using hq
+    rcases h12 with rfl | rfl <;> simp [unitPrice]
+  · have h12 : q = 1 ∨ q = 2 := by simpa [simGame] using hq
+    rcases h12 with rfl | rfl
+    · exact PriceWins.atk (k := 0) (q := 3) (by simp [simGame]) (by simp [simGame])
+        (PriceWins.mated rfl rfl) (by simp [unitPrice])
+    · exact PriceWins.atk (k := 0) (q := 3) (by simp [simGame]) (by simp [simGame])
+        (PriceWins.mated rfl rfl) (by simp [unitPrice])
+
+theorem sim_exact_2_unit : ExactPrice simGame unitPrice 0 2 := by
+  refine ⟨⟨2, sim_unit_wins_2⟩, fun n hn h hw => ?_⟩
+  have hn1 : n ≤ 1 := by omega
+  exact sim_unit_not_1 h (thm_23_price_wins_mono simGame hw hn1 (fun _ _ => Nat.le_refl _))
+
+theorem sim_exact_2_zero1 : ExactPrice simGame zero1Price 0 2 := by
+  have hw2 : PriceWins simGame zero1Price 2 2 0 :=
+    thm_23_price_wins_mono simGame sim_unit_wins_2 (Nat.le_refl 2)
+      (fun x y => by by_cases hx : x = 1 ∧ y = 3 <;> simp [unitPrice, zero1Price, hx])
+  refine ⟨⟨2, hw2⟩, fun n hn h hw => ?_⟩
+  have hn1 : n ≤ 1 := by omega
+  exact sim_zero1_not_1 h (thm_23_price_wins_mono simGame hw hn1 (fun _ _ => Nat.le_refl _))
+
+theorem sim_exact_2_zero2 : ExactPrice simGame zero2Price 0 2 := by
+  have hw2 : PriceWins simGame zero2Price 2 2 0 :=
+    thm_23_price_wins_mono simGame sim_unit_wins_2 (Nat.le_refl 2)
+      (fun x y => by by_cases hx : x = 2 ∧ y = 3 <;> simp [unitPrice, zero2Price, hx])
+  refine ⟨⟨2, hw2⟩, fun n hn h hw => ?_⟩
+  have hn1 : n ≤ 1 := by omega
+  exact sim_zero2_not_1 h (thm_23_price_wins_mono simGame hw hn1 (fun _ _ => Nat.le_refl _))
+
+/-- Order-dependence & non-confluence of maximal safe reductions (TASK-27):
+    Both `zero1Price` and `zero2Price` individually preserve root value 2,
+    but their combination `zeroBothPrice` drops root value to ≤ 1. -/
+theorem thm_27_non_confluence :
+    ExactPrice simGame unitPrice 0 2 ∧
+    ExactPrice simGame zero1Price 0 2 ∧
+    ExactPrice simGame zero2Price 0 2 ∧
+    ¬ ExactPrice simGame zeroBothPrice 0 2 := by
+  refine ⟨sim_exact_2_unit, sim_exact_2_zero1, sim_exact_2_zero2, fun ⟨_, hno⟩ => ?_⟩
+  exact hno 1 (by decide) 2 sim_zeroBoth_wins_1
+
+end MudaaiComposition
+
+#print axioms price_wins_height_mono
+#print axioms thm_27_local_subtree_sound
+#print axioms thm_27_global_value_preservation
+#print axioms thm_27_seq_composition
+#print axioms thm_27_non_confluence
+
 end KageroPhase2

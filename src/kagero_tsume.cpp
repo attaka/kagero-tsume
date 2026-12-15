@@ -351,20 +351,50 @@ inline bool neon_u64x2_nonzero(uint64x2_t v) {
 #endif
 
 struct MoveList {
-    static constexpr int CAP = 256;
+    // Standard Shogi theoretical max legal moves = 593 (tsume-shogi checks/evasions <= 593).
+    // Inline capacity 600 avoids heap allocations for all legal positions; any overflow
+    // spills into overflow_buf and sets overflowed=true so legal moves are never silently dropped.
+    static constexpr int CAP = 600;
     Move buf[CAP];
     int n = 0;
+    bool overflowed = false;
+    std::vector<Move> overflow_buf;
 
-    void clear() { n = 0; }
-    void push_back(Move m) { if (n < CAP) buf[n++] = m; }
-    bool empty() const { return n == 0; }
-    size_t size() const { return static_cast<size_t>(n); }
-    Move& operator[](size_t i) { return buf[i]; }
-    const Move& operator[](size_t i) const { return buf[i]; }
-    Move* begin() { return buf; }
-    Move* end() { return buf + n; }
-    const Move* begin() const { return buf; }
-    const Move* end() const { return buf + n; }
+    void clear() { n = 0; overflowed = false; overflow_buf.clear(); }
+    void push_back(Move m) {
+        if (n < CAP) {
+            buf[n++] = m;
+        } else {
+            overflowed = true;
+            overflow_buf.push_back(m);
+        }
+    }
+    bool empty() const { return n == 0 && overflow_buf.empty(); }
+    size_t size() const { return static_cast<size_t>(n) + overflow_buf.size(); }
+    Move& operator[](size_t i) {
+        return (i < static_cast<size_t>(CAP)) ? buf[i] : overflow_buf[i - static_cast<size_t>(CAP)];
+    }
+    const Move& operator[](size_t i) const {
+        return (i < static_cast<size_t>(CAP)) ? buf[i] : overflow_buf[i - static_cast<size_t>(CAP)];
+    }
+    struct Iter {
+        MoveList* ml;
+        size_t idx;
+        Move& operator*() const { return (*ml)[idx]; }
+        Iter& operator++() { ++idx; return *this; }
+        bool operator!=(const Iter& o) const { return idx != o.idx; }
+    };
+    struct ConstIter {
+        const MoveList* ml;
+        size_t idx;
+        const Move& operator*() const { return (*ml)[idx]; }
+        ConstIter& operator++() { ++idx; return *this; }
+        bool operator!=(const ConstIter& o) const { return idx != o.idx; }
+    };
+    Iter begin() { return Iter{this, 0}; }
+    Iter end() { return Iter{this, size()}; }
+    ConstIter begin() const { return ConstIter{this, 0}; }
+    ConstIter end() const { return ConstIter{this, size()}; }
 };
 
 struct Geometry {
@@ -562,16 +592,27 @@ struct Position {
     bool parse_sfen(const std::string& sfen) {
         clear();
         std::istringstream iss(sfen);
-        std::string board_str;
-        std::string side_str("b");
-        std::string hand_str("-");
-        if (!(iss >> board_str)) return false;
-        std::string tok;
-        if (iss >> tok) side_str = tok;
-        if (iss >> tok) hand_str = tok;
+        std::string board_str, side_str, hand_str;
+        if (!(iss >> board_str >> side_str >> hand_str)) return false;
+        std::string ply_str, extra_tok;
+        if (iss >> ply_str) {
+            // Optional 4th token: positive integer move number
+            if (ply_str.empty()) return false;
+            for (char ch : ply_str) {
+                if (ch < '0' || ch > '9') return false;
+            }
+            try {
+                long long mv = std::stoll(ply_str);
+                if (mv < 1) return false;
+            } catch (...) {
+                return false;
+            }
+            if (iss >> extra_tok) return false; // Reject unexpected 5th+ tokens
+        }
 
         int x = 0, y = 0;
         bool promo = false;
+        bool prev_digit = false;
         int king_cnt[2] = {0, 0};
         bool pawn_on_file[2][9] = {};
         for (char ch : board_str) {
@@ -579,12 +620,16 @@ struct Position {
                 if (x != 9 || promo) return false;
                 x = 0;
                 y++;
+                prev_digit = false;
             } else if (ch >= '1' && ch <= '9') {
-                if (promo) return false;
+                if (promo || prev_digit) return false; // Reject consecutive empty-square digits
                 x += (ch - '0');
+                if (x > 9) return false;
+                prev_digit = true;
             } else if (ch == '+') {
                 if (promo) return false;
                 promo = true;
+                prev_digit = false;
             } else {
                 if (x >= 9 || y >= 9) return false;
                 Color c = (ch >= 'A' && ch <= 'Z') ? BLACK : WHITE;
@@ -619,9 +664,11 @@ struct Position {
                 put_piece(make_sq(x, y), make_piece(c, pt));
                 x++;
                 promo = false;
+                prev_digit = false;
             }
         }
         if (y != 8 || x != 9 || promo) return false;
+        // Tsume-shogi allows single-king (BLACK king omitted); general shogi has both kings.
         if (king_cnt[WHITE] != 1 || king_cnt[BLACK] > 1) return false;
 
         if (side_str == "w" || side_str == "W") side = WHITE;
@@ -630,15 +677,21 @@ struct Position {
         if (side == WHITE) board_hash ^= zobrist().side;
 
         int explicit_white_hand[9] = {};
+        bool seen_hand[2][9] = {};
         if (hand_str != "-") {
             int count = 0;
+            bool has_digits = false;
             for (char ch : hand_str) {
                 if (ch >= '0' && ch <= '9') {
+                    if (!has_digits && ch == '0') return false; // Reject leading zero / "0P"
+                    has_digits = true;
                     count = count * 10 + (ch - '0');
                     if (count > 18) return false;
                 } else {
-                    int n = (count == 0) ? 1 : count;
+                    if (has_digits && count < 2) return false; // Reject "1P"
+                    int n = has_digits ? count : 1;
                     count = 0;
+                    has_digits = false;
                     Color c = (ch >= 'A' && ch <= 'Z') ? BLACK : WHITE;
                     char u = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
                     PieceType pt = PT_NONE;
@@ -652,6 +705,8 @@ struct Position {
                         case 'R': pt = ROOK; break;
                         default: return false;
                     }
+                    if (seen_hand[c][pt]) return false; // Reject duplicate piece types in hand
+                    seen_hand[c][pt] = true;
                     if (c == BLACK) {
                         if (hand_count(hand[BLACK], pt) + n > TOTAL_PIECES[pt]) return false;
                         hand[BLACK] = hand_add(hand[BLACK], pt, n);
@@ -660,7 +715,7 @@ struct Position {
                     }
                 }
             }
-            if (count != 0) return false;
+            if (has_digits) return false;
         }
         for (int pt = PAWN; pt <= ROOK; ++pt) {
             int used = board_pt_count[pt] + hand_count(hand[BLACK], static_cast<PieceType>(pt)) + explicit_white_hand[pt];
@@ -669,6 +724,94 @@ struct Position {
         hand[WHITE] = compute_white_hand();
         if (in_check(opp(side))) return false; // non-mover king cannot already be in check
         return king_sq[WHITE] != SQ_NONE;
+    }
+
+    // Parse and validate a single USI move string (e.g., "2b2a+", "G*2b") and apply it if legal.
+    bool parse_and_apply_usi_move(const std::string& usi) {
+        if (usi.size() < 4 || usi.size() > 5) return false;
+        const Color us = side;
+        const Color them = opp(us);
+        auto parse_sq = [](char f, char r) -> Square {
+            if (f < '1' || f > '9' || r < 'a' || r > 'i') return SQ_NONE;
+            int x = 9 - (f - '0');
+            int y = r - 'a';
+            return make_sq(x, y);
+        };
+
+        if (usi[1] == '*') {
+            if (usi.size() != 4) return false;
+            PieceType pt = PT_NONE;
+            switch (usi[0]) {
+                case 'P': pt = PAWN; break;
+                case 'L': pt = LANCE; break;
+                case 'N': pt = KNIGHT; break;
+                case 'S': pt = SILVER; break;
+                case 'G': pt = GOLD; break;
+                case 'B': pt = BISHOP; break;
+                case 'R': pt = ROOK; break;
+                default: return false;
+            }
+            Square to = parse_sq(usi[2], usi[3]);
+            if (to == SQ_NONE || board[to] != EMPTY) return false;
+            if (hand_count(hand[us], pt) == 0) return false;
+            int ty = sq_y(to);
+            if (pt == PAWN || pt == LANCE) {
+                if ((us == BLACK && ty == 0) || (us == WHITE && ty == 8)) return false;
+            } else if (pt == KNIGHT) {
+                if ((us == BLACK && ty <= 1) || (us == WHITE && ty >= 7)) return false;
+            }
+            if (pt == PAWN) {
+                int tx = sq_x(to);
+                for (int y = 0; y < 9; ++y) {
+                    Piece p = board[make_sq(tx, y)];
+                    if (p != EMPTY && piece_color(p) == us && piece_type(p) == PAWN) return false; // nifu
+                }
+            }
+            Move m = Move::make_drop(pt, to);
+            do_move(m);
+            bool ok = true;
+            if (king_sq[us] != SQ_NONE && in_check(us)) ok = false;
+            if (ok && pt == PAWN && king_sq[them] != SQ_NONE && in_check(them) && !has_any_evasion(them)) {
+                ok = false; // uchifuzume
+            }
+            if (!ok) {
+                undo_move(m);
+                return false;
+            }
+            return true;
+        }
+
+        if (usi.size() == 5 && usi[4] != '+') return false;
+        bool promo = (usi.size() == 5);
+        Square from = parse_sq(usi[0], usi[1]);
+        Square to = parse_sq(usi[2], usi[3]);
+        if (from == SQ_NONE || to == SQ_NONE || from == to) return false;
+        Piece moved = board[from];
+        if (moved == EMPTY || piece_color(moved) != us) return false;
+        Piece cap = board[to];
+        if (cap != EMPTY && piece_color(cap) == us) return false;
+        PieceType pt = piece_type(moved);
+        PieceType cap_pt = (cap == EMPTY) ? PT_NONE : piece_type(cap);
+
+        // Verify move geometry via piece_attacks_sq
+        if (!piece_attacks_sq(us, pt, from, to)) return false;
+
+        int fy = sq_y(from), ty = sq_y(to);
+        bool in_pzone = (us == BLACK) ? (fy <= 2 || ty <= 2) : (fy >= 6 || ty >= 6);
+        if (promo) {
+            if (!can_promote(pt) || !in_pzone) return false;
+        } else {
+            if ((pt == PAWN || pt == LANCE) && ((us == BLACK && ty == 0) || (us == WHITE && ty == 8))) return false;
+            if (pt == KNIGHT && ((us == BLACK && ty <= 1) || (us == WHITE && ty >= 7))) return false;
+        }
+
+        Move m = Move::make_move(from, to, pt, cap_pt, promo);
+        do_move(m);
+        if (king_sq[us] != SQ_NONE && in_check(us)) {
+            undo_move(m);
+            return false;
+        }
+        return true;
     }
 
     void do_move(Move m) {
@@ -1834,8 +1977,32 @@ struct SakuiCandidate {
     int surplus_count = 0;
 };
 
+enum class AbortReason : uint8_t {
+    NONE = 0,
+    NODE_LIMIT,
+    TIME_LIMIT,
+    DEPTH_LIMIT,
+    EXTERNAL_STOP,
+    VERIFICATION_FAILED,
+    MOVELIST_OVERFLOW
+};
+
+inline const char* abort_reason_str(AbortReason r) {
+    switch (r) {
+        case AbortReason::NONE: return "none";
+        case AbortReason::NODE_LIMIT: return "node_limit";
+        case AbortReason::TIME_LIMIT: return "time_limit";
+        case AbortReason::DEPTH_LIMIT: return "depth_limit";
+        case AbortReason::EXTERNAL_STOP: return "external_stop";
+        case AbortReason::VERIFICATION_FAILED: return "verification_failed";
+        case AbortReason::MOVELIST_OVERFLOW: return "movelist_overflow";
+    }
+    return "unknown";
+}
+
 struct SolveResult {
     Verdict verdict = Verdict::UNKNOWN;
+    AbortReason abort_reason = AbortReason::NONE;
     std::vector<Move> pv;
     std::vector<Move> mudaai_excluded_pv;
     bool verified = false;
@@ -1861,6 +2028,8 @@ struct SolverConfig {
     uint64_t max_nodes = 5000000;
     int max_depth = 200;
     int num_threads = 1;
+    double max_time_ms = 0.0; // <= 0 means unlimited
+    std::atomic<bool>* external_stop = nullptr;
     bool find_shortest = false;
     bool verify_proof = true;
     bool find_nominal = false;
@@ -1876,6 +2045,13 @@ public:
     using Config = SolverConfig;
 
     explicit DfPnSolver(size_t tt_clusters = (1u << 17)) : tt_(tt_clusters) {}
+
+    void clear_tables() {
+        tt_.clear();
+        btt_.reset();
+        bdom_.reset();
+        for (auto& sh : bproof_shards_) sh.clear();
+    }
 
     bool test_bounded_proof_hand_regression(Position p_mate, Position p_nomate, int num_threads) {
         stats_ = SolveStats{};
@@ -1950,6 +2126,37 @@ public:
         return (!ch && crafted.size() == 5);
     }
 
+    // Regression: poisoned ST_PROVEN TT entry that fails proof verification must downgrade
+    // public verdict from MATE to UNKNOWN with AbortReason::VERIFICATION_FAILED.
+    bool test_verification_failure_downgrade_regression(Position pos) {
+        clear_tables();
+        tt_.store(pos.board_hash, pos.hand[BLACK], 0, INF_PN, Move::none(), ST_PROVEN, 0);
+        Config cfg;
+        cfg.max_nodes = 10000;
+        cfg.num_threads = 1;
+        cfg.verify_proof = true;
+        cfg.find_shortest = false;
+        auto res = solve(pos, cfg);
+        return (res.verdict == Verdict::UNKNOWN && !res.verified &&
+                res.abort_reason == AbortReason::VERIFICATION_FAILED &&
+                res.strict_claim == "unknown");
+    }
+
+    // Regression: minimize_strict_pv must honor external_stop and never clear aborted_ state.
+    bool test_minimize_respects_stop_regression(Position pos, std::vector<Move> pv) {
+        std::atomic<bool> stop_flag{true};
+        external_stop_ = &stop_flag;
+        has_deadline_ = false;
+        aborted_ = false;
+        abort_reason_ = AbortReason::NONE;
+        const size_t orig_len = pv.size();
+        bool changed = minimize_strict_pv(pos, pv);
+        bool ok = (!changed && pv.size() == orig_len && aborted_ &&
+                   abort_reason_ == AbortReason::EXTERNAL_STOP);
+        external_stop_ = nullptr;
+        return ok;
+    }
+
     SolveResult solve(Position pos, const Config& cfg = Config{}) {
         auto t0 = std::chrono::steady_clock::now();
         SolveResult res;
@@ -1958,11 +2165,27 @@ public:
         max_depth_ = cfg.max_depth;
         staged_interpositions_ = cfg.staged_interpositions;
         aborted_ = false;
+        abort_reason_ = AbortReason::NONE;
+        external_stop_ = cfg.external_stop;
+        has_deadline_ = (cfg.max_time_ms > 0.0);
+        if (has_deadline_) {
+            deadline_ = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(cfg.max_time_ms));
+        }
         path_.clear();
         tt_.new_search();
 
         if (pos.side != BLACK || pos.king_sq[WHITE] == SQ_NONE) {
             res.verdict = Verdict::UNKNOWN;
+            return res;
+        }
+        AbortReason pre_abort = AbortReason::NONE;
+        if (check_time_or_stop(pre_abort)) {
+            record_abort(pre_abort);
+            res.verdict = Verdict::UNKNOWN;
+            res.abort_reason = abort_reason_;
+            res.stats = stats_;
+            res.stats.elapsed_ms = elapsed_ms(t0);
             return res;
         }
 
@@ -2006,6 +2229,12 @@ public:
                     if (cfg.find_shortest) res.shortest_proven = true;
                     res.strict_claim = res.shortest_proven ? "strict_mate_exact" : "strict_mate_upper_bound";
                     res.mudaai_claim = "operational_mudaai_length";
+                } else {
+                    res.verdict = Verdict::UNKNOWN;
+                    res.abort_reason = (abort_reason_ != AbortReason::NONE)
+                        ? abort_reason_ : AbortReason::VERIFICATION_FAILED;
+                    res.strict_claim = "unknown";
+                    res.pv.clear();
                 }
             }
             res.stats = stats_;
@@ -2024,16 +2253,25 @@ public:
         stats_.search_ms = elapsed_ms(t_search);
 
         if (root.pn == 0) {
-            res.verdict = Verdict::MATE;
             if (cfg.verify_proof) {
                 auto t_ver = std::chrono::steady_clock::now();
                 auto vr = verify_from_tt(pos);
                 stats_.verify_ms = elapsed_ms(t_ver);
                 res.verified = vr.ok;
-                res.pv = vr.pv;
-                res.verified_max_plies = vr.plies;
-                res.surplus_count = vr.surplus_count;
-                res.surplus = (vr.surplus_count > 0);
+                if (vr.ok) {
+                    res.verdict = Verdict::MATE;
+                    res.pv = vr.pv;
+                    res.verified_max_plies = vr.plies;
+                    res.surplus_count = vr.surplus_count;
+                    res.surplus = (vr.surplus_count > 0);
+                } else {
+                    res.verdict = Verdict::UNKNOWN;
+                    res.abort_reason = (abort_reason_ != AbortReason::NONE)
+                        ? abort_reason_ : AbortReason::VERIFICATION_FAILED;
+                    res.strict_claim = "unknown";
+                }
+            } else {
+                res.verdict = Verdict::MATE;
             }
             if (cfg.find_shortest && res.verified) {
                 int best_plies = res.verified_max_plies;
@@ -2111,10 +2349,25 @@ public:
                     res.mudaai_removed_pairs = mf.removed_pairs;
                     res.mudaai_cut_plies = mf.cut_plies;
                     res.mudaai_method = (res.mudaai_excluded_pv != res.pv) ? "post_filter" : "same_as_strict";
-                    if (cfg.find_nominal || cfg.sakui_mode) {
+                    double eff_nom_ms = cfg.nominal_time_ms;
+                    bool skip_nom = false;
+                    if (external_stop_ && external_stop_->load(std::memory_order_relaxed)) {
+                        skip_nom = true;
+                        record_abort(AbortReason::EXTERNAL_STOP);
+                    } else if (has_deadline_) {
+                        double rem_ms = std::chrono::duration<double, std::milli>(
+                            deadline_ - std::chrono::steady_clock::now()).count();
+                        if (rem_ms <= 0.0) {
+                            skip_nom = true;
+                            record_abort(AbortReason::TIME_LIMIT);
+                        } else {
+                            eff_nom_ms = std::min(eff_nom_ms, rem_ms);
+                        }
+                    }
+                    if (!skip_nom && (cfg.find_nominal || cfg.sakui_mode)) {
                         auto nom = NominalExclusionSolver::select_nominal_pv(
                             pos, res.mudaai_excluded_pv, res.verified_max_plies,
-                            cfg.nominal_max_nodes, cfg.nominal_time_ms, this,
+                            cfg.nominal_max_nodes, eff_nom_ms, this,
                             cfg.sakui_mode, cfg.sakui_max_pvs);
                         res.nominal_nodes = nom.nodes;
                         if (nom.found && !nom.pv.empty()) {
@@ -2151,10 +2404,18 @@ public:
                     }
                 }
             }
-        } else if (root.dn == 0 && !aborted_) {
+            if (res.verdict == Verdict::MATE && abort_reason_ != AbortReason::NONE) {
+                res.abort_reason = abort_reason_;
+            }
+        } else if (root.dn == 0 && !aborted_ && !root.depth_truncated) {
             res.verdict = Verdict::NO_MATE;
         } else {
             res.verdict = Verdict::UNKNOWN;
+            if (abort_reason_ != AbortReason::NONE) {
+                res.abort_reason = abort_reason_;
+            } else if (root.depth_truncated) {
+                res.abort_reason = AbortReason::DEPTH_LIMIT;
+            }
         }
 
         res.stats = stats_;
@@ -2164,13 +2425,27 @@ public:
 
     bool minimize_strict_pv(const Position& root, std::vector<Move>& pv) {
         if (pv.size() < 3) return false;
+        if (aborted_) return false;
+        {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) { record_abort(r); return false; }
+        }
+        if (stats_.nodes >= max_nodes_) {
+            record_abort(AbortReason::NODE_LIMIT);
+            return false;
+        }
         if (!btt_) init_bounded_tt();
         const uint64_t saved_max = max_nodes_;
-        const bool saved_aborted = aborted_;
         bool changed = false;
         int restarts = 0;
         int k = static_cast<int>(pv.size()) - 3;
         while (k >= 2 && restarts < 16) {
+            if (aborted_) break;
+            {
+                AbortReason r = AbortReason::NONE;
+                if (check_time_or_stop(r)) { record_abort(r); break; }
+            }
+            if (stats_.nodes >= saved_max) break;
             Position cur = root;
             for (int i = 0; i < k; ++i) cur.do_move(pv[static_cast<size_t>(i)]);
             int rem = static_cast<int>(pv.size()) - k;
@@ -2178,16 +2453,30 @@ public:
             bool updated_btt = false;
             while (rem >= 3) {
                 int d = rem - 2;
+                const uint64_t step_cap = std::min(saved_max, stats_.nodes + 100000ULL);
+                if (stats_.nodes >= step_cap) break;
                 aborted_ = false;
-                max_nodes_ = stats_.nodes + 100000;
+                AbortReason saved_step_reason = abort_reason_;
+                max_nodes_ = step_cap;
                 BoundedOutcome bo = mid_bounded(cur, INF_PN - 1, INF_PN - 1, d);
-                if (aborted_ || bo.pn != 0) break;
+                bool hit_hard_stop = (abort_reason_ == AbortReason::TIME_LIMIT ||
+                                      abort_reason_ == AbortReason::EXTERNAL_STOP ||
+                                      abort_reason_ == AbortReason::MOVELIST_OVERFLOW ||
+                                      stats_.nodes >= saved_max);
+                if (hit_hard_stop) break;
+                if (aborted_) {
+                    // Only the local 100k per-step cap fired; global budget remains intact
+                    aborted_ = false;
+                    abort_reason_ = saved_step_reason;
+                    break;
+                }
+                if (bo.pn != 0) break;
                 auto vr = verify_from_bounded_tt(cur, d);
                 if (!vr.ok || vr.pv.empty() || static_cast<int>(vr.pv.size()) >= rem) break;
                 rem = static_cast<int>(vr.pv.size());
                 updated_btt = true;
             }
-            if (updated_btt) {
+            if (updated_btt && !aborted_) {
                 auto root_vr = verify_from_bounded_tt(root, static_cast<int>(pv.size()));
                 if (root_vr.ok && !root_vr.pv.empty() && root_vr.pv != pv) {
                     pv = std::move(root_vr.pv);
@@ -2200,7 +2489,6 @@ public:
             k -= 2;
         }
         max_nodes_ = saved_max;
-        aborted_ = saved_aborted;
         return changed;
     }
 
@@ -2250,13 +2538,27 @@ public:
         root_pos.generate_checks(checks);
 
         tt_.new_search();
+        external_stop_ = cfg.external_stop;
+        has_deadline_ = (cfg.max_time_ms > 0.0);
+        if (has_deadline_) {
+            deadline_ = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(cfg.max_time_ms));
+        }
         for (Move m : checks) {
             stats_ = SolveStats{};
             max_nodes_ = cfg.max_nodes;
             max_depth_ = cfg.max_depth;
+            staged_interpositions_ = cfg.staged_interpositions;
             aborted_ = false;
+            abort_reason_ = AbortReason::NONE;
             path_.clear();
             path_.push_back({root_pos.board_hash, root_pos.hand[BLACK], BLACK});
+
+            AbortReason pre_r = AbortReason::NONE;
+            if (check_time_or_stop(pre_r)) {
+                ures.unknown_branches++;
+                continue;
+            }
 
             root_pos.do_move(m);
             if (!root_pos.has_any_evasion(WHITE)) {
@@ -2270,8 +2572,10 @@ public:
                         full_pv.push_back(m);
                         full_pv.insert(full_pv.end(), vr.pv.begin(), vr.pv.end());
                         ures.solutions.push_back({m, std::move(full_pv)});
+                    } else {
+                        ures.unknown_branches++;
                     }
-                } else if (ch.dn != 0 || aborted_) {
+                } else if (ch.dn != 0 || aborted_ || ch.depth_truncated) {
                     ures.unknown_branches++;
                 }
             }
@@ -2524,8 +2828,31 @@ private:
     uint64_t max_nodes_ = 5000000;
     int max_depth_ = 200;
     bool aborted_ = false;
+    AbortReason abort_reason_ = AbortReason::NONE;
+    bool has_deadline_ = false;
+    std::chrono::steady_clock::time_point deadline_{};
+    std::atomic<bool>* external_stop_ = nullptr;
     bool staged_interpositions_ = true;
     int worker_id_ = 0;
+
+    inline bool check_time_or_stop(AbortReason& out_reason) const {
+        if (external_stop_ && external_stop_->load(std::memory_order_relaxed)) {
+            out_reason = AbortReason::EXTERNAL_STOP;
+            return true;
+        }
+        if (has_deadline_ && std::chrono::steady_clock::now() >= deadline_) {
+            out_reason = AbortReason::TIME_LIMIT;
+            return true;
+        }
+        return false;
+    }
+
+    inline void record_abort(AbortReason r) {
+        aborted_ = true;
+        if (abort_reason_ == AbortReason::NONE && r != AbortReason::NONE) {
+            abort_reason_ = r;
+        }
+    }
 
 
     struct PathNode {
@@ -2922,6 +3249,7 @@ private:
         Hand dom_hand = HAND_EMPTY;
         Move winning_move = Move::none();
         bool path_dependent = false;
+        bool depth_truncated = false;
     };
 
     NodeOutcome solve_parallel(const Position& root_pos, int num_threads) {
@@ -2929,13 +3257,15 @@ private:
         struct SharedControl {
             alignas(128) std::atomic<bool> stop_flag{false};
             alignas(128) std::atomic<uint64_t> total_nodes{0};
+            alignas(128) std::atomic<uint8_t> abort_reason{0};
         } ctrl;
         struct alignas(128) AlignedStats {
             SolveStats s{};
         };
         std::mutex res_mtx;
-        NodeOutcome final_out{1, 1, HAND_EMPTY, Move::none(), false};
+        NodeOutcome final_out{1, 1, HAND_EMPTY, Move::none(), false, false};
         bool solved = false;
+        bool any_depth_truncated = false;
 
         struct WorkerArg {
             DfPnSolver* self;
@@ -2945,8 +3275,10 @@ private:
             std::mutex* res_mtx;
             NodeOutcome* final_out;
             bool* solved;
+            bool* any_depth_truncated;
             std::atomic<bool>* stop_flag;
             std::atomic<uint64_t>* total_nodes;
+            std::atomic<uint8_t>* abort_reason;
         };
 
         auto worker_entry = [](void* raw) -> void* {
@@ -2961,15 +3293,18 @@ private:
             bool labort = false;
             NodeOutcome out = a->self->mid_worker(
                 lpos, INF_PN - 1, INF_PN - 1, 0,
-                a->tid, lpath, lst, labort, *(a->stop_flag), *(a->total_nodes));
+                a->tid, lpath, lst, labort, *(a->stop_flag), *(a->total_nodes), *(a->abort_reason));
             *(a->out_stats) = lst;
-            if (out.pn == 0 || (out.dn == 0 && !labort)) {
+            if (out.pn == 0 || (out.dn == 0 && !labort && !out.depth_truncated)) {
                 std::lock_guard<std::mutex> lk(*(a->res_mtx));
                 if (!*(a->solved)) {
                     *(a->solved) = true;
                     *(a->final_out) = out;
                     a->stop_flag->store(true, std::memory_order_relaxed);
                 }
+            } else if (out.dn == 0 && !labort && out.depth_truncated) {
+                std::lock_guard<std::mutex> lk(*(a->res_mtx));
+                *(a->any_depth_truncated) = true;
             }
             return nullptr;
         };
@@ -2987,7 +3322,8 @@ private:
         for (int t = 0; t < num_threads; ++t) {
             args[static_cast<size_t>(t)] = WorkerArg{
                 this, &root_pos, t, &worker_stats[static_cast<size_t>(t)].s,
-                &res_mtx, &final_out, &solved, &ctrl.stop_flag, &ctrl.total_nodes
+                &res_mtx, &final_out, &solved, &any_depth_truncated,
+                &ctrl.stop_flag, &ctrl.total_nodes, &ctrl.abort_reason
             };
             pthread_create(&pthreads[static_cast<size_t>(t)], &attr, worker_entry, &args[static_cast<size_t>(t)]);
         }
@@ -3008,8 +3344,17 @@ private:
             stats_.staged_inter_opened += ws.s.staged_inter_opened;
             stats_.staged_inter_total += ws.s.staged_inter_total;
         }
-        if (!solved && ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
-            aborted_ = true;
+        if (!solved) {
+            AbortReason sr = static_cast<AbortReason>(ctrl.abort_reason.load(std::memory_order_relaxed));
+            if (sr != AbortReason::NONE) {
+                record_abort(sr);
+            } else if (any_depth_truncated) {
+                final_out = {INF_PN, 0, HAND_EMPTY, Move::none(), true, true};
+            } else if (ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
+                record_abort(AbortReason::NODE_LIMIT);
+            } else {
+                aborted_ = true;
+            }
         }
         return final_out;
     }
@@ -3079,21 +3424,34 @@ private:
     // Thread-local df-pn+ worker sharing `tt_` with staggered hysteresis + light branch diversification
     NodeOutcome mid_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth,
                            int tid, std::vector<PathNode>& lpath, SolveStats& lst, bool& labort,
-                           std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes) {
+                           std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes,
+                           std::atomic<uint8_t>& shared_abort_reason) {
         if (labort || stop_flag.load(std::memory_order_relaxed)) {
             labort = true;
-            return {1, 1, HAND_EMPTY, Move::none(), false};
+            return {1, 1, HAND_EMPTY, Move::none(), false, false};
         }
         lst.nodes++;
         if ((lst.nodes & 1023u) == 0) {
             if (total_nodes.fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
+                uint8_t expected = 0;
+                shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::NODE_LIMIT), std::memory_order_relaxed);
                 labort = true;
                 stop_flag.store(true, std::memory_order_relaxed);
-                return {1, 1, HAND_EMPTY, Move::none(), false};
+                return {1, 1, HAND_EMPTY, Move::none(), false, false};
+            }
+            if ((lst.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+                AbortReason r = AbortReason::NONE;
+                if (check_time_or_stop(r)) {
+                    uint8_t expected = 0;
+                    shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(r), std::memory_order_relaxed);
+                    labort = true;
+                    stop_flag.store(true, std::memory_order_relaxed);
+                    return {1, 1, HAND_EMPTY, Move::none(), false, false};
+                }
             }
         }
         if (depth >= max_depth_) {
-            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
+            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true, true};
         }
 
         const bool is_or = (pos.side == BLACK);
@@ -3158,6 +3516,13 @@ private:
             }
         }
 
+        if (moves.overflowed) {
+            uint8_t expected = 0;
+            shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::MOVELIST_OVERFLOW), std::memory_order_relaxed);
+            labort = true;
+            stop_flag.store(true, std::memory_order_relaxed);
+            return {1, 1, HAND_EMPTY, Move::none(), true, false};
+        }
         lpath.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
 
         const size_t n = moves.size();
@@ -3171,8 +3536,11 @@ private:
         Hand c_ph[MoveList::CAP];
         Hand c_dh[MoveList::CAP];
         uint8_t c_path_dep[MoveList::CAP] = {};
+        uint8_t c_trunc[MoveList::CAP] = {};
         uint8_t c_skipped[MoveList::CAP] = {};
         bool has_old_child = false;
+        bool any_path_dep = false;
+        bool any_trunc = false;
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
@@ -3185,6 +3553,7 @@ private:
             c_ph[i] = HAND_EMPTY;
             c_dh[i] = c_hand[i];
             c_path_dep[i] = 0;
+            c_trunc[i] = 0;
             bool looped = false;
             for (const auto& anc : lpath) {
                 if (anc.board_hash == c_hash[i] && anc.side == child_side &&
@@ -3197,6 +3566,7 @@ private:
                 c_pn[i] = INF_PN;
                 c_dn[i] = 0;
                 c_path_dep[i] = 1;
+                any_path_dep = true;
                 lst.loop_cuts++;
             } else {
                 auto lr = tt_.probe(c_hash[i], c_hand[i]);
@@ -3224,7 +3594,6 @@ private:
         }
 
         Move best_move = moves[0];
-        bool any_path_dep = false;
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
         if (!is_or && has_interpose_sq && single_king) {
             const Square wksq = pos.king_sq[WHITE];
@@ -3337,22 +3706,33 @@ private:
             }
             if (cur_dn == 0) {
                 bool disproof_pdep = false;
+                bool disproof_trunc = false;
                 if (is_or) {
                     for (size_t i = 0; i < n; ++i) {
-                        if (c_path_dep[i]) { disproof_pdep = true; break; }
+                        if (c_path_dep[i]) disproof_pdep = true;
+                        if (c_trunc[i]) disproof_trunc = true;
                     }
                 } else {
-                    disproof_pdep = (c_path_dep[best_idx] != 0);
+                    size_t pick_dn = best_idx;
+                    if (c_trunc[pick_dn]) {
+                        for (size_t i = 0; i < awake; ++i) {
+                            if (c_dn[i] == 0 && !c_trunc[i]) { pick_dn = i; break; }
+                        }
+                    }
+                    best_idx = pick_dn;
+                    disproof_pdep = (c_path_dep[pick_dn] != 0);
+                    disproof_trunc = (c_trunc[pick_dn] != 0);
                 }
-                Hand dh = disproof_pdep
+                const bool impure = disproof_pdep || disproof_trunc;
+                Hand dh = impure
                     ? pos.hand[BLACK]
                     : (is_or ? backprop_disproof_or(pos, moves, c_dh, n)
                              : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]));
                 lpath.pop_back();
-                if (!disproof_pdep) {
+                if (!impure) {
                     tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 }
-                return {INF_PN, 0, dh, Move::none(), disproof_pdep};
+                return {INF_PN, 0, dh, Move::none(), impure, disproof_trunc};
             }
             if (cur_pn >= th_pn || cur_dn >= th_dn) {
                 if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
@@ -3362,8 +3742,13 @@ private:
                     if (cur_dn >= th_dn) th_dn = sat_add(cur_dn, 1);
                 } else {
                     lpath.pop_back();
-                    tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
-                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep};
+                    // ST_WORKING stores only finite (pn>=1, dn>=1) heuristic priority estimates
+                    // and never proves/disproves a node; keeping it across loop-cut (path_dep)
+                    // siblings prevents df-pn thrashing while still excluding depth-truncated work.
+                    if (!any_trunc && !labort) {
+                        tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
+                    }
+                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep, any_trunc};
                 }
             }
 
@@ -3409,7 +3794,7 @@ private:
 
             pos.do_move(moves[pick]);
             NodeOutcome ch = mid_worker(pos, child_th_pn, child_th_dn, depth + 1,
-                                        tid, lpath, lst, labort, stop_flag, total_nodes);
+                                        tid, lpath, lst, labort, stop_flag, total_nodes, shared_abort_reason);
             pos.undo_move(moves[pick]);
 
             c_pn[pick] = ch.pn;
@@ -3417,7 +3802,9 @@ private:
             if (ch.pn == 0) c_ph[pick] = ch.dom_hand;
             if (ch.dn == 0) c_dh[pick] = ch.dom_hand;
             c_path_dep[pick] = ch.path_dependent ? 1 : 0;
+            c_trunc[pick] = ch.depth_truncated ? 1 : 0;
             if (ch.path_dependent) any_path_dep = true;
+            if (ch.depth_truncated) any_trunc = true;
 
             if (!is_or && single_king && ch.pn == 0 && moves[pick].is_drop() &&
                 !ch.winning_move.is_none() && !ch.winning_move.is_drop() &&
@@ -3676,13 +4063,21 @@ private:
     }
 
     NodeOutcome mid(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth) {
+        if (aborted_) return {1, 1, HAND_EMPTY, Move::none(), true, false};
         stats_.nodes++;
         if (stats_.nodes >= max_nodes_) {
-            aborted_ = true;
-            return {1, 1, HAND_EMPTY, Move::none(), true};
+            record_abort(AbortReason::NODE_LIMIT);
+            return {1, 1, HAND_EMPTY, Move::none(), true, false};
+        }
+        if ((stats_.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) {
+                record_abort(r);
+                return {1, 1, HAND_EMPTY, Move::none(), true, false};
+            }
         }
         if (depth >= max_depth_) {
-            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
+            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true, true};
         }
 
         // 1. TT Probe
@@ -3752,6 +4147,10 @@ private:
             }
         }
 
+        if (moves.overflowed) {
+            record_abort(AbortReason::MOVELIST_OVERFLOW);
+            return {1, 1, HAND_EMPTY, Move::none(), true, false};
+        }
         path_.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
 
         const size_t n = moves.size();
@@ -3765,8 +4164,11 @@ private:
         Hand c_ph[MoveList::CAP];
         Hand c_dh[MoveList::CAP];
         uint8_t c_path_dep[MoveList::CAP] = {};
+        uint8_t c_trunc[MoveList::CAP] = {};
         uint8_t c_skipped[MoveList::CAP] = {};
         bool has_old_child = false;
+        bool any_path_dep = false;
+        bool any_trunc = false;
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
@@ -3781,6 +4183,7 @@ private:
             c_ph[i] = HAND_EMPTY;
             c_dh[i] = c_hand[i];
             c_path_dep[i] = 0;
+            c_trunc[i] = 0;
             bool looped = false;
             for (const auto& anc : path_) {
                 if (anc.board_hash == c_hash[i] && anc.side == child_side &&
@@ -3792,7 +4195,9 @@ private:
             if (looped) {
                 c_pn[i] = INF_PN;
                 c_dn[i] = 0;
-                c_path_dep[i] = true;
+                c_path_dep[i] = 1;
+                any_path_dep = true;
+                stats_.loop_cuts++;
             } else {
                 auto lr = tt_.probe(c_hash[i], c_hand[i]);
                 if (lr.found) {
@@ -3821,7 +4226,6 @@ private:
         }
 
         Move best_move = moves[0];
-        bool any_path_dep = false;
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
         if (!is_or && has_interpose_sq && single_king) {
             const Square wksq = pos.king_sq[WHITE];
@@ -3896,22 +4300,33 @@ private:
             }
             if (cur_dn == 0) {
                 bool disproof_pdep = false;
+                bool disproof_trunc = false;
                 if (is_or) {
                     for (size_t i = 0; i < n; ++i) {
-                        if (c_path_dep[i]) { disproof_pdep = true; break; }
+                        if (c_path_dep[i]) disproof_pdep = true;
+                        if (c_trunc[i]) disproof_trunc = true;
                     }
                 } else {
-                    disproof_pdep = (c_path_dep[best_idx] != 0);
+                    size_t pick_dn = best_idx;
+                    if (c_trunc[pick_dn]) {
+                        for (size_t i = 0; i < awake; ++i) {
+                            if (c_dn[i] == 0 && !c_trunc[i]) { pick_dn = i; break; }
+                        }
+                    }
+                    best_idx = pick_dn;
+                    disproof_pdep = (c_path_dep[pick_dn] != 0);
+                    disproof_trunc = (c_trunc[pick_dn] != 0);
                 }
-                Hand dh = disproof_pdep
+                const bool impure = disproof_pdep || disproof_trunc;
+                Hand dh = impure
                     ? pos.hand[BLACK]
                     : (is_or ? backprop_disproof_or(pos, moves, c_dh, n)
                              : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]));
                 path_.pop_back();
-                if (!disproof_pdep) {
+                if (!impure) {
                     tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 }
-                return {INF_PN, 0, dh, Move::none(), disproof_pdep};
+                return {INF_PN, 0, dh, Move::none(), impure, disproof_trunc};
             }
             if (cur_pn >= th_pn || cur_dn >= th_dn) {
                 if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
@@ -3922,8 +4337,13 @@ private:
                     if (cur_dn >= th_dn) th_dn = sat_add(cur_dn, 1);
                 } else {
                     path_.pop_back();
-                    tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
-                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep};
+                    // ST_WORKING stores only finite (pn>=1, dn>=1) heuristic priority estimates
+                    // and never proves/disproves a node; keeping it across loop-cut (path_dep)
+                    // siblings prevents df-pn thrashing while still excluding depth-truncated work.
+                    if (!any_trunc && !aborted_) {
+                        tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
+                    }
+                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep, any_trunc};
                 }
             }
 
@@ -3956,8 +4376,10 @@ private:
             c_dn[best_idx] = ch.dn;
             if (ch.pn == 0) c_ph[best_idx] = ch.dom_hand;
             if (ch.dn == 0) c_dh[best_idx] = ch.dom_hand;
-            c_path_dep[best_idx] = ch.path_dependent;
+            c_path_dep[best_idx] = ch.path_dependent ? 1 : 0;
+            c_trunc[best_idx] = ch.depth_truncated ? 1 : 0;
             if (ch.path_dependent) any_path_dep = true;
+            if (ch.depth_truncated) any_trunc = true;
 
             if (!is_or && single_king && ch.pn == 0 && moves[best_idx].is_drop() &&
                 !ch.winning_move.is_none() && !ch.winning_move.is_drop() &&
@@ -4032,6 +4454,10 @@ private:
                             std::unordered_map<uint64_t, int>& fail_memo,
                             std::vector<uint64_t>& active) const {
         if (depth > max_plies) return {false, 0, {}, 0};
+        {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) return {false, 0, {}, 0};
+        }
         uint64_t key = full_state_key(pos);
         for (uint64_t a : active) {
             if (a == key) return {false, 0, {}, 0};
@@ -4193,15 +4619,23 @@ private:
         if (aborted_) return {1, 1, Move::none(), HAND_EMPTY};
         stats_.nodes++;
         if (stats_.nodes >= max_nodes_) {
-            aborted_ = true;
+            record_abort(AbortReason::NODE_LIMIT);
             return {1, 1, Move::none(), HAND_EMPTY};
+        }
+        if ((stats_.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) {
+                record_abort(r);
+                return {1, 1, Move::none(), HAND_EMPTY};
+            }
         }
 
         const bool is_or = (pos.side == BLACK);
         if (plies_left <= 0) {
             if (is_or) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
-            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none(), pos.hand[BLACK]}
-                                              : BoundedOutcome{0, INF_PN, Move::none(), HAND_EMPTY};
+            if (pos.has_any_evasion(WHITE)) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
+            Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
+            return {0, INF_PN, Move::none(), ph};
         }
 
         const uint64_t bhash = pos.board_hash;
@@ -4265,6 +4699,10 @@ private:
             return {INF_PN, 0, Move::none(), dh};
         }
 
+        if (moves.overflowed) {
+            record_abort(AbortReason::MOVELIST_OVERFLOW);
+            return {1, 1, Move::none(), HAND_EMPTY};
+        }
         const size_t n = moves.size();
         size_t awake = (!is_or && has_interpose_sq)
             ? partition_staged_evasions(pos, moves, staged_interpositions_, stats_)
@@ -4490,6 +4928,7 @@ private:
         struct SharedControl {
             alignas(128) std::atomic<bool> stop_flag{false};
             alignas(128) std::atomic<uint64_t> total_nodes{0};
+            alignas(128) std::atomic<uint8_t> abort_reason{0};
         } ctrl;
         ctrl.total_nodes.store(stats_.nodes, std::memory_order_relaxed);
         struct alignas(128) AlignedStats {
@@ -4510,6 +4949,7 @@ private:
             bool* solved;
             std::atomic<bool>* stop_flag;
             std::atomic<uint64_t>* total_nodes;
+            std::atomic<uint8_t>* abort_reason;
         };
 
         auto worker_entry = [](void* raw) -> void* {
@@ -4522,7 +4962,7 @@ private:
             bool labort = false;
             BoundedOutcome out = a->self->mid_bounded_worker(
                 lpos, INF_PN - 1, INF_PN - 1, a->target_plies, 0,
-                a->tid, lst, labort, *(a->stop_flag), *(a->total_nodes));
+                a->tid, lst, labort, *(a->stop_flag), *(a->total_nodes), *(a->abort_reason));
             *(a->out_stats) = lst;
             if (out.pn == 0 || (out.dn == 0 && !labort)) {
                 std::lock_guard<std::mutex> lk(*(a->res_mtx));
@@ -4548,7 +4988,7 @@ private:
         for (int t = 0; t < num_threads; ++t) {
             args[static_cast<size_t>(t)] = WorkerArg{
                 this, &root_pos, target_plies, t, &worker_stats[static_cast<size_t>(t)].s,
-                &res_mtx, &final_out, &solved, &ctrl.stop_flag, &ctrl.total_nodes
+                &res_mtx, &final_out, &solved, &ctrl.stop_flag, &ctrl.total_nodes, &ctrl.abort_reason
             };
             pthread_create(&pthreads[static_cast<size_t>(t)], &attr, worker_entry, &args[static_cast<size_t>(t)]);
         }
@@ -4563,16 +5003,27 @@ private:
             stats_.tt_hits += ws.s.tt_hits;
             stats_.mate1_hits += ws.s.mate1_hits;
             stats_.mudaai_skips += ws.s.mudaai_skips;
+            stats_.staged_inter_nodes += ws.s.staged_inter_nodes;
+            stats_.staged_inter_opened += ws.s.staged_inter_opened;
+            stats_.staged_inter_total += ws.s.staged_inter_total;
         }
-        if (!solved && ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
-            aborted_ = true;
+        if (!solved) {
+            AbortReason sr = static_cast<AbortReason>(ctrl.abort_reason.load(std::memory_order_relaxed));
+            if (sr != AbortReason::NONE) {
+                record_abort(sr);
+            } else if (ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
+                record_abort(AbortReason::NODE_LIMIT);
+            } else {
+                aborted_ = true;
+            }
         }
         return final_out;
     }
 
     BoundedOutcome mid_bounded_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left, int depth,
                                       int tid, SolveStats& lst, bool& labort,
-                                      std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes) {
+                                      std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes,
+                                      std::atomic<uint8_t>& shared_abort_reason) {
         if (labort || stop_flag.load(std::memory_order_relaxed)) {
             labort = true;
             return {1, 1, Move::none(), HAND_EMPTY};
@@ -4580,17 +5031,30 @@ private:
         lst.nodes++;
         if ((lst.nodes & 1023u) == 0) {
             if (total_nodes.fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
+                uint8_t expected = 0;
+                shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::NODE_LIMIT), std::memory_order_relaxed);
                 labort = true;
                 stop_flag.store(true, std::memory_order_relaxed);
                 return {1, 1, Move::none(), HAND_EMPTY};
+            }
+            if ((lst.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+                AbortReason r = AbortReason::NONE;
+                if (check_time_or_stop(r)) {
+                    uint8_t expected = 0;
+                    shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(r), std::memory_order_relaxed);
+                    labort = true;
+                    stop_flag.store(true, std::memory_order_relaxed);
+                    return {1, 1, Move::none(), HAND_EMPTY};
+                }
             }
         }
 
         const bool is_or = (pos.side == BLACK);
         if (plies_left <= 0) {
             if (is_or) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
-            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none(), pos.hand[BLACK]}
-                                              : BoundedOutcome{0, INF_PN, Move::none(), HAND_EMPTY};
+            if (pos.has_any_evasion(WHITE)) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
+            Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
+            return {0, INF_PN, Move::none(), ph};
         }
 
         const uint64_t bhash = pos.board_hash;
@@ -4653,6 +5117,13 @@ private:
             return {INF_PN, 0, Move::none(), dh};
         }
 
+        if (moves.overflowed) {
+            uint8_t expected = 0;
+            shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::MOVELIST_OVERFLOW), std::memory_order_relaxed);
+            labort = true;
+            stop_flag.store(true, std::memory_order_relaxed);
+            return {1, 1, Move::none(), HAND_EMPTY};
+        }
         const size_t n = moves.size();
         size_t awake = (!is_or && has_interpose_sq)
             ? partition_staged_evasions(pos, moves, staged_interpositions_, lst)
@@ -4858,7 +5329,7 @@ private:
 
             pos.do_move(moves[pick]);
             BoundedOutcome ch = mid_bounded_worker(pos, child_th_pn, child_th_dn, plies_left - 1, depth + 1,
-                                                   tid, lst, labort, stop_flag, total_nodes);
+                                                   tid, lst, labort, stop_flag, total_nodes, shared_abort_reason);
             pos.undo_move(moves[pick]);
 
             c_pn[pick] = ch.pn;
@@ -4931,6 +5402,10 @@ private:
                                     bool in_deep_tiebreak,
                                     bool allow_surplus_tiebreak) {
         if (plies_left < 0) return {false, 0, {}, 0};
+        {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) { record_abort(r); return {false, 0, {}, 0}; }
+        }
         if (in_deep_tiebreak) {
             if (deep_tiebreak_nodes == 0) return {false, 0, {}, 0};
             --deep_tiebreak_nodes;
@@ -8137,6 +8612,8 @@ struct TestCase {
     int expected_plies;
 };
 
+inline void run_usi_stream(std::istream& in, std::ostream& out);
+
 inline int run_self_test(bool verbose_stats = false) {
     std::vector<TestCase> suite = {
         {"T01_1ply_atamakin",         "7kl/9/7P1/9/9/9/9/9/9 b G 1",         Verdict::MATE,    1},
@@ -8502,6 +8979,366 @@ inline int run_self_test(bool verbose_stats = false) {
                       << " plies=5  ver=" << (ok ? "OK" : "NG") << "\n";
             if (ok) extra_passed++;
         }
+
+        // T39/T40: Depth limit returns UNKNOWN (DEPTH_LIMIT), never false NO_MATE (1T/4T)
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver sd(1u << 14);
+            DfPnSolver::Config dcfg;
+            dcfg.max_nodes = 200000;
+            dcfg.max_depth = 2;
+            dcfg.num_threads = nthreads;
+            Position p_d;
+            bool ok = p_d.parse_sfen(suite[7].sfen); // T08_5ply_knight_gold
+            AbortReason ar = AbortReason::NONE;
+            Verdict v = Verdict::UNKNOWN;
+            if (ok) {
+                auto rd = sd.solve(p_d, dcfg);
+                v = rd.verdict;
+                ar = rd.abort_reason;
+                ok = (rd.verdict == Verdict::UNKNOWN && rd.abort_reason == AbortReason::DEPTH_LIMIT);
+            }
+            const char* vs = (v == Verdict::MATE ? "MATE" : (v == Verdict::NO_MATE ? "NO_MATE" : "UNKNOWN"));
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T39_depth_limit_unk_1T" : "T40_depth_limit_unk_4T")
+                      << " " << std::setw(7) << vs
+                      << " reason=" << abort_reason_str(ar) << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T41: Independent proof preserved despite truncated sibling + no TT truncation pollution
+        {
+            extra_total++;
+            DfPnSolver st(1u << 15);
+            Position p5, p3;
+            bool ok = p5.parse_sfen(suite[7].sfen) && p3.parse_sfen(suite[4].sfen); // T08 (5ply), T05 (3ply)
+            if (ok) {
+                // Step A: truncate T08 at max_depth=2, then solve again on SAME solver with max_depth=200
+                DfPnSolver::Config c1;
+                c1.max_nodes = 200000;
+                c1.max_depth = 2;
+                auto r1 = st.solve(p5, c1);
+                DfPnSolver::Config c2;
+                c2.max_nodes = 200000;
+                c2.max_depth = 200;
+                c2.find_shortest = true;
+                c2.verify_proof = true;
+                auto r2 = st.solve(p5, c2);
+                // Step B: T05 has a 3-ply mate plus deeper checking branches; max_depth=4 truncates
+                // deeper siblings but must preserve the independent 3-ply proof.
+                DfPnSolver::Config c3;
+                c3.max_nodes = 200000;
+                c3.max_depth = 4;
+                c3.verify_proof = true;
+                auto r3 = st.solve(p3, c3);
+                ok = (r1.verdict == Verdict::UNKNOWN && r1.abort_reason == AbortReason::DEPTH_LIMIT &&
+                      r2.verdict == Verdict::MATE && r2.verified && r2.verified_max_plies == 5 &&
+                      r3.verdict == Verdict::MATE && r3.verified && r3.verified_max_plies == 3);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T41_indep_proof_no_tt_pol"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T42/T43: Unified budget (external_stop, max_time_ms) & minimize_strict_pv stop respect (1T/4T)
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver sb(1u << 15);
+            Position p11;
+            bool ok = p11.parse_sfen(suite[10].sfen); // T11_9ply_rook_gold
+            if (ok) {
+                std::atomic<bool> stop_flag{true};
+                DfPnSolver::Config cstop;
+                cstop.max_nodes = 500000;
+                cstop.num_threads = nthreads;
+                cstop.external_stop = &stop_flag;
+                auto rs = sb.solve(p11, cstop);
+
+                DfPnSolver::Config ctime;
+                ctime.max_nodes = 500000;
+                ctime.num_threads = nthreads;
+                ctime.max_time_ms = 1e-6; // immediate deadline expiry
+                auto rt = sb.solve(p11, ctime);
+
+                // Also verify minimize_strict_pv honors external_stop (once on 1T)
+                bool min_ok = true;
+                if (nthreads == 1) {
+                    DfPnSolver::Config cfull;
+                    cfull.max_nodes = 200000;
+                    cfull.verify_proof = true;
+                    auto rf = sb.solve(p11, cfull);
+                    min_ok = (rf.verdict == Verdict::MATE && rf.pv.size() >= 3 &&
+                              sb.test_minimize_respects_stop_regression(p11, rf.pv));
+                }
+                ok = (rs.verdict == Verdict::UNKNOWN && rs.abort_reason == AbortReason::EXTERNAL_STOP &&
+                      rt.verdict == Verdict::UNKNOWN && rt.abort_reason == AbortReason::TIME_LIMIT &&
+                      min_ok);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T42_budget_time_stop_1T" : "T43_budget_time_stop_4T")
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T44: Proof verification failure downgrades MATE to UNKNOWN (VERIFICATION_FAILED)
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            Position p_nm;
+            bool ok = p_nm.parse_sfen(suite[11].sfen) && // T12_no_mate_open_king
+                      sv.test_verification_failure_downgrade_regression(p_nm);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T44_verify_fail_downgrade"
+                      << " " << std::setw(7) << (ok ? "UNKNOWN" : "FAIL")
+                      << " reason=verification_failed\n";
+            if (ok) extra_passed++;
+        }
+
+        // T45: Stage 1 verified MATE + Stage 2 shortest abort preserves MATE & strict_mate_upper_bound
+        {
+            extra_total++;
+            DfPnSolver ss(1u << 15);
+            Position p14;
+            bool ok = p14.parse_sfen(suite[13].sfen); // T14_9ply_rook_sacrifice
+            if (ok) {
+                DfPnSolver::Config c1;
+                c1.max_nodes = 500000;
+                c1.find_shortest = false;
+                c1.verify_proof = true;
+                auto r1 = ss.solve(p14, c1);
+                ok = (r1.verdict == Verdict::MATE && r1.verified && r1.stats.nodes > 0);
+                if (ok) {
+                    DfPnSolver ss2(1u << 15);
+                    DfPnSolver::Config c2;
+                    c2.max_nodes = r1.stats.nodes + 5; // enough for Stage 1, aborts Stage 2 bounded disproof
+                    c2.find_shortest = true;
+                    c2.verify_proof = true;
+                    auto r2 = ss2.solve(p14, c2);
+                    ok = (r2.verdict == Verdict::MATE && r2.verified && !r2.shortest_proven &&
+                          r2.strict_claim == "strict_mate_upper_bound" &&
+                          r2.abort_reason == AbortReason::NODE_LIMIT);
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T45_stage2_abort_keep_mate"
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " claim=strict_mate_upper_bound\n";
+            if (ok) extra_passed++;
+        }
+
+        // T46: check_uniqueness counts depth-limit and stop-aborted branches as unknown_branches
+        {
+            extra_total++;
+            DfPnSolver su(1u << 14);
+            Position p8;
+            bool ok = p8.parse_sfen(suite[7].sfen); // T08_5ply_knight_gold
+            if (ok) {
+                DfPnSolver::Config cd;
+                cd.max_nodes = 200000;
+                cd.max_depth = 2;
+                auto ud = su.check_uniqueness(p8, cd);
+
+                std::atomic<bool> stop_flag{true};
+                DfPnSolver::Config cs;
+                cs.max_nodes = 200000;
+                cs.external_stop = &stop_flag;
+                auto us = su.check_uniqueness(p8, cs);
+
+                ok = (ud.unknown_branches > 0 && ud.solutions.empty() &&
+                      us.unknown_branches > 0 && us.solutions.empty());
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T46_uniqueness_unknown_br"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T47: MoveList capacity (>256 legal moves) and overflow spill (no silent drop)
+        {
+            extra_total++;
+            // Check >256 legal checks/evasions without drop + explicit CAP overflow spill check
+            MoveList ml;
+            Move sample{0x1234u};
+            for (int i = 0; i < MoveList::CAP + 5; ++i) {
+                ml.push_back(sample);
+            }
+            size_t iter_seen = 0;
+            for (Move m : ml) { if (m == sample) ++iter_seen; }
+            bool spill_ok = (ml.overflowed &&
+                             ml.size() == static_cast<size_t>(MoveList::CAP + 5) &&
+                             iter_seen == static_cast<size_t>(MoveList::CAP + 5) &&
+                             ml[MoveList::CAP + 4] == sample);
+            // Position with White King in center and Black holding all 7 piece types + promoted R/B
+            Position p_many;
+            bool gen_ok = p_many.parse_sfen("9/9/9/9/4k4/9/9/9/2+R3+B2 b RB2G2S2N2L9P 1");
+            size_t cnt = 0;
+            if (gen_ok) {
+                MoveList checks;
+                p_many.generate_checks(checks);
+                cnt = checks.size();
+                gen_ok = (!checks.overflowed && cnt > 0 && cnt <= 593);
+            }
+            bool ok = (spill_ok && gen_ok);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T47_movelist_cap_spill"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL")
+                      << " checks=" << cnt << " spill=" << ml.size() << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T48/T49: Bounded ply-0 distant-check proof-hand soundness (1T/4T)
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver sbp(1u << 15);
+            Position p_m, p_nm;
+            bool ok = p_m.parse_sfen(sfen_white_empty_3ply) &&
+                      p_nm.parse_sfen(sfen_white_has_pawn_nomate);
+            if (ok) {
+                DfPnSolver::Config c;
+                c.max_nodes = 200000;
+                c.num_threads = nthreads;
+                c.find_shortest = true;
+                c.verify_proof = true;
+                auto rm = sbp.solve(p_m, c);
+                auto rnm = sbp.solve(p_nm, c);
+                ok = (rm.verdict == Verdict::MATE && rm.verified && rm.shortest_proven &&
+                      rm.verified_max_plies == 3 && rnm.verdict == Verdict::NO_MATE);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T48_bounded_ply0_hand_1T" : "T49_bounded_ply0_hand_4T")
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T50: Strict SFEN validation (valid general & tsume accepted; malformed rejected)
+        {
+            extra_total++;
+            auto check_sfen = [](const std::string& s) {
+                Position p;
+                return p.parse_sfen(s);
+            };
+            bool ok = true;
+            // Valid general shogi & tsume-shogi SFENs
+            ok = ok && check_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1");
+            ok = ok && check_sfen("7kl/9/7P1/9/9/9/9/9/9 b G");       // 3-token tsume SFEN
+            ok = ok && check_sfen("7kl/9/7P1/9/9/9/9/9/9 b G 1");     // 4-token tsume SFEN
+            // Invalid SFENs must all be rejected
+            ok = ok && !check_sfen("9/9/9/9/9/9/9/9/9 b");                         // missing hand
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b G 1 extra");           // extra token
+            ok = ok && !check_sfen("44k/9/9/9/9/9/9/9/9 b - 1");                   // consecutive digits
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b 0P 1");                // zero hand count
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b 1P 1");                // count==1 hand
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b 02P 1");               // leading zero hand
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b PP 1");                // duplicate piece
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b 20P 1");               // piece count overflow
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b G abc");               // non-numeric ply
+            ok = ok && !check_sfen("7kl/7P1/7P1/9/9/9/9/9/9 b G 1");               // initial nifu
+            ok = ok && !check_sfen("7kP/9/9/9/9/9/9/9/9 b G 1");                   // dead-end pawn
+            ok = ok && !check_sfen("7kl/9/7R1/9/9/9/9/9/9 b G 1");                 // non-mover in check
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T50_sfen_strict_valid"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T51: USI state management, invalid position rejection, illegal moves, stop & usinewgame
+        {
+            extra_total++;
+            // Custom streambuf that pauses briefly before delivering "stop" after a valid "go"
+            // so the 1-ply mate finishes deterministically before stop arrives.
+            struct ScriptedStreamBuf : std::streambuf {
+                std::vector<std::pair<std::string, int>> lines;
+                size_t idx = 0;
+                std::string cur;
+                int_type underflow() override {
+                    if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+                    if (idx >= lines.size()) return traits_type::eof();
+                    if (lines[idx].second > 0) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(lines[idx].second));
+                    }
+                    cur = lines[idx++].first;
+                    setg(cur.data(), cur.data(), cur.data() + cur.size());
+                    return traits_type::to_int_type(*gptr());
+                }
+            };
+            ScriptedStreamBuf sbuf;
+            sbuf.lines = {
+                {"usi\n", 0},
+                {"isready\n", 0},
+                {"position sfen 7kl/9/7P1/9/9/9/9/9/9 b G 1\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 30}, // allow 1-ply mate to complete and emit checkmate G*2b
+                {"position sfen 7kl/9/7P1/9/9/9/9/9/9 b G 1 moves 7c7b\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 0},
+                {"position sfen bad_sfen\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 0},
+                {"usinewgame\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 0},
+                {"position sfen " + suite[14].sfen + "\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 0}, // immediate stop during search
+                {"quit\n", 0}
+            };
+            std::istream iss(&sbuf);
+            std::ostringstream oss;
+            run_usi_stream(iss, oss);
+            std::string out = oss.str();
+            bool ok = (out.find("usiok") != std::string::npos &&
+                       out.find("readyok") != std::string::npos &&
+                       out.find("checkmate G*2b") != std::string::npos &&
+                       out.find("invalid position or illegal move") != std::string::npos &&
+                       out.find("no valid position") != std::string::npos);
+            // Ensure checkmate G*2b appears ONLY ONCE (never leaked from stale position after invalid/usinewgame)
+            if (ok) {
+                size_t first = out.find("checkmate G*2b");
+                size_t second = out.find("checkmate G*2b", first + 1);
+                ok = (second == std::string::npos);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T51_usi_state_stop_life"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T52: 4-path parity (1T/4T x normal/bounded) + max_depth=200 stack safety
+        {
+            extra_total++;
+            Position p8, p12, p13;
+            bool ok = p8.parse_sfen(suite[7].sfen) &&
+                      p12.parse_sfen(suite[11].sfen) &&
+                      p13.parse_sfen(suite[12].sfen);
+            if (ok) {
+                for (int nt : {1, 4}) {
+                    DfPnSolver s1(1u << 14);
+                    DfPnSolver::Config c;
+                    c.max_nodes = 200000;
+                    c.max_depth = 200;
+                    c.num_threads = nt;
+                    c.find_shortest = true;
+                    c.verify_proof = true;
+                    auto r8 = s1.solve(p8, c);
+                    auto r12 = s1.solve(p12, c);
+                    auto r13 = s1.solve(p13, c);
+                    if (!(r8.verdict == Verdict::MATE && r8.verified && r8.shortest_proven && r8.verified_max_plies == 5 &&
+                          r12.verdict == Verdict::NO_MATE &&
+                          r13.verdict == Verdict::NO_MATE)) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T52_4path_parity_stack"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
     }
 
     const int total_cases = static_cast<int>(suite.size()) + extra_total;
@@ -8517,47 +9354,243 @@ inline int run_self_test(bool verbose_stats = false) {
     return (total_passed == total_cases) ? 0 : 1;
 }
 
-inline void run_usi() {
-    DfPnSolver solver(1u << 19);
+inline void run_usi_stream(std::istream& in, std::ostream& out) {
+    static const std::string STARTPOS_SFEN =
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
+
+    size_t tt_mb = 64;
+    int num_threads = 1;
+    bool need_reinit = false;
+    auto make_solver = [](size_t mb) {
+        size_t tt_bytes = std::max<size_t>(4, mb) * 1024ULL * 1024ULL;
+        size_t raw_clusters = tt_bytes / sizeof(TranspositionTable::TTCluster);
+        size_t tt_clusters = (1u << 14);
+        while ((tt_clusters << 1) <= raw_clusters) tt_clusters <<= 1;
+        return std::make_unique<DfPnSolver>(tt_clusters);
+    };
+
+    auto solver = make_solver(tt_mb);
     Position cur_pos;
+    bool has_valid_pos = false;
+
+    std::mutex out_mtx;
+    std::atomic<bool> stop_flag{false};
+    std::atomic<uint64_t> active_gen{0};
+    pthread_t search_thread{};
+    bool search_active = false;
+
+    auto stop_and_join = [&](bool suppress_output) {
+        if (suppress_output) {
+            active_gen.fetch_add(1, std::memory_order_acq_rel);
+        }
+        stop_flag.store(true, std::memory_order_release);
+        if (search_active) {
+            pthread_join(search_thread, nullptr);
+            search_active = false;
+        }
+    };
+    struct ScopeExit {
+        decltype(stop_and_join)& fn;
+        ~ScopeExit() { fn(true); }
+    } cleanup_guard{stop_and_join};
+
     std::string line;
-    while (std::getline(std::cin, line)) {
+    while (std::getline(in, line)) {
         std::istringstream iss(line);
         std::string cmd;
-        iss >> cmd;
+        if (!(iss >> cmd)) continue;
         if (cmd == "usi") {
-            std::cout << "id name Kagero-Tsume 0.3\n"
-                      << "id author Kagero\n"
-                      << "usiok\n" << std::flush;
-        } else if (cmd == "isready") {
-            std::cout << "readyok\n" << std::flush;
-        } else if (cmd == "position") {
-            std::string sub;
-            iss >> sub;
-            if (sub == "sfen") {
-                std::string b, s, h, ply;
-                iss >> b >> s >> h;
-                if (iss >> ply && ply != "moves") {
+            std::lock_guard<std::mutex> lk(out_mtx);
+            out << "id name Kagero-Tsume 0.6.3\n"
+                << "id author Kagero\n"
+                << "option name USI_Hash type spin default 64 min 4 max 4096\n"
+                << "option name Threads type spin default 1 min 1 max 32\n"
+                << "usiok\n" << std::flush;
+        } else if (cmd == "setoption") {
+            stop_and_join(true);
+            std::string tok, name, val;
+            while (iss >> tok) {
+                if (tok == "name") {
+                    iss >> name;
+                } else if (tok == "value") {
+                    iss >> val;
                 }
-                cur_pos.parse_sfen(b + " " + s + " " + h);
+            }
+            try {
+                if (name == "USI_Hash" && !val.empty()) {
+                    size_t v = std::max<size_t>(4, std::min<size_t>(4096, std::stoull(val)));
+                    if (v != tt_mb) { tt_mb = v; need_reinit = true; }
+                } else if (name == "Threads" && !val.empty()) {
+                    num_threads = std::max(1, std::min(32, std::stoi(val)));
+                }
+            } catch (...) {
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "info string invalid setoption value\n" << std::flush;
+            }
+        } else if (cmd == "isready") {
+            stop_and_join(true);
+            if (need_reinit) {
+                solver = make_solver(tt_mb);
+                need_reinit = false;
+            }
+            std::lock_guard<std::mutex> lk(out_mtx);
+            out << "readyok\n" << std::flush;
+        } else if (cmd == "usinewgame") {
+            stop_and_join(true);
+            if (need_reinit) {
+                solver = make_solver(tt_mb);
+                need_reinit = false;
+            } else {
+                solver->clear_tables();
+            }
+            has_valid_pos = false;
+            cur_pos.clear();
+        } else if (cmd == "position") {
+            // Stop any running search and invalidate its generation before touching position
+            stop_and_join(true);
+            has_valid_pos = false;
+            std::string sub;
+            if (!(iss >> sub)) {
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "info string error: missing position subcommand\n" << std::flush;
+                continue;
+            }
+            Position tmp;
+            bool ok = false;
+            std::string next_tok;
+            if (sub == "startpos") {
+                ok = tmp.parse_sfen(STARTPOS_SFEN);
+                if (ok) iss >> next_tok;
+            } else if (sub == "sfen") {
+                std::string b, s, h;
+                if (iss >> b >> s >> h) {
+                    std::string maybe_ply;
+                    if (iss >> maybe_ply) {
+                        if (maybe_ply == "moves") {
+                            ok = tmp.parse_sfen(b + " " + s + " " + h);
+                            next_tok = "moves";
+                        } else {
+                            ok = tmp.parse_sfen(b + " " + s + " " + h + " " + maybe_ply);
+                            if (ok) iss >> next_tok;
+                        }
+                    } else {
+                        ok = tmp.parse_sfen(b + " " + s + " " + h);
+                    }
+                }
+            }
+            if (ok && !next_tok.empty()) {
+                if (next_tok != "moves") {
+                    ok = false;
+                } else {
+                    std::string mv;
+                    while (iss >> mv) {
+                        if (!tmp.parse_and_apply_usi_move(mv)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (ok) {
+                cur_pos = tmp;
+                has_valid_pos = true;
+            } else {
+                cur_pos.clear();
+                has_valid_pos = false;
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "info string error: invalid position or illegal move\n" << std::flush;
             }
         } else if (cmd == "go") {
+            stop_and_join(true);
+            if (!has_valid_pos) {
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "info string error: no valid position\n"
+                    << "checkmate timeout\n" << std::flush;
+                continue;
+            }
             DfPnSolver::Config cfg;
             cfg.max_nodes = 10000000;
+            cfg.num_threads = num_threads;
             cfg.find_shortest = true;
             cfg.verify_proof = true;
-            auto res = solver.solve(cur_pos, cfg);
-            if (res.verdict == Verdict::MATE && res.verified) {
-                std::cout << "checkmate " << format_pv_usi(res.pv) << "\n" << std::flush;
-            } else if (res.verdict == Verdict::NO_MATE) {
-                std::cout << "checkmate nomate\n" << std::flush;
-            } else {
-                std::cout << "checkmate timeout\n" << std::flush;
+            cfg.max_time_ms = 0.0;
+
+            std::string tok;
+            while (iss >> tok) {
+                if (tok == "mate") {
+                    std::string mt;
+                    if (iss >> mt) {
+                        if (mt == "infinite") {
+                            cfg.max_time_ms = 0.0;
+                            cfg.max_nodes = 100000000ULL;
+                        } else {
+                            try {
+                                double ms = std::stod(mt);
+                                if (ms > 0.0) cfg.max_time_ms = ms;
+                            } catch (...) {}
+                        }
+                    }
+                } else if (tok == "nodes") {
+                    std::string nt;
+                    if (iss >> nt) {
+                        try { cfg.max_nodes = std::max<uint64_t>(1, std::stoull(nt)); } catch (...) {}
+                    }
+                }
             }
+
+            stop_flag.store(false, std::memory_order_release);
+            cfg.external_stop = &stop_flag;
+            const uint64_t my_gen = active_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+            struct UsiJob {
+                DfPnSolver* solver_ptr;
+                Position pos_copy;
+                DfPnSolver::Config cfg;
+                uint64_t my_gen;
+                std::atomic<uint64_t>* active_gen;
+                std::mutex* out_mtx;
+                std::ostream* out;
+            };
+            auto* job = new UsiJob{solver.get(), cur_pos, cfg, my_gen, &active_gen, &out_mtx, &out};
+            auto usi_worker = [](void* raw) -> void* {
+                std::unique_ptr<UsiJob> j(static_cast<UsiJob*>(raw));
+                auto res = j->solver_ptr->solve(j->pos_copy, j->cfg);
+                std::lock_guard<std::mutex> lk(*(j->out_mtx));
+                if (j->active_gen->load(std::memory_order_acquire) != j->my_gen) {
+                    return nullptr; // Superseded by new position / usinewgame / quit
+                }
+                if (res.verdict == Verdict::MATE && res.verified) {
+                    *(j->out) << "checkmate " << format_pv_usi(res.pv) << "\n" << std::flush;
+                } else if (res.verdict == Verdict::NO_MATE) {
+                    *(j->out) << "checkmate nomate\n" << std::flush;
+                } else {
+                    *(j->out) << "checkmate timeout\n" << std::flush;
+                }
+                return nullptr;
+            };
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, 16u * 1024u * 1024u); // 16 MiB stack for macOS safety
+            if (pthread_create(&search_thread, &attr, usi_worker, job) == 0) {
+                search_active = true;
+            } else {
+                delete job;
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "checkmate timeout\n" << std::flush;
+            }
+            pthread_attr_destroy(&attr);
+        } else if (cmd == "stop") {
+            // Signal stop and wait for the running search to emit its checkmate response
+            stop_and_join(false);
         } else if (cmd == "quit") {
+            stop_and_join(true);
             break;
         }
     }
+    stop_and_join(true);
+}
+
+inline void run_usi() {
+    run_usi_stream(std::cin, std::cout);
 }
 
 } // namespace kagero
@@ -8580,6 +9613,8 @@ int main(int argc, char** argv) {
         bool sakui_mode = false;
         size_t sakui_max_pvs = 32;
         uint64_t max_nodes = 10000000;
+        int max_depth = 200;
+        double max_time_ms = 0.0;
         uint64_t nominal_nodes = 3000000;
         uint64_t eval_nodes = 200000;
         double nominal_ms = 3000.0;
@@ -8609,6 +9644,8 @@ int main(int argc, char** argv) {
             else if (arg == "--nominal-nodes" && i + 1 < argc) nominal_nodes = std::stoull(argv[++i]);
             else if (arg == "--nominal-ms" && i + 1 < argc) nominal_ms = std::stod(argv[++i]);
             else if (arg == "--nodes" && i + 1 < argc) max_nodes = std::stoull(argv[++i]);
+            else if (arg == "--max-depth" && i + 1 < argc) max_depth = std::max(1, std::stoi(argv[++i]));
+            else if (arg == "--time-ms" && i + 1 < argc) max_time_ms = std::stod(argv[++i]);
             else if (arg == "--threads" && i + 1 < argc) threads = std::max(1, std::stoi(argv[++i]));
             else if (arg == "--tt-mb" && i + 1 < argc) tt_mb = std::max<size_t>(4, std::stoull(argv[++i]));
         }
@@ -8624,6 +9661,8 @@ int main(int argc, char** argv) {
         DfPnSolver solver(tt_clusters);
         DfPnSolver::Config cfg;
         cfg.max_nodes = max_nodes;
+        cfg.max_depth = max_depth;
+        cfg.max_time_ms = max_time_ms;
         cfg.num_threads = threads;
         cfg.find_shortest = shortest;
         cfg.verify_proof = true;
@@ -8710,7 +9749,7 @@ int main(int argc, char** argv) {
         } else if (res.verdict == Verdict::NO_MATE) {
             std::cout << "Verdict : NO_MATE\n";
         } else {
-            std::cout << "Verdict : UNKNOWN (limit reached)\n";
+            std::cout << "Verdict : UNKNOWN (reason=" << abort_reason_str(res.abort_reason) << ")\n";
         }
         std::cout << "Stats   : nodes=" << res.stats.nodes
                   << " tt_hits=" << res.stats.tt_hits

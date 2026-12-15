@@ -2049,6 +2049,11 @@ public:
                         res.shortest_proven = true;
                     }
                 }
+                if (res.pv.size() >= 3 && minimize_strict_pv(pos, res.pv)) {
+                    res.verified_max_plies = static_cast<int>(res.pv.size());
+                    res.surplus_count = compute_pv_surplus_count(pos, res.pv);
+                    res.surplus = (res.surplus_count > 0);
+                }
             }
             if (res.verified) {
                 res.strict_claim = res.shortest_proven ? "strict_mate_exact" : "strict_mate_upper_bound";
@@ -2088,6 +2093,12 @@ public:
                             res.sakui_candidates = std::move(nom.sakui_candidates);
                             res.sakui_truncated = nom.sakui_truncated;
                         }
+                        if (res.mudaai_excluded_pv.size() >= 3 &&
+                            NominalExclusionSolver::minimize_nominal_pv(pos, res.mudaai_excluded_pv, this)) {
+                            res.mudaai_removed_pairs = 0;
+                            res.mudaai_cut_plies = 0;
+                            res.mudaai_method = (res.mudaai_excluded_pv == res.pv) ? "same_as_strict" : "nominal_search";
+                        }
                     }
                     res.mudaai_excluded_plies = static_cast<int>(res.mudaai_excluded_pv.size());
                     res.mudaai_excluded_surplus_count = compute_pv_surplus_count(pos, res.mudaai_excluded_pv);
@@ -2111,6 +2122,48 @@ public:
         res.stats = stats_;
         res.stats.elapsed_ms = elapsed_ms(t0);
         return res;
+    }
+
+    bool minimize_strict_pv(const Position& root, std::vector<Move>& pv) {
+        if (pv.size() < 3) return false;
+        if (!btt_) init_bounded_tt();
+        const uint64_t saved_max = max_nodes_;
+        const bool saved_aborted = aborted_;
+        bool changed = false;
+        int restarts = 0;
+        int k = static_cast<int>(pv.size()) - 3;
+        while (k >= 2 && restarts < 16) {
+            Position cur = root;
+            for (int i = 0; i < k; ++i) cur.do_move(pv[static_cast<size_t>(i)]);
+            int rem = static_cast<int>(pv.size()) - k;
+            if (cur.side != BLACK || rem < 3) { k -= 2; continue; }
+            bool updated_btt = false;
+            while (rem >= 3) {
+                int d = rem - 2;
+                aborted_ = false;
+                max_nodes_ = stats_.nodes + 100000;
+                BoundedOutcome bo = mid_bounded(cur, INF_PN - 1, INF_PN - 1, d);
+                if (aborted_ || bo.pn != 0) break;
+                auto vr = verify_from_bounded_tt(cur, d);
+                if (!vr.ok || vr.pv.empty() || static_cast<int>(vr.pv.size()) >= rem) break;
+                rem = static_cast<int>(vr.pv.size());
+                updated_btt = true;
+            }
+            if (updated_btt) {
+                auto root_vr = verify_from_bounded_tt(root, static_cast<int>(pv.size()));
+                if (root_vr.ok && !root_vr.pv.empty() && root_vr.pv != pv) {
+                    pv = std::move(root_vr.pv);
+                    changed = true;
+                    ++restarts;
+                    k = static_cast<int>(pv.size()) - 3;
+                    continue;
+                }
+            }
+            k -= 2;
+        }
+        max_nodes_ = saved_max;
+        aborted_ = saved_aborted;
+        return changed;
     }
 
     struct VerifyResult {
@@ -5690,6 +5743,74 @@ private:
             return res;
         }
 
+        static bool minimize_nominal_pv(const Position& root, std::vector<Move>& pv,
+                                        const DfPnSolver* hint_solver = nullptr,
+                                        uint64_t step_nodes = 150000,
+                                        double step_ms = 300.0,
+                                        double total_budget_ms = 1500.0) {
+            if (pv.size() < 3) return false;
+            auto t_start = std::chrono::steady_clock::now();
+            bool changed = false;
+            int k = static_cast<int>(pv.size()) - 3;
+            while (k >= 0) {
+                double used_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t_start).count();
+                if (used_ms >= total_budget_ms) break;
+                Position cur = root;
+                std::vector<uint64_t> prefix_path;
+                prefix_path.reserve(static_cast<size_t>(k) + 32);
+                for (int i = 0; i < k; ++i) {
+                    prefix_path.push_back(nominal_key(cur));
+                    cur.do_move(pv[static_cast<size_t>(i)]);
+                }
+                int rem = static_cast<int>(pv.size()) - k;
+                if (cur.side != BLACK || rem < 3) { k -= 2; continue; }
+                bool shortened_here = false;
+                while (rem >= 3) {
+                    double rem_total = total_budget_ms - std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t_start).count();
+                    if (rem_total <= 5.0) break;
+                    int d = rem - 2;
+                    NominalExclusionSolver ns(step_nodes, std::min(step_ms, rem_total), hint_solver, -1);
+                    Position cpos = cur;
+                    std::vector<uint64_t> cpath = prefix_path;
+                    NominalOutcome no = ns.mid_nominal_or(cpos, INF_PN - 1, INF_PN - 1, d, cpath);
+                    if (ns.aborted_ || no.pn != 0) break;
+                    Position epos = cur;
+                    std::vector<uint64_t> epath = prefix_path;
+                    Eval ev = ns.extract_dfpn_pv_or(epos, d, epath);
+                    if (ns.aborted_ || !ev.mated || ev.pv.empty() || static_cast<int>(ev.pv.size()) >= rem) break;
+                    if (k >= 2) {
+                        // Ensure parent AND-node (k - 1) has no longer-resisting defender move
+                        Position ppos = root;
+                        std::vector<uint64_t> ppath;
+                        ppath.reserve(static_cast<size_t>(k) + 32);
+                        for (int i = 0; i < k - 1; ++i) {
+                            ppath.push_back(nominal_key(ppos));
+                            ppos.do_move(pv[static_cast<size_t>(i)]);
+                        }
+                        NominalOutcome pno = ns.mid_nominal_and(ppos, INF_PN - 1, INF_PN - 1, static_cast<int>(ev.pv.size()) + 1, ppath);
+                        if (ns.aborted_ || pno.pn != 0) break;
+                    }
+                    std::vector<Move> cand;
+                    cand.reserve(static_cast<size_t>(k) + ev.pv.size());
+                    cand.insert(cand.end(), pv.begin(), pv.begin() + k);
+                    cand.insert(cand.end(), ev.pv.begin(), ev.pv.end());
+                    if (!verify_line_modulo(root, cand)) break;
+                    pv = std::move(cand);
+                    rem = static_cast<int>(ev.pv.size());
+                    shortened_here = true;
+                    changed = true;
+                }
+                if (shortened_here) {
+                    k = static_cast<int>(pv.size()) - 3;
+                } else {
+                    k -= 2;
+                }
+            }
+            return changed;
+        }
+
     private:
         struct Eval {
             bool mated = false;
@@ -6702,6 +6823,8 @@ private:
                 }
             }
 
+            bool has_best = false;
+            Eval best;
             for (Move m : checks) {
                 pos.do_move(m);
                 if (!pos.has_any_evasion(WHITE)) {
@@ -6710,8 +6833,23 @@ private:
                     if (max_surplus_ >= 0 && static_cast<int>(path.size()) >= target_len_ && sur_r > max_surplus_) {
                         continue;
                     }
-                    path.pop_back();
-                    return {true, 1, sur_r, {m}};
+                    if (!has_best || 1 < best.plies || (1 == best.plies && sur_r < best.surplus_count)) {
+                        has_best = true;
+                        best = {true, 1, sur_r, {m}};
+                        if (best.surplus_count == 0) {
+                            path.pop_back();
+                            return best;
+                        }
+                    }
+                    continue;
+                }
+                int sub_limit = plies_left - 1;
+                if (has_best) {
+                    sub_limit = (best.surplus_count > 0) ? (best.plies - 1) : (best.plies - 3);
+                    if (sub_limit < 0) {
+                        pos.undo_move(m);
+                        continue;
+                    }
                 }
                 uint64_t ck = nominal_key(pos);
                 if (path_contains(path, ck)) {
@@ -6720,29 +6858,37 @@ private:
                 }
                 // Only recurse into children proven in ntt_/nproof_ (or pmove)
                 NominalOutcome co;
-                bool child_ok = (m == pmove) ||
-                                nproof_probe(ck, static_cast<uint16_t>(plies_left - 1), co) ||
-                                (plies_left == 1 && has_distant_slider_check(pos));
+                bool child_ok = (!has_best && m == pmove) ||
+                                nproof_probe(ck, static_cast<uint16_t>(sub_limit), co) ||
+                                (sub_limit == 0 && has_distant_slider_check(pos));
                 if (!child_ok) {
                     pos.undo_move(m);
                     continue;
                 }
-                Eval sub = extract_dfpn_pv_and(pos, plies_left - 1, path);
+                Eval sub = extract_dfpn_pv_and(pos, sub_limit, path);
                 pos.undo_move(m);
                 if (aborted_) { path.pop_back(); return {}; }
                 if (sub.mated) {
-                    Eval best;
-                    best.mated = true;
-                    best.plies = sub.plies + 1;
-                    best.surplus_count = sub.surplus_count;
-                    best.pv.reserve(sub.pv.size() + 1);
-                    best.pv.push_back(m);
-                    best.pv.insert(best.pv.end(), sub.pv.begin(), sub.pv.end());
-                    path.pop_back();
-                    return best;
+                    int cand_plies = sub.plies + 1;
+                    if (!has_best || cand_plies < best.plies ||
+                        (cand_plies == best.plies && sub.surplus_count < best.surplus_count)) {
+                        has_best = true;
+                        best.mated = true;
+                        best.plies = cand_plies;
+                        best.surplus_count = sub.surplus_count;
+                        best.pv.clear();
+                        best.pv.reserve(sub.pv.size() + 1);
+                        best.pv.push_back(m);
+                        best.pv.insert(best.pv.end(), sub.pv.begin(), sub.pv.end());
+                        if (best.plies <= 1 && best.surplus_count == 0) {
+                            path.pop_back();
+                            return best;
+                        }
+                    }
                 }
             }
             path.pop_back();
+            if (has_best) return best;
             return {};
         }
 

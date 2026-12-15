@@ -252,4 +252,327 @@ end Counterexamples
 #print axioms thm_01_path1_wins
 #print axioms thm_01_path2_loses
 
+section SatBoundThreshold
+
+variable {Pos : Type} (G : Game Pos)
+
+/-- Abstract SatBound value: Finite(n) or Infinite -/
+inductive SatBoundVal
+  | finite (n : Nat)
+  | infinite
+  deriving DecidableEq, Repr
+
+def add1Bound : SatBoundVal → SatBoundVal
+  | .finite n => .finite (n + 1)
+  | .infinite => .infinite
+
+def minBound : SatBoundVal → SatBoundVal → SatBoundVal
+  | .finite a, .finite b => .finite (Nat.min a b)
+  | .finite a, .infinite => .finite a
+  | .infinite, .finite b => .finite b
+  | .infinite, .infinite => .infinite
+
+/-- Lower-bound satisfaction: `leOptNat d b` means `Finite d ≤ b` -/
+def leOptNat (d : Nat) : SatBoundVal → Prop
+  | .finite n => d ≤ n
+  | .infinite => True
+
+theorem leOptNat_of_succ {d : Nat} {b : SatBoundVal} (h : leOptNat (d + 1) b) :
+    leOptNat d b := by
+  cases b with
+  | finite n => exact Nat.le_of_succ_le h
+  | infinite => trivial
+
+theorem leOptNat_of_add1 {d : Nat} {b : SatBoundVal} (h : leOptNat (d + 1) (add1Bound b)) :
+    leOptNat d b := by
+  cases b with
+  | finite n => exact Nat.le_of_succ_le_succ h
+  | infinite => trivial
+
+theorem leOptNat_min_left {d : Nat} {a b : SatBoundVal} (h : leOptNat d (minBound a b)) :
+    leOptNat d a := by
+  cases a with
+  | infinite => trivial
+  | finite na =>
+      cases b with
+      | infinite => exact h
+      | finite nb => exact Nat.le_trans h (Nat.min_le_left na nb)
+
+theorem leOptNat_min_right {d : Nat} {a b : SatBoundVal} (h : leOptNat d (minBound a b)) :
+    leOptNat d b := by
+  cases b with
+  | infinite => trivial
+  | finite nb =>
+      cases a with
+      | infinite => exact h
+      | finite na => exact Nat.le_trans h (Nat.min_le_right na nb)
+
+/-- Abstract lower-bound proof tree (DAG unfolded along paths) -/
+inductive LBTree (Pos : Type) where
+  | noChecks (p : Pos)
+  | repetition (p : Pos)
+  | boundExhausted (p : Pos)
+  | attackAll (p : Pos) (children : List (LBTree Pos))
+  | defendChoice (p : Pos) (child : LBTree Pos)
+
+def LBTree.pos {Pos : Type} : LBTree Pos → Pos
+  | .noChecks p => p
+  | .repetition p => p
+  | .boundExhausted p => p
+  | .attackAll p _ => p
+  | .defendChoice p _ => p
+
+mutual
+  def lbVal {Pos : Type} : LBTree Pos → SatBoundVal
+    | .noChecks _ => .infinite
+    | .repetition _ => .infinite
+    | .boundExhausted _ => .finite 0
+    | .attackAll _ cs => add1Bound (lbFold cs)
+    | .defendChoice _ c => add1Bound (lbVal c)
+
+  def lbFold {Pos : Type} : List (LBTree Pos) → SatBoundVal
+    | [] => .infinite
+    | c :: cs => minBound (lbVal c) (lbFold cs)
+end
+
+theorem leOptNat_lbFold_mem {Pos : Type} {d : Nat} {c : LBTree Pos} {cs : List (LBTree Pos)}
+    (hmem : c ∈ cs) (hle : leOptNat d (lbFold cs)) : leOptNat d (lbVal c) := by
+  induction cs with
+  | nil => cases hmem
+  | cons hd tl ih =>
+      simp only [lbFold] at hle
+      rcases List.mem_cons.mp hmem with rfl | htl
+      · exact leOptNat_min_left hle
+      · exact ih htl (leOptNat_min_right hle)
+
+/-- History-aware validity of LBTree.
+    When `guardNotMated = true`, `boundExhausted p` enforces `¬(G.turn p = Turn.def ∧ G.isMated p = true)`. -/
+def ValidLBTree (guardNotMated : Bool) : List Pos → LBTree Pos → Prop
+  | _, .noChecks p => G.turn p = Turn.atk ∧ G.succ p = []
+  | hist, .repetition p => p ∈ hist
+  | _, .boundExhausted p =>
+      if guardNotMated then (G.turn p = Turn.atk ∨ G.isMated p = false) else True
+  | hist, .attackAll p cs =>
+      G.turn p = Turn.atk ∧
+      (∀ q ∈ G.succ p, ∃ c ∈ cs, c.pos = q) ∧
+      (∀ c ∈ cs, ValidLBTree guardNotMated (p :: hist) c)
+  | hist, .defendChoice p c =>
+      G.turn p = Turn.def ∧ G.isMated p = false ∧
+      c.pos ∈ G.succ p ∧ ValidLBTree guardNotMated (p :: hist) c
+
+theorem whistB_not_mem_hist :
+    ∀ d p hist, WHistB G d p hist → ¬(p ∈ hist) := by
+  intro d
+  induction d with
+  | zero =>
+      intro p hist h
+      exact h.1
+  | succ d ih =>
+      intro p hist h
+      rcases h with h0 | ⟨hnot, _⟩
+      · exact ih p hist h0
+      · exact hnot
+
+/-- TASK-17 (1): When `BOUND_EXHAUSTED` is unguarded (`¬IsMated` not checked),
+    `lb(root) ≥ Finite(d)` is UNSOUND.
+    Counterexample: 2-node game 0(atk) -> 1(def, mated). -/
+def mate1Game : Game Nat where
+  turn n := if n = 0 then Turn.atk else Turn.def
+  succ n := if n = 0 then [1] else []
+  isMated n := n == 1
+
+theorem thm_17_unchecked_bound_exhausted_unsound :
+    let t := LBTree.attackAll 0 [LBTree.boundExhausted 1]
+    ValidLBTree mate1Game false [] t ∧
+    leOptNat 1 (lbVal t) ∧
+    WPos mate1Game 1 0 := by
+  intro t
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [t, ValidLBTree]
+    refine ⟨rfl, ?_, ?_⟩
+    · intro q hq
+      have : q = 1 := by simpa [mate1Game] using hq
+      subst this
+      exact ⟨LBTree.boundExhausted 1, by simp, rfl⟩
+    · intro c hc
+      simp at hc
+      subst hc
+      simp only [ValidLBTree]
+      trivial
+  · simp [t, lbVal, lbFold, add1Bound, minBound, leOptNat]
+  · refine Or.inr (Or.inl ⟨rfl, 1, by simp [mate1Game], ?_⟩)
+    exact ⟨rfl, rfl⟩
+
+/-- TASK-17 (2): Soundness of `lb(root) ≥ Finite(d)` when `BOUND_EXHAUSTED`
+    enforces `¬IsMated(P)` (`guardNotMated = true`). -/
+theorem thm_17_guarded_lb_hist_soundness :
+    ∀ d t hist, ValidLBTree G true hist t → leOptNat d (lbVal t) → ¬ WHistB G d t.pos hist := by
+  intro d
+  induction d with
+  | zero =>
+      intro t hist hvalid _ hw
+      cases t with
+      | noChecks p =>
+          simp only [ValidLBTree] at hvalid
+          simp only [LBTree.pos] at hw
+          rcases hvalid with ⟨hatk, _⟩
+          rcases hw with ⟨_, ht, _⟩
+          rw [hatk] at ht; cases ht
+      | repetition p =>
+          simp only [ValidLBTree] at hvalid
+          simp only [LBTree.pos] at hw
+          exact whistB_not_mem_hist G 0 p hist hw hvalid
+      | boundExhausted p =>
+          simp only [ValidLBTree, ite_true] at hvalid
+          simp only [LBTree.pos] at hw
+          rcases hw with ⟨_, ht, hm⟩
+          rcases hvalid with hatk | hm_false
+          · rw [hatk] at ht; cases ht
+          · rw [hm_false] at hm; cases hm
+      | attackAll p cs =>
+          simp only [ValidLBTree] at hvalid
+          simp only [LBTree.pos] at hw
+          rcases hvalid with ⟨hatk, _⟩
+          rcases hw with ⟨_, ht, _⟩
+          rw [hatk] at ht; cases ht
+      | defendChoice p c =>
+          simp only [ValidLBTree] at hvalid
+          simp only [LBTree.pos] at hw
+          rcases hvalid with ⟨_, hm_false, _⟩
+          rcases hw with ⟨_, _, hm⟩
+          rw [hm_false] at hm; cases hm
+  | succ d ih =>
+      intro t hist hvalid hle hw
+      rcases hw with h0 | ⟨hnot, hstep⟩
+      · exact ih t hist hvalid (leOptNat_of_succ hle) h0
+      · cases t with
+        | noChecks p =>
+            simp only [ValidLBTree] at hvalid
+            simp only [LBTree.pos] at hstep
+            rcases hvalid with ⟨hatk, hsucc⟩
+            rcases hstep with ⟨_, q, hmem, _⟩ | ⟨hdef, _⟩
+            · rw [hsucc] at hmem; cases hmem
+            · rw [hatk] at hdef; cases hdef
+        | repetition p =>
+            simp only [ValidLBTree] at hvalid
+            simp only [LBTree.pos] at hnot
+            exact hnot hvalid
+        | boundExhausted p =>
+            simp only [lbVal, leOptNat] at hle
+            exact Nat.not_succ_le_zero d hle
+        | attackAll p cs =>
+            simp only [ValidLBTree] at hvalid
+            simp only [LBTree.pos] at hstep
+            rcases hvalid with ⟨hatk, hcov, hvalid_cs⟩
+            rcases hstep with ⟨_, q, hmem_q, hq⟩ | ⟨hdef, _⟩
+            · rcases hcov q hmem_q with ⟨c, hmem_c, hcpos⟩
+              have hle_fold : leOptNat d (lbFold cs) := leOptNat_of_add1 hle
+              have hle_c : leOptNat d (lbVal c) := leOptNat_lbFold_mem hmem_c hle_fold
+              have hfail := ih c (p :: hist) (hvalid_cs c hmem_c) hle_c
+              rw [hcpos] at hfail
+              exact hfail hq
+            · rw [hatk] at hdef; cases hdef
+        | defendChoice p c =>
+            simp only [ValidLBTree] at hvalid
+            simp only [LBTree.pos] at hstep
+            rcases hvalid with ⟨hdef, _, hmem_c, hvalid_c⟩
+            rcases hstep with ⟨hatk, _⟩ | ⟨_, hall⟩
+            · rw [hdef] at hatk; cases hatk
+            · have hle_c : leOptNat d (lbVal c) := leOptNat_of_add1 hle
+              exact ih c (p :: hist) hvalid_c hle_c (hall c.pos hmem_c)
+
+theorem thm_17_guarded_lb_root_soundness (t : LBTree Pos) (d : Nat)
+    (hvalid : ValidLBTree G true [] t) (hle : leOptNat d (lbVal t)) :
+    ¬ WPos G d t.pos := by
+  intro hw
+  exact thm_17_guarded_lb_hist_soundness G d t [] hvalid hle (pos_implies_histB_empty G d t.pos hw)
+
+/-- TASK-17 (3): When `BOUND_EXHAUSTED` is unguarded (`guardNotMated = false`),
+    `lb(root) ≥ Finite(d + 1)` is sound (and tight by `thm_17_unchecked_bound_exhausted_unsound`). -/
+theorem thm_17_unguarded_lb_hist_requires_d_plus_1 :
+    ∀ d t hist, ValidLBTree G false hist t → leOptNat (d + 1) (lbVal t) → ¬ WHistB G d t.pos hist := by
+  intro d
+  induction d with
+  | zero =>
+      intro t hist hvalid hle hw
+      cases t with
+      | noChecks p =>
+          simp only [ValidLBTree] at hvalid
+          simp only [LBTree.pos] at hw
+          rcases hvalid with ⟨hatk, _⟩
+          rcases hw with ⟨_, ht, _⟩
+          rw [hatk] at ht; cases ht
+      | repetition p =>
+          simp only [ValidLBTree] at hvalid
+          simp only [LBTree.pos] at hw
+          exact whistB_not_mem_hist G 0 p hist hw hvalid
+      | boundExhausted p =>
+          simp only [lbVal, leOptNat] at hle
+          exact Nat.not_succ_le_zero 0 hle
+      | attackAll p cs =>
+          simp only [ValidLBTree] at hvalid
+          simp only [LBTree.pos] at hw
+          rcases hvalid with ⟨hatk, _⟩
+          rcases hw with ⟨_, ht, _⟩
+          rw [hatk] at ht; cases ht
+      | defendChoice p c =>
+          simp only [ValidLBTree] at hvalid
+          simp only [LBTree.pos] at hw
+          rcases hvalid with ⟨_, hm_false, _⟩
+          rcases hw with ⟨_, _, hm⟩
+          rw [hm_false] at hm; cases hm
+  | succ d ih =>
+      intro t hist hvalid hle hw
+      rcases hw with h0 | ⟨hnot, hstep⟩
+      · exact ih t hist hvalid (leOptNat_of_succ hle) h0
+      · cases t with
+        | noChecks p =>
+            simp only [ValidLBTree] at hvalid
+            simp only [LBTree.pos] at hstep
+            rcases hvalid with ⟨hatk, hsucc⟩
+            rcases hstep with ⟨_, q, hmem, _⟩ | ⟨hdef, _⟩
+            · rw [hsucc] at hmem; cases hmem
+            · rw [hatk] at hdef; cases hdef
+        | repetition p =>
+            simp only [ValidLBTree] at hvalid
+            simp only [LBTree.pos] at hnot
+            exact hnot hvalid
+        | boundExhausted p =>
+            simp only [lbVal, leOptNat] at hle
+            exact Nat.not_succ_le_zero (d + 1) hle
+        | attackAll p cs =>
+            simp only [ValidLBTree] at hvalid
+            simp only [LBTree.pos] at hstep
+            rcases hvalid with ⟨hatk, hcov, hvalid_cs⟩
+            rcases hstep with ⟨_, q, hmem_q, hq⟩ | ⟨hdef, _⟩
+            · rcases hcov q hmem_q with ⟨c, hmem_c, hcpos⟩
+              have hle_fold : leOptNat (d + 1) (lbFold cs) := leOptNat_of_add1 hle
+              have hle_c : leOptNat (d + 1) (lbVal c) := leOptNat_lbFold_mem hmem_c hle_fold
+              have hfail := ih c (p :: hist) (hvalid_cs c hmem_c) hle_c
+              rw [hcpos] at hfail
+              exact hfail hq
+            · rw [hatk] at hdef; cases hdef
+        | defendChoice p c =>
+            simp only [ValidLBTree] at hvalid
+            simp only [LBTree.pos] at hstep
+            rcases hvalid with ⟨hdef, _, hmem_c, hvalid_c⟩
+            rcases hstep with ⟨hatk, _⟩ | ⟨_, hall⟩
+            · rw [hdef] at hatk; cases hatk
+            · have hle_c : leOptNat (d + 1) (lbVal c) := leOptNat_of_add1 hle
+              exact ih c (p :: hist) hvalid_c hle_c (hall c.pos hmem_c)
+
+theorem thm_17_unguarded_lb_root_requires_d_plus_1 (t : LBTree Pos) (d : Nat)
+    (hvalid : ValidLBTree G false [] t) (hle : leOptNat (d + 1) (lbVal t)) :
+    ¬ WPos G d t.pos := by
+  intro hw
+  exact thm_17_unguarded_lb_hist_requires_d_plus_1 G d t [] hvalid hle (pos_implies_histB_empty G d t.pos hw)
+
+end SatBoundThreshold
+
+#print axioms thm_17_unchecked_bound_exhausted_unsound
+#print axioms thm_17_guarded_lb_hist_soundness
+#print axioms thm_17_guarded_lb_root_soundness
+#print axioms thm_17_unguarded_lb_hist_requires_d_plus_1
+#print axioms thm_17_unguarded_lb_root_requires_d_plus_1
+
 end KageroPhase2

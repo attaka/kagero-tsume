@@ -1,0 +1,29 @@
+=== TASK-37 PART A: FMT-2C-01 NEGATIVE TEST (ProofStore::certificate_to_json silent fallback) ===
+Input ruleset: king_mode=UNKNOWN, defender_hand_mode=EXPLICIT, history_contract=UNKNOWN, mudaai_mode=UNKNOWN, uchifuzume=UNKNOWN
+Verify BEFORE JSON export: status=2 (0=VALID,1=INVALID,2=UNKNOWN) msg=unsupported ruleset/profile
+Exported JSON ruleset snippet:
+{
+  "format_version": "kagero.cert.v1",
+  "certificate_kind": "mate",
+  "ruleset": {
+    "king_mode": "single_king",
+    "defender_hand_mode": "remaining",
+    "history_contract": "contract_b",
+    "mudaai_mode": "none_base_model",
+    "uchifuzume": "forbidden"
+  },
+  
+Verify AFTER JSON export : status=0 (0=VALID,1=INVALID,2=UNKNOWN) msg=
+FMT-2C-01 CONFIRMED: non-core/UNKNOWN ruleset silently rewritten to VALID core.v1 JSON!
+
+=== TASK-37 PART B: FORCED 64-BIT HASH COLLISION TEST ON can_share_memo PREDICATE ===
+Forced collision test (S_active != S_reach, hash(S_active)==hash(S_reach)==0xCAFEBABE12345678):
+  can_share_memo(cid) => false (conservative false-reject; prevents sharing even though S_active != S_reach)
+
+=== TASK-37 PART C: EXHAUSTIVE CALLER TRACE OF MateDagExtractor::extract (ca969db) ===
+ca969db:src/kagero_tsume.cpp:2566:        auto ext = proof::MateDagExtractor::extract(req);
+ca969db:src/proof/extractor_mate.cpp:239:MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req) {
+ca969db:tests/test_phase2c.cpp:151:        auto ext_lb = MateDagExtractor::extract(req_lb);
+ca969db:tests/test_phase2c.cpp:187:        auto ext_bad = MateDagExtractor::extract(req_bad_hint);
+ca969db:tests/test_phase2c.cpp:200:        auto ext_h = MateDagExtractor::extract(req_hist);
+ca969db:tests/test_phase2c.cpp:213:        auto ext_rep = MateDagExtractor::extract(req_rep);

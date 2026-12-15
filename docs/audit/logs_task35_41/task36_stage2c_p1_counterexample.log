@@ -1,0 +1,26 @@
+=== TASK-36: STAGE 2C P1 MINIMAL COUNTEREXAMPLE (ca969db) ===
+Root SFEN        : 7lk/9/7G1/7R1/9/9/9/9/9 b - 1
+After 2d1d SFEN  : 7lk/9/7G1/8R/9/9/9/9/9 w - 1
+KT rules::generate_legal_evasions (remaining / core_v1): count=14
+  moves: P*1b P*1c L*1b L*1c N*1b N*1c S*1b S*1c G*1b G*1c B*1b B*1c R*1b R*1c
+KT rules::generate_legal_evasions (uncompleted explicit hand): count=0
+
+--- ca969db MateDagExtractor::extract(VALUE_UPPER_BOUND, core_v1, bound=1) ---
+extract.status       : VALID
+extract.failure_kind : 0
+extract.message      : 
+extract.has_cert     : true
+extract.dag.nodes    : 2
+  node 0 kind=1 edges=1 [2d1d->1]
+  node 1 kind=0 edges=0
+
+--- IndependentVerifier::verify(extracted_cert) ---
+verify.status        : INVALID
+verify.failure_kind  : 5 (INVALID_TERMINAL)
+verify.message       : position is not MATED
+
+=== tsume_oracle --list-moves (remaining vs explicit) on 7lk/9/7G1/8R/9/9/9/9/9 w - 1 ===
+--- tsume_oracle --white-hand remaining ---
+{"count":14,"moves":["B*1b","B*1c","G*1b","G*1c","L*1b","L*1c","N*1b","N*1c","P*1b","P*1c","R*1b","R*1c","S*1b","S*1c"]}
+--- tsume_oracle --white-hand explicit ---
+{"count":0,"moves":[]}

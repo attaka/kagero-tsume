@@ -2112,6 +2112,37 @@ public:
         return (!ch && crafted.size() == 5);
     }
 
+    // Regression: poisoned ST_PROVEN TT entry that fails proof verification must downgrade
+    // public verdict from MATE to UNKNOWN with AbortReason::VERIFICATION_FAILED.
+    bool test_verification_failure_downgrade_regression(Position pos) {
+        clear_tables();
+        tt_.store(pos.board_hash, pos.hand[BLACK], 0, INF_PN, Move::none(), ST_PROVEN, 0);
+        Config cfg;
+        cfg.max_nodes = 10000;
+        cfg.num_threads = 1;
+        cfg.verify_proof = true;
+        cfg.find_shortest = false;
+        auto res = solve(pos, cfg);
+        return (res.verdict == Verdict::UNKNOWN && !res.verified &&
+                res.abort_reason == AbortReason::VERIFICATION_FAILED &&
+                res.strict_claim == "unknown");
+    }
+
+    // Regression: minimize_strict_pv must honor external_stop and never clear aborted_ state.
+    bool test_minimize_respects_stop_regression(Position pos, std::vector<Move> pv) {
+        std::atomic<bool> stop_flag{true};
+        external_stop_ = &stop_flag;
+        has_deadline_ = false;
+        aborted_ = false;
+        abort_reason_ = AbortReason::NONE;
+        const size_t orig_len = pv.size();
+        bool changed = minimize_strict_pv(pos, pv);
+        bool ok = (!changed && pv.size() == orig_len && aborted_ &&
+                   abort_reason_ == AbortReason::EXTERNAL_STOP);
+        external_stop_ = nullptr;
+        return ok;
+    }
+
     SolveResult solve(Position pos, const Config& cfg = Config{}) {
         auto t0 = std::chrono::steady_clock::now();
         SolveResult res;
@@ -2132,6 +2163,15 @@ public:
 
         if (pos.side != BLACK || pos.king_sq[WHITE] == SQ_NONE) {
             res.verdict = Verdict::UNKNOWN;
+            return res;
+        }
+        AbortReason pre_abort = AbortReason::NONE;
+        if (check_time_or_stop(pre_abort)) {
+            record_abort(pre_abort);
+            res.verdict = Verdict::UNKNOWN;
+            res.abort_reason = abort_reason_;
+            res.stats = stats_;
+            res.stats.elapsed_ms = elapsed_ms(t0);
             return res;
         }
 
@@ -8547,6 +8587,8 @@ struct TestCase {
     int expected_plies;
 };
 
+inline void run_usi_stream(std::istream& in, std::ostream& out);
+
 inline int run_self_test(bool verbose_stats = false) {
     std::vector<TestCase> suite = {
         {"T01_1ply_atamakin",         "7kl/9/7P1/9/9/9/9/9/9 b G 1",         Verdict::MATE,    1},
@@ -8910,6 +8952,363 @@ inline int run_self_test(bool verbose_stats = false) {
                       << (nthreads == 1 ? "T37_pv_minimax_anc_1T" : "T38_pv_minimax_anc_4T")
                       << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
                       << " plies=5  ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T39/T40: Depth limit returns UNKNOWN (DEPTH_LIMIT), never false NO_MATE (1T/4T)
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver sd(1u << 14);
+            DfPnSolver::Config dcfg;
+            dcfg.max_nodes = 200000;
+            dcfg.max_depth = 2;
+            dcfg.num_threads = nthreads;
+            Position p_d;
+            bool ok = p_d.parse_sfen(suite[7].sfen); // T08_5ply_knight_gold
+            AbortReason ar = AbortReason::NONE;
+            Verdict v = Verdict::UNKNOWN;
+            if (ok) {
+                auto rd = sd.solve(p_d, dcfg);
+                v = rd.verdict;
+                ar = rd.abort_reason;
+                ok = (rd.verdict == Verdict::UNKNOWN && rd.abort_reason == AbortReason::DEPTH_LIMIT);
+            }
+            const char* vs = (v == Verdict::MATE ? "MATE" : (v == Verdict::NO_MATE ? "NO_MATE" : "UNKNOWN"));
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T39_depth_limit_unk_1T" : "T40_depth_limit_unk_4T")
+                      << " " << std::setw(7) << vs
+                      << " reason=" << abort_reason_str(ar) << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T41: Independent proof preserved despite truncated sibling + no TT truncation pollution
+        {
+            extra_total++;
+            DfPnSolver st(1u << 15);
+            Position p5, p3;
+            bool ok = p5.parse_sfen(suite[7].sfen) && p3.parse_sfen(suite[4].sfen); // T08 (5ply), T05 (3ply)
+            if (ok) {
+                // Step A: truncate T08 at max_depth=2, then solve again on SAME solver with max_depth=200
+                DfPnSolver::Config c1;
+                c1.max_nodes = 200000;
+                c1.max_depth = 2;
+                auto r1 = st.solve(p5, c1);
+                DfPnSolver::Config c2;
+                c2.max_nodes = 200000;
+                c2.max_depth = 200;
+                c2.find_shortest = true;
+                c2.verify_proof = true;
+                auto r2 = st.solve(p5, c2);
+                // Step B: T05 has a 3-ply mate plus deeper checking branches; max_depth=4 truncates
+                // deeper siblings but must preserve the independent 3-ply proof.
+                DfPnSolver::Config c3;
+                c3.max_nodes = 200000;
+                c3.max_depth = 4;
+                c3.verify_proof = true;
+                auto r3 = st.solve(p3, c3);
+                ok = (r1.verdict == Verdict::UNKNOWN && r1.abort_reason == AbortReason::DEPTH_LIMIT &&
+                      r2.verdict == Verdict::MATE && r2.verified && r2.verified_max_plies == 5 &&
+                      r3.verdict == Verdict::MATE && r3.verified && r3.verified_max_plies == 3);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T41_indep_proof_no_tt_pol"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T42/T43: Unified budget (external_stop, max_time_ms) & minimize_strict_pv stop respect (1T/4T)
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver sb(1u << 15);
+            Position p11;
+            bool ok = p11.parse_sfen(suite[10].sfen); // T11_9ply_rook_gold
+            if (ok) {
+                std::atomic<bool> stop_flag{true};
+                DfPnSolver::Config cstop;
+                cstop.max_nodes = 500000;
+                cstop.num_threads = nthreads;
+                cstop.external_stop = &stop_flag;
+                auto rs = sb.solve(p11, cstop);
+
+                DfPnSolver::Config ctime;
+                ctime.max_nodes = 500000;
+                ctime.num_threads = nthreads;
+                ctime.max_time_ms = 1e-6; // immediate deadline expiry
+                auto rt = sb.solve(p11, ctime);
+
+                // Also verify minimize_strict_pv honors external_stop (once on 1T)
+                bool min_ok = true;
+                if (nthreads == 1) {
+                    DfPnSolver::Config cfull;
+                    cfull.max_nodes = 200000;
+                    cfull.verify_proof = true;
+                    auto rf = sb.solve(p11, cfull);
+                    min_ok = (rf.verdict == Verdict::MATE && rf.pv.size() >= 3 &&
+                              sb.test_minimize_respects_stop_regression(p11, rf.pv));
+                }
+                ok = (rs.verdict == Verdict::UNKNOWN && rs.abort_reason == AbortReason::EXTERNAL_STOP &&
+                      rt.verdict == Verdict::UNKNOWN && rt.abort_reason == AbortReason::TIME_LIMIT &&
+                      min_ok);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T42_budget_time_stop_1T" : "T43_budget_time_stop_4T")
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T44: Proof verification failure downgrades MATE to UNKNOWN (VERIFICATION_FAILED)
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            Position p_nm;
+            bool ok = p_nm.parse_sfen(suite[11].sfen) && // T12_no_mate_open_king
+                      sv.test_verification_failure_downgrade_regression(p_nm);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T44_verify_fail_downgrade"
+                      << " " << std::setw(7) << (ok ? "UNKNOWN" : "FAIL")
+                      << " reason=verification_failed\n";
+            if (ok) extra_passed++;
+        }
+
+        // T45: Stage 1 verified MATE + Stage 2 shortest abort preserves MATE & strict_mate_upper_bound
+        {
+            extra_total++;
+            DfPnSolver ss(1u << 15);
+            Position p14;
+            bool ok = p14.parse_sfen(suite[13].sfen); // T14_9ply_rook_sacrifice
+            if (ok) {
+                DfPnSolver::Config c1;
+                c1.max_nodes = 500000;
+                c1.find_shortest = false;
+                c1.verify_proof = true;
+                auto r1 = ss.solve(p14, c1);
+                ok = (r1.verdict == Verdict::MATE && r1.verified && r1.stats.nodes > 0);
+                if (ok) {
+                    DfPnSolver ss2(1u << 15);
+                    DfPnSolver::Config c2;
+                    c2.max_nodes = r1.stats.nodes + 5; // enough for Stage 1, aborts Stage 2 bounded disproof
+                    c2.find_shortest = true;
+                    c2.verify_proof = true;
+                    auto r2 = ss2.solve(p14, c2);
+                    ok = (r2.verdict == Verdict::MATE && r2.verified && !r2.shortest_proven &&
+                          r2.strict_claim == "strict_mate_upper_bound" &&
+                          r2.abort_reason == AbortReason::NODE_LIMIT);
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T45_stage2_abort_keep_mate"
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " claim=strict_mate_upper_bound\n";
+            if (ok) extra_passed++;
+        }
+
+        // T46: check_uniqueness counts depth-limit and stop-aborted branches as unknown_branches
+        {
+            extra_total++;
+            DfPnSolver su(1u << 14);
+            Position p8;
+            bool ok = p8.parse_sfen(suite[7].sfen); // T08_5ply_knight_gold
+            if (ok) {
+                DfPnSolver::Config cd;
+                cd.max_nodes = 200000;
+                cd.max_depth = 2;
+                auto ud = su.check_uniqueness(p8, cd);
+
+                std::atomic<bool> stop_flag{true};
+                DfPnSolver::Config cs;
+                cs.max_nodes = 200000;
+                cs.external_stop = &stop_flag;
+                auto us = su.check_uniqueness(p8, cs);
+
+                ok = (ud.unknown_branches > 0 && ud.solutions.empty() &&
+                      us.unknown_branches > 0 && us.solutions.empty());
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T46_uniqueness_unknown_br"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T47: MoveList capacity (>256 legal moves) and overflow spill (no silent drop)
+        {
+            extra_total++;
+            // Check >256 legal checks/evasions without drop + explicit CAP overflow spill check
+            MoveList ml;
+            Move sample{0x1234u};
+            for (int i = 0; i < MoveList::CAP + 5; ++i) {
+                ml.push_back(sample);
+            }
+            bool spill_ok = (ml.overflowed &&
+                             ml.size() == static_cast<size_t>(MoveList::CAP + 5) &&
+                             ml[MoveList::CAP + 4] == sample);
+            // Position with White King in center and Black holding all 7 piece types + promoted R/B
+            Position p_many;
+            bool gen_ok = p_many.parse_sfen("9/9/9/9/4k4/9/9/9/2+R3+B2 b RB2G2S2N2L9P 1");
+            size_t cnt = 0;
+            if (gen_ok) {
+                MoveList checks;
+                p_many.generate_checks(checks);
+                cnt = checks.size();
+                gen_ok = (!checks.overflowed && cnt > 0 && cnt <= 593);
+            }
+            bool ok = (spill_ok && gen_ok);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T47_movelist_cap_spill"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL")
+                      << " checks=" << cnt << " spill=" << ml.size() << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T48/T49: Bounded ply-0 distant-check proof-hand soundness (1T/4T)
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver sbp(1u << 15);
+            Position p_m, p_nm;
+            bool ok = p_m.parse_sfen(sfen_white_empty_3ply) &&
+                      p_nm.parse_sfen(sfen_white_has_pawn_nomate);
+            if (ok) {
+                DfPnSolver::Config c;
+                c.max_nodes = 200000;
+                c.num_threads = nthreads;
+                c.find_shortest = true;
+                c.verify_proof = true;
+                auto rm = sbp.solve(p_m, c);
+                auto rnm = sbp.solve(p_nm, c);
+                ok = (rm.verdict == Verdict::MATE && rm.verified && rm.shortest_proven &&
+                      rm.verified_max_plies == 3 && rnm.verdict == Verdict::NO_MATE);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T48_bounded_ply0_hand_1T" : "T49_bounded_ply0_hand_4T")
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T50: Strict SFEN validation (valid general & tsume accepted; malformed rejected)
+        {
+            extra_total++;
+            auto check_sfen = [](const std::string& s) {
+                Position p;
+                return p.parse_sfen(s);
+            };
+            bool ok = true;
+            // Valid general shogi & tsume-shogi SFENs
+            ok = ok && check_sfen("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1");
+            ok = ok && check_sfen("7kl/9/7P1/9/9/9/9/9/9 b G");       // 3-token tsume SFEN
+            ok = ok && check_sfen("7kl/9/7P1/9/9/9/9/9/9 b G 1");     // 4-token tsume SFEN
+            // Invalid SFENs must all be rejected
+            ok = ok && !check_sfen("9/9/9/9/9/9/9/9/9 b");                         // missing hand
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b G 1 extra");           // extra token
+            ok = ok && !check_sfen("44k/9/9/9/9/9/9/9/9 b - 1");                   // consecutive digits
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b 0P 1");                // zero hand count
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b 1P 1");                // count==1 hand
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b 02P 1");               // leading zero hand
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b PP 1");                // duplicate piece
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b 20P 1");               // piece count overflow
+            ok = ok && !check_sfen("7kl/9/7P1/9/9/9/9/9/9 b G abc");               // non-numeric ply
+            ok = ok && !check_sfen("7kl/7P1/7P1/9/9/9/9/9/9 b G 1");               // initial nifu
+            ok = ok && !check_sfen("7kP/9/9/9/9/9/9/9/9 b G 1");                   // dead-end pawn
+            ok = ok && !check_sfen("7kl/9/7R1/9/9/9/9/9/9 b G 1");                 // non-mover in check
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T50_sfen_strict_valid"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T51: USI state management, invalid position rejection, illegal moves, stop & usinewgame
+        {
+            extra_total++;
+            // Custom streambuf that pauses briefly before delivering "stop" after a valid "go"
+            // so the 1-ply mate finishes deterministically before stop arrives.
+            struct ScriptedStreamBuf : std::streambuf {
+                std::vector<std::pair<std::string, int>> lines;
+                size_t idx = 0;
+                std::string cur;
+                int_type underflow() override {
+                    if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+                    if (idx >= lines.size()) return traits_type::eof();
+                    if (lines[idx].second > 0) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(lines[idx].second));
+                    }
+                    cur = lines[idx++].first;
+                    setg(cur.data(), cur.data(), cur.data() + cur.size());
+                    return traits_type::to_int_type(*gptr());
+                }
+            };
+            ScriptedStreamBuf sbuf;
+            sbuf.lines = {
+                {"usi\n", 0},
+                {"isready\n", 0},
+                {"position sfen 7kl/9/7P1/9/9/9/9/9/9 b G 1\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 30}, // allow 1-ply mate to complete and emit checkmate G*2b
+                {"position sfen 7kl/9/7P1/9/9/9/9/9/9 b G 1 moves 7c7b\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 0},
+                {"position sfen bad_sfen\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 0},
+                {"usinewgame\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 0},
+                {"position sfen " + suite[14].sfen + "\n", 0},
+                {"go mate infinite\n", 0},
+                {"stop\n", 0}, // immediate stop during search
+                {"quit\n", 0}
+            };
+            std::istream iss(&sbuf);
+            std::ostringstream oss;
+            run_usi_stream(iss, oss);
+            std::string out = oss.str();
+            bool ok = (out.find("usiok") != std::string::npos &&
+                       out.find("readyok") != std::string::npos &&
+                       out.find("checkmate G*2b") != std::string::npos &&
+                       out.find("invalid position or illegal move") != std::string::npos &&
+                       out.find("no valid position") != std::string::npos);
+            // Ensure checkmate G*2b appears ONLY ONCE (never leaked from stale position after invalid/usinewgame)
+            if (ok) {
+                size_t first = out.find("checkmate G*2b");
+                size_t second = out.find("checkmate G*2b", first + 1);
+                ok = (second == std::string::npos);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T51_usi_state_stop_life"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T52: 4-path parity (1T/4T x normal/bounded) + max_depth=200 stack safety
+        {
+            extra_total++;
+            Position p8, p12, p13;
+            bool ok = p8.parse_sfen(suite[7].sfen) &&
+                      p12.parse_sfen(suite[11].sfen) &&
+                      p13.parse_sfen(suite[12].sfen);
+            if (ok) {
+                for (int nt : {1, 4}) {
+                    DfPnSolver s1(1u << 14);
+                    DfPnSolver::Config c;
+                    c.max_nodes = 200000;
+                    c.max_depth = 200;
+                    c.num_threads = nt;
+                    c.find_shortest = true;
+                    c.verify_proof = true;
+                    auto r8 = s1.solve(p8, c);
+                    auto r12 = s1.solve(p12, c);
+                    auto r13 = s1.solve(p13, c);
+                    if (!(r8.verdict == Verdict::MATE && r8.verified && r8.shortest_proven && r8.verified_max_plies == 5 &&
+                          r12.verdict == Verdict::NO_MATE &&
+                          r13.verdict == Verdict::NO_MATE)) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T52_4path_parity_stack"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
             if (ok) extra_passed++;
         }
     }

@@ -1820,35 +1820,62 @@ public:
                 res.surplus = (vr.surplus_count > 0);
             }
             if (cfg.find_shortest && res.verified) {
-                if (res.verified_max_plies <= 1) {
+                int best_plies = res.verified_max_plies;
+                if (best_plies <= 1) {
                     res.shortest_proven = true;
                 } else {
                     init_bounded_tt();
-                    int best_plies = res.verified_max_plies;
-                    while (best_plies > 1 && !aborted_) {
-                        int target = best_plies - 2;
-                        BoundedOutcome bo = (cfg.num_threads > 1)
-                            ? solve_bounded_parallel(pos, target, cfg.num_threads)
-                            : mid_bounded(pos, INF_PN - 1, INF_PN - 1, target);
-                        if (bo.pn == 0) {
-                            auto vr = verify_from_bounded_tt(pos, target);
-                            if (vr.ok && vr.plies <= target) {
+                    int lb = 1; // mate-in-1 already checked above
+                    int improvements = 0;
+                    int last_proven_target = 0;
+                    for (;;) {
+                        while (best_plies > 1 && best_plies - 2 > lb && !aborted_) {
+                            int target = best_plies - 2;
+                            // Always test best_plies - 2 first so already-shortest Stage 1 mates prove in 1 call.
+                            // Only jump down if Stage 1 was non-minimal (improvements >= 1) and gap is still wide.
+                            if (improvements >= 1 && best_plies - lb > 8) {
+                                target = lb + ((best_plies - lb) / 2);
+                                if ((target & 1) == 0) --target;
+                                if (target < lb + 2) target = lb + 2;
+                                if (target > best_plies - 2) target = best_plies - 2;
+                            }
+                            BoundedOutcome bo = (cfg.num_threads > 1)
+                                ? solve_bounded_parallel(pos, target, cfg.num_threads)
+                                : mid_bounded(pos, INF_PN - 1, INF_PN - 1, target);
+                            if (bo.pn == 0) {
+                                last_proven_target = target;
+                                best_plies = target;
+                                ++improvements;
+                            } else if (bo.dn == 0 && !aborted_) {
+                                lb = std::max(lb, target);
+                            } else {
+                                break;
+                            }
+                        }
+                        if (last_proven_target > 0) {
+                            auto vr = verify_from_bounded_tt(pos, last_proven_target);
+                            if (vr.ok && vr.plies <= last_proven_target) {
                                 res.pv = std::move(vr.pv);
                                 res.verified_max_plies = vr.plies;
                                 res.surplus_count = vr.surplus_count;
                                 res.surplus = (vr.surplus_count > 0);
                                 best_plies = vr.plies;
-                                if (best_plies <= 1) {
+                                last_proven_target = 0;
+                                if (best_plies <= 1 || best_plies - 2 <= lb) {
                                     res.shortest_proven = true;
                                     break;
                                 }
-                            } else {
-                                break;
+                                if (aborted_) break;
+                                // Verified proof was strictly shorter than target; continue refining below best_plies
+                                continue;
                             }
-                        } else if (bo.dn == 0 && !aborted_) {
-                            res.shortest_proven = true;
+                            // Verification failed for bounded target; keep Stage 1 verified mate conservatively
+                            res.shortest_proven = false;
                             break;
                         } else {
+                            if (best_plies <= 1 || best_plies - 2 <= lb) {
+                                res.shortest_proven = true;
+                            }
                             break;
                         }
                     }
@@ -2230,42 +2257,51 @@ private:
         Color side;
     };
     std::vector<PathNode> path_;
+    static constexpr uint16_t BTT_INF_PLIES = 8191;
     struct BoundedTTEntry {
-        std::atomic<uint64_t> full_key{0};
-        std::atomic<uint64_t> pndn{0}; // [0..31]: pn, [32..63]: dn
-        std::atomic<uint64_t> meta{0}; // [0..31]: best_move.v, [32..47]: plies_left, [48..55]: status
+        std::atomic<uint64_t> board_hash{0};
+        // lo: hand(28) | status(2) | pn(27) | pad(7)
+        // hi: dn(27) | best_move24(24) | plies_left(13)
+        std::atomic<uint64_t> lo{0};
+        std::atomic<uint64_t> hi{0};
 
-        static inline uint64_t encode_pndn(uint32_t pn, uint32_t dn) {
-            return static_cast<uint64_t>(pn) | (static_cast<uint64_t>(dn) << 32);
+        static inline uint64_t encode_lo(Hand h, EntryStatus st, uint32_t pn) {
+            return (static_cast<uint64_t>(h) & 0x0FFFFFFFULL) |
+                   ((static_cast<uint64_t>(st) & 0x3ULL) << 28) |
+                   ((static_cast<uint64_t>(pn) & 0x07FFFFFFULL) << 30);
         }
-        static inline uint32_t decode_pn(uint64_t v) { return static_cast<uint32_t>(v & 0xFFFFFFFFULL); }
-        static inline uint32_t decode_dn(uint64_t v) { return static_cast<uint32_t>(v >> 32); }
-
-        static inline uint64_t encode_meta(Move best_move, uint16_t plies_left, EntryStatus st) {
-            return static_cast<uint64_t>(best_move.v) |
-                   (static_cast<uint64_t>(plies_left) << 32) |
-                   (static_cast<uint64_t>(static_cast<uint8_t>(st)) << 48);
+        static inline uint64_t encode_hi(uint32_t dn, Move best_move, uint16_t plies_left) {
+            uint16_t pl = (plies_left > BTT_INF_PLIES) ? BTT_INF_PLIES : plies_left;
+            return (static_cast<uint64_t>(dn) & 0x07FFFFFFULL) |
+                   ((static_cast<uint64_t>(best_move.pack24()) & 0xFFFFFFULL) << 27) |
+                   ((static_cast<uint64_t>(pl) & 0x1FFFULL) << 51);
         }
-        static inline Move decode_best_move(uint64_t v) { return Move{static_cast<uint32_t>(v & 0xFFFFFFFFULL)}; }
-        static inline uint16_t decode_plies(uint64_t v) { return static_cast<uint16_t>((v >> 32) & 0xFFFFULL); }
-        static inline EntryStatus decode_status(uint64_t v) { return static_cast<EntryStatus>((v >> 48) & 0xFFULL); }
+        static inline Hand decode_hand(uint64_t lo_v) { return static_cast<Hand>(lo_v & 0x0FFFFFFFULL); }
+        static inline EntryStatus decode_status(uint64_t lo_v) { return static_cast<EntryStatus>((lo_v >> 28) & 0x3ULL); }
+        static inline uint32_t decode_pn(uint64_t lo_v) { return static_cast<uint32_t>((lo_v >> 30) & 0x07FFFFFFULL); }
+        static inline uint32_t decode_dn(uint64_t hi_v) { return static_cast<uint32_t>(hi_v & 0x07FFFFFFULL); }
+        static inline Move decode_best_move(uint64_t hi_v) { return Move::unpack24(static_cast<uint32_t>((hi_v >> 27) & 0xFFFFFFULL)); }
+        static inline uint16_t decode_plies(uint64_t hi_v) { return static_cast<uint16_t>((hi_v >> 51) & 0x1FFFULL); }
 
         void clear_relaxed() {
-            full_key.store(0, std::memory_order_relaxed);
-            pndn.store(0, std::memory_order_relaxed);
-            meta.store(0, std::memory_order_relaxed);
+            board_hash.store(0, std::memory_order_relaxed);
+            lo.store(0, std::memory_order_relaxed);
+            hi.store(0, std::memory_order_relaxed);
         }
     };
     static constexpr size_t BTT_WAYS = 4;
-    static constexpr size_t BTT_CLUSTERS = (1u << 18); // 1M entries (32 MB, 128B-aligned), lazy-allocated
+    static constexpr size_t BTT_CLUSTERS = (1u << 18);  // 1M exact ST_WORKING entries (32 MB, 128B-aligned)
     static constexpr size_t BTT_MASK = BTT_CLUSTERS - 1;
+    static constexpr size_t BDOM_CLUSTERS = (1u << 17); // 512K board-hash dominance ST_PROVEN/ST_DISPROVEN entries (16 MB)
+    static constexpr size_t BDOM_MASK = BDOM_CLUSTERS - 1;
     struct alignas(128) BTTCluster {
         BoundedTTEntry e[BTT_WAYS];
         std::atomic<uint64_t> seq{0};
     };
     static_assert(sizeof(BoundedTTEntry) == 24, "BoundedTTEntry must be 24B");
     static_assert(sizeof(BTTCluster) == 128, "BTTCluster must be 128B");
-    std::unique_ptr<BTTCluster[]> btt_;
+    std::unique_ptr<BTTCluster[]> btt_;  // exact (bhash, hand, plies_left) ST_WORKING table
+    std::unique_ptr<BTTCluster[]> bdom_; // board_hash-indexed ST_PROVEN/ST_DISPROVEN hand-dominance table
 
     struct alignas(128) BAlignedMutex {
         std::mutex mtx;
@@ -2292,13 +2328,28 @@ private:
                 for (auto& x : btt_[i].e) x.clear_relaxed();
             }
         }
+        if (!bdom_) {
+            bdom_ = std::make_unique<BTTCluster[]>(BDOM_CLUSTERS);
+        } else {
+            for (size_t i = 0; i < BDOM_CLUSTERS; ++i) {
+                bdom_[i].seq.store(0, std::memory_order_relaxed);
+                for (auto& x : bdom_[i].e) x.clear_relaxed();
+            }
+        }
         for (auto& sh : bproof_shards_) sh.clear();
+    }
+
+    static inline size_t bwork_idx(uint64_t bhash, Hand h, uint16_t pl) {
+        uint64_t k = bhash ^ (static_cast<uint64_t>(h) * 0x9E3779B97F4A7C15ULL)
+                           ^ (static_cast<uint64_t>(pl) * 0xBF58476D1CE4E5B9ULL);
+        return static_cast<size_t>(k) & BTT_MASK;
     }
 
     struct BoundedOutcome {
         uint32_t pn = 1;
         uint32_t dn = 1;
         Move best_move = Move::none();
+        Hand dom_hand = HAND_EMPTY;
     };
 
     inline uint64_t bounded_key(const Position& pos) const {
@@ -2342,95 +2393,181 @@ private:
         if (it == sh.end()) return false;
         for (const auto& pe : it->second) {
             if (hand_ge(h, pe.hand) && pe.plies_left <= plies_left) {
-                out = {0, INF_PN, pe.best_move};
+                out = {0, INF_PN, pe.best_move, pe.hand};
                 return true;
             }
         }
         return false;
     }
 
-    bool btt_probe(uint64_t fkey, uint16_t plies_left, BoundedOutcome& out) const {
-        const auto& cl = btt_[fkey & BTT_MASK];
+    bool btt_probe(uint64_t bhash, Hand black_hand, uint16_t plies_left, BoundedOutcome& out) const {
+        const uint16_t pl = (plies_left > BTT_INF_PLIES) ? BTT_INF_PLIES : plies_left;
+        // 1) Check board_hash-indexed dominance table (ST_PROVEN / ST_DISPROVEN only)
+        const auto& dcl = bdom_[bhash & BDOM_MASK];
         if (!btt_thread_safe_) {
-            bool has_working = false;
             for (size_t i = 0; i < BTT_WAYS; ++i) {
-                const auto& e = cl.e[i];
-                const uint64_t mv = e.meta.load(std::memory_order_relaxed);
-                const EntryStatus est = BoundedTTEntry::decode_status(mv);
-                if (est == ST_EMPTY || e.full_key.load(std::memory_order_relaxed) != fkey) continue;
-                const uint16_t epl = BoundedTTEntry::decode_plies(mv);
-                if (est == ST_PROVEN && epl <= plies_left) {
-                    out = {0, INF_PN, BoundedTTEntry::decode_best_move(mv)};
+                const auto& e = dcl.e[i];
+                const uint64_t lov = e.lo.load(std::memory_order_relaxed);
+                const EntryStatus est = BoundedTTEntry::decode_status(lov);
+                if (est == ST_EMPTY || e.board_hash.load(std::memory_order_relaxed) != bhash) continue;
+                const uint64_t hiv = e.hi.load(std::memory_order_relaxed);
+                const Hand eh = BoundedTTEntry::decode_hand(lov);
+                const uint16_t epl = BoundedTTEntry::decode_plies(hiv);
+                if (est == ST_PROVEN && epl <= pl && hand_ge(black_hand, eh)) {
+                    out = {0, INF_PN, BoundedTTEntry::decode_best_move(hiv), eh};
                     return true;
                 }
-                if (est == ST_DISPROVEN && epl >= plies_left) {
-                    out = {INF_PN, 0, Move::none()};
+                if (est == ST_DISPROVEN && epl >= pl && hand_ge(eh, black_hand)) {
+                    out = {INF_PN, 0, Move::none(), eh};
                     return true;
-                }
-                if (est == ST_WORKING && epl == plies_left) {
-                    const uint64_t pv = e.pndn.load(std::memory_order_relaxed);
-                    out = {BoundedTTEntry::decode_pn(pv), BoundedTTEntry::decode_dn(pv),
-                           BoundedTTEntry::decode_best_move(mv)};
-                    has_working = true;
                 }
             }
-            return has_working;
+            // 2) Check exact (bhash, hand, plies_left) ST_WORKING table
+            const auto& wcl = btt_[bwork_idx(bhash, black_hand, pl)];
+            for (size_t i = 0; i < BTT_WAYS; ++i) {
+                const auto& e = wcl.e[i];
+                const uint64_t lov = e.lo.load(std::memory_order_relaxed);
+                const EntryStatus est = BoundedTTEntry::decode_status(lov);
+                if (est != ST_WORKING || e.board_hash.load(std::memory_order_relaxed) != bhash) continue;
+                const Hand eh = BoundedTTEntry::decode_hand(lov);
+                if (eh != black_hand) continue;
+                const uint64_t hiv = e.hi.load(std::memory_order_relaxed);
+                if (BoundedTTEntry::decode_plies(hiv) == pl) {
+                    out = {BoundedTTEntry::decode_pn(lov), BoundedTTEntry::decode_dn(hiv),
+                           BoundedTTEntry::decode_best_move(hiv), eh};
+                    return true;
+                }
+            }
+            return false;
         }
 
-        // Lock-free 128B intra-cluster Seqlock reader
+        // Lock-free 128B intra-cluster Seqlock reader: 1) dominance table
         for (;;) {
-            const uint64_t s1 = cl.seq.load(std::memory_order_acquire);
+            const uint64_t s1 = dcl.seq.load(std::memory_order_acquire);
             if (s1 & 1ULL) {
 #if defined(__aarch64__)
                 asm volatile("yield" ::: "memory");
 #endif
                 continue;
             }
-            uint64_t snap_key[BTT_WAYS];
-            uint64_t snap_pndn[BTT_WAYS];
-            uint64_t snap_meta[BTT_WAYS];
+            uint64_t snap_bh[BTT_WAYS], snap_lo[BTT_WAYS], snap_hi[BTT_WAYS];
             for (size_t i = 0; i < BTT_WAYS; ++i) {
-                snap_key[i]  = cl.e[i].full_key.load(std::memory_order_relaxed);
-                snap_pndn[i] = cl.e[i].pndn.load(std::memory_order_relaxed);
-                snap_meta[i] = cl.e[i].meta.load(std::memory_order_relaxed);
+                snap_bh[i] = dcl.e[i].board_hash.load(std::memory_order_relaxed);
+                snap_lo[i] = dcl.e[i].lo.load(std::memory_order_relaxed);
+                snap_hi[i] = dcl.e[i].hi.load(std::memory_order_relaxed);
             }
             std::atomic_thread_fence(std::memory_order_acquire);
-            const uint64_t s2 = cl.seq.load(std::memory_order_relaxed);
-            if (s1 == s2) {
-                bool has_working = false;
+            if (s1 == dcl.seq.load(std::memory_order_relaxed)) {
                 for (size_t i = 0; i < BTT_WAYS; ++i) {
-                    const uint64_t mv = snap_meta[i];
-                    const EntryStatus est = BoundedTTEntry::decode_status(mv);
-                    if (est == ST_EMPTY || snap_key[i] != fkey) continue;
-                    const uint16_t epl = BoundedTTEntry::decode_plies(mv);
-                    if (est == ST_PROVEN && epl <= plies_left) {
-                        out = {0, INF_PN, BoundedTTEntry::decode_best_move(mv)};
+                    const uint64_t lov = snap_lo[i];
+                    const EntryStatus est = BoundedTTEntry::decode_status(lov);
+                    if (est == ST_EMPTY || snap_bh[i] != bhash) continue;
+                    const uint64_t hiv = snap_hi[i];
+                    const Hand eh = BoundedTTEntry::decode_hand(lov);
+                    const uint16_t epl = BoundedTTEntry::decode_plies(hiv);
+                    if (est == ST_PROVEN && epl <= pl && hand_ge(black_hand, eh)) {
+                        out = {0, INF_PN, BoundedTTEntry::decode_best_move(hiv), eh};
                         return true;
                     }
-                    if (est == ST_DISPROVEN && epl >= plies_left) {
-                        out = {INF_PN, 0, Move::none()};
+                    if (est == ST_DISPROVEN && epl >= pl && hand_ge(eh, black_hand)) {
+                        out = {INF_PN, 0, Move::none(), eh};
                         return true;
-                    }
-                    if (est == ST_WORKING && epl == plies_left) {
-                        out = {BoundedTTEntry::decode_pn(snap_pndn[i]),
-                               BoundedTTEntry::decode_dn(snap_pndn[i]),
-                               BoundedTTEntry::decode_best_move(mv)};
-                        has_working = true;
                     }
                 }
-                return has_working;
+                break;
+            }
+        }
+        // 2) exact ST_WORKING table
+        const auto& wcl = btt_[bwork_idx(bhash, black_hand, pl)];
+        for (;;) {
+            const uint64_t s1 = wcl.seq.load(std::memory_order_acquire);
+            if (s1 & 1ULL) {
+#if defined(__aarch64__)
+                asm volatile("yield" ::: "memory");
+#endif
+                continue;
+            }
+            uint64_t snap_bh[BTT_WAYS], snap_lo[BTT_WAYS], snap_hi[BTT_WAYS];
+            for (size_t i = 0; i < BTT_WAYS; ++i) {
+                snap_bh[i] = wcl.e[i].board_hash.load(std::memory_order_relaxed);
+                snap_lo[i] = wcl.e[i].lo.load(std::memory_order_relaxed);
+                snap_hi[i] = wcl.e[i].hi.load(std::memory_order_relaxed);
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (s1 == wcl.seq.load(std::memory_order_relaxed)) {
+                for (size_t i = 0; i < BTT_WAYS; ++i) {
+                    const uint64_t lov = snap_lo[i];
+                    const EntryStatus est = BoundedTTEntry::decode_status(lov);
+                    if (est != ST_WORKING || snap_bh[i] != bhash) continue;
+                    const Hand eh = BoundedTTEntry::decode_hand(lov);
+                    if (eh != black_hand) continue;
+                    const uint64_t hiv = snap_hi[i];
+                    if (BoundedTTEntry::decode_plies(hiv) == pl) {
+                        out = {BoundedTTEntry::decode_pn(lov), BoundedTTEntry::decode_dn(hiv),
+                               BoundedTTEntry::decode_best_move(hiv), eh};
+                        return true;
+                    }
+                }
+                return false;
             }
         }
     }
 
     // Returns true iff a new/improved ST_PROVEN entry was stored (so caller should call bproof_store)
-    bool btt_store(uint64_t fkey, uint16_t plies_left, uint32_t pn, uint32_t dn,
+    bool btt_store(uint64_t bhash, Hand h, uint16_t plies_left, uint32_t pn, uint32_t dn,
                    Move best_move, EntryStatus st) {
-        const size_t idx = fkey & BTT_MASK;
+        const uint16_t pl = (plies_left > BTT_INF_PLIES) ? BTT_INF_PLIES : plies_left;
+        if (st == ST_WORKING) {
+            const size_t idx = bwork_idx(bhash, h, pl);
+            std::unique_lock<std::mutex> lk;
+            if (btt_thread_safe_) lk = std::unique_lock<std::mutex>(btt_locks_[idx & (BTT_LOCKS - 1)].mtx);
+            auto& cl = btt_[idx];
+            auto write_with_seq = [&](auto&& fn) {
+                if (!btt_thread_safe_) {
+                    fn();
+                } else {
+                    const uint64_t s = cl.seq.load(std::memory_order_relaxed);
+                    cl.seq.store(s + 1, std::memory_order_relaxed);
+                    std::atomic_thread_fence(std::memory_order_release);
+                    fn();
+                    cl.seq.store(s + 2, std::memory_order_release);
+                }
+            };
+            size_t victim = 0;
+            int best_sc = std::numeric_limits<int>::max();
+            for (size_t i = 0; i < BTT_WAYS; ++i) {
+                auto& e = cl.e[i];
+                const uint64_t lov = e.lo.load(std::memory_order_relaxed);
+                const EntryStatus est = BoundedTTEntry::decode_status(lov);
+                if (est == ST_EMPTY) { victim = i; break; }
+                const uint64_t hiv = e.hi.load(std::memory_order_relaxed);
+                if (e.board_hash.load(std::memory_order_relaxed) == bhash &&
+                    BoundedTTEntry::decode_hand(lov) == h &&
+                    BoundedTTEntry::decode_plies(hiv) == pl) {
+                    Move nm = best_move.is_none() ? BoundedTTEntry::decode_best_move(hiv) : best_move;
+                    write_with_seq([&] {
+                        e.lo.store(BoundedTTEntry::encode_lo(h, ST_WORKING, pn), std::memory_order_relaxed);
+                        e.hi.store(BoundedTTEntry::encode_hi(dn, nm, pl), std::memory_order_relaxed);
+                    });
+                    return false;
+                }
+                int sc = static_cast<int>(BoundedTTEntry::decode_plies(hiv));
+                if (sc < best_sc) { best_sc = sc; victim = i; }
+            }
+            auto& dst = cl.e[victim];
+            write_with_seq([&] {
+                dst.board_hash.store(bhash, std::memory_order_relaxed);
+                dst.lo.store(BoundedTTEntry::encode_lo(h, ST_WORKING, pn), std::memory_order_relaxed);
+                dst.hi.store(BoundedTTEntry::encode_hi(dn, best_move, pl), std::memory_order_relaxed);
+            });
+            return false;
+        }
+
+        // ST_PROVEN / ST_DISPROVEN -> board_hash-indexed dominance table
+        const size_t idx = bhash & BDOM_MASK;
         std::unique_lock<std::mutex> lk;
         if (btt_thread_safe_) lk = std::unique_lock<std::mutex>(btt_locks_[idx & (BTT_LOCKS - 1)].mtx);
-        auto& cl = btt_[idx];
-
+        auto& cl = bdom_[idx];
         auto write_with_seq = [&](auto&& fn) {
             if (!btt_thread_safe_) {
                 fn();
@@ -2442,59 +2579,62 @@ private:
                 cl.seq.store(s + 2, std::memory_order_release);
             }
         };
-
         for (size_t i = 0; i < BTT_WAYS; ++i) {
             auto& e = cl.e[i];
-            const uint64_t mv = e.meta.load(std::memory_order_relaxed);
-            const EntryStatus est = BoundedTTEntry::decode_status(mv);
-            if (est == ST_EMPTY || e.full_key.load(std::memory_order_relaxed) != fkey) continue;
-            const uint16_t epl = BoundedTTEntry::decode_plies(mv);
-            const Move ebm = BoundedTTEntry::decode_best_move(mv);
+            const uint64_t lov = e.lo.load(std::memory_order_relaxed);
+            const EntryStatus est = BoundedTTEntry::decode_status(lov);
+            if (est == ST_EMPTY || e.board_hash.load(std::memory_order_relaxed) != bhash) continue;
+            const uint64_t hiv = e.hi.load(std::memory_order_relaxed);
+            const Hand eh = BoundedTTEntry::decode_hand(lov);
+            const uint16_t epl = BoundedTTEntry::decode_plies(hiv);
+            const Move ebm = BoundedTTEntry::decode_best_move(hiv);
             if (st == ST_PROVEN && est == ST_PROVEN) {
-                if (plies_left < epl || (plies_left == epl && ebm.is_none() && !best_move.is_none())) {
+                if (hand_ge(h, eh) && epl <= pl) {
+                    if (h == eh && epl == pl && ebm.is_none() && !best_move.is_none()) {
+                        write_with_seq([&] {
+                            e.hi.store(BoundedTTEntry::encode_hi(INF_PN, best_move, epl), std::memory_order_relaxed);
+                        });
+                        return true;
+                    }
+                    return false;
+                }
+                if (hand_ge(eh, h) && pl <= epl) {
                     Move nm = best_move.is_none() ? ebm : best_move;
                     write_with_seq([&] {
-                        e.meta.store(BoundedTTEntry::encode_meta(nm, plies_left, ST_PROVEN), std::memory_order_relaxed);
+                        e.lo.store(BoundedTTEntry::encode_lo(h, ST_PROVEN, 0), std::memory_order_relaxed);
+                        e.hi.store(BoundedTTEntry::encode_hi(INF_PN, nm, pl), std::memory_order_relaxed);
                     });
                     return true;
                 }
-                return false;
+                continue;
             }
             if (st == ST_DISPROVEN && est == ST_DISPROVEN) {
-                if (plies_left > epl) {
+                if (hand_ge(eh, h) && epl >= pl) return false;
+                if (hand_ge(h, eh) && pl >= epl) {
                     write_with_seq([&] {
-                        e.meta.store(BoundedTTEntry::encode_meta(Move::none(), plies_left, ST_DISPROVEN), std::memory_order_relaxed);
+                        e.lo.store(BoundedTTEntry::encode_lo(h, ST_DISPROVEN, INF_PN), std::memory_order_relaxed);
+                        e.hi.store(BoundedTTEntry::encode_hi(0, Move::none(), pl), std::memory_order_relaxed);
                     });
-                }
-                return false;
-            }
-            if (epl == plies_left) {
-                if (st == ST_WORKING && (est == ST_PROVEN || est == ST_DISPROVEN)) {
                     return false;
                 }
-                Move nm = best_move.is_none() ? ebm : best_move;
-                write_with_seq([&] {
-                    e.pndn.store(BoundedTTEntry::encode_pndn(pn, dn), std::memory_order_relaxed);
-                    e.meta.store(BoundedTTEntry::encode_meta(nm, plies_left, st), std::memory_order_relaxed);
-                });
-                return (st == ST_PROVEN);
+                continue;
             }
         }
         size_t victim = 0;
         int best_sc = std::numeric_limits<int>::max();
         for (size_t i = 0; i < BTT_WAYS; ++i) {
-            const uint64_t mv = cl.e[i].meta.load(std::memory_order_relaxed);
-            const EntryStatus est = BoundedTTEntry::decode_status(mv);
+            const uint64_t lov = cl.e[i].lo.load(std::memory_order_relaxed);
+            const EntryStatus est = BoundedTTEntry::decode_status(lov);
             if (est == ST_EMPTY) { victim = i; break; }
-            int sc = (est == ST_PROVEN || est == ST_DISPROVEN) ? 10000 : 0;
-            sc += static_cast<int>(BoundedTTEntry::decode_plies(mv)) * 10;
+            const uint64_t hiv = cl.e[i].hi.load(std::memory_order_relaxed);
+            int sc = (est == ST_PROVEN ? 2000 : 1000) + static_cast<int>(BoundedTTEntry::decode_plies(hiv));
             if (sc < best_sc) { best_sc = sc; victim = i; }
         }
         auto& dst = cl.e[victim];
         write_with_seq([&] {
-            dst.full_key.store(fkey, std::memory_order_relaxed);
-            dst.pndn.store(BoundedTTEntry::encode_pndn(pn, dn), std::memory_order_relaxed);
-            dst.meta.store(BoundedTTEntry::encode_meta(best_move, plies_left, st), std::memory_order_relaxed);
+            dst.board_hash.store(bhash, std::memory_order_relaxed);
+            dst.lo.store(BoundedTTEntry::encode_lo(h, st, pn), std::memory_order_relaxed);
+            dst.hi.store(BoundedTTEntry::encode_hi(dn, best_move, pl), std::memory_order_relaxed);
         });
         return (st == ST_PROVEN);
     }
@@ -2671,7 +2811,7 @@ private:
 
         if (moves.empty()) {
             if (is_or) {
-                Hand dh = safe_disproof_hand(pos);
+                Hand dh = backprop_disproof_leaf_or(pos);
                 tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 return {INF_PN, 0, dh, Move::none(), false};
             } else {
@@ -2686,6 +2826,7 @@ private:
         uint32_t c_pn[MoveList::CAP];
         uint32_t c_dn[MoveList::CAP];
         Hand c_ph[MoveList::CAP];
+        Hand c_dh[MoveList::CAP];
         uint8_t c_path_dep[MoveList::CAP];
         bool has_old_child = false;
 
@@ -2699,6 +2840,7 @@ private:
         const Color child_side = opp(pos.side);
         for (size_t i = 0; i < n; ++i) {
             c_ph[i] = HAND_EMPTY;
+            c_dh[i] = c_hand[i];
             c_path_dep[i] = 0;
             bool looped = false;
             for (const auto& anc : lpath) {
@@ -2720,6 +2862,7 @@ private:
                     c_pn[i] = lr.pn;
                     c_dn[i] = lr.dn;
                     if (lr.status == ST_PROVEN) c_ph[i] = lr.dom_hand;
+                    if (lr.status == ST_DISPROVEN) c_dh[i] = lr.dom_hand;
                     if (lr.status == ST_WORKING && lr.min_depth <= udepth) has_old_child = true;
                 } else {
                     auto init = initial_pndn(pos, moves[i]);
@@ -2765,6 +2908,7 @@ private:
                     } else if (lr.status == ST_DISPROVEN) {
                         c_pn[i] = INF_PN;
                         c_dn[i] = 0;
+                        c_dh[i] = lr.dom_hand;
                         lst.tt_hits++;
                     } else if (lr.status == ST_WORKING) {
                         c_pn[i] = lr.pn;
@@ -2804,13 +2948,23 @@ private:
                 return {0, INF_PN, ph, is_or ? best_move : Move::none(), false};
             }
             if (cur_dn == 0) {
-                for (size_t i = 0; i < n; ++i) if (c_path_dep[i]) any_path_dep = true;
-                Hand dh = safe_disproof_hand(pos);
+                bool disproof_pdep = false;
+                if (is_or) {
+                    for (size_t i = 0; i < n; ++i) {
+                        if (c_path_dep[i]) { disproof_pdep = true; break; }
+                    }
+                } else {
+                    disproof_pdep = (c_path_dep[best_idx] != 0);
+                }
+                Hand dh = disproof_pdep
+                    ? pos.hand[BLACK]
+                    : (is_or ? backprop_disproof_or(pos, moves, c_dh, n)
+                             : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]));
                 lpath.pop_back();
-                if (!any_path_dep) {
+                if (!disproof_pdep) {
                     tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 }
-                return {INF_PN, 0, dh, Move::none(), any_path_dep};
+                return {INF_PN, 0, dh, Move::none(), disproof_pdep};
             }
             if (cur_pn >= th_pn || cur_dn >= th_dn) {
                 if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
@@ -2862,6 +3016,7 @@ private:
             c_pn[pick] = ch.pn;
             c_dn[pick] = ch.dn;
             if (ch.pn == 0) c_ph[pick] = ch.dom_hand;
+            if (ch.dn == 0) c_dh[pick] = ch.dom_hand;
             c_path_dep[pick] = ch.path_dependent ? 1 : 0;
             if (ch.path_dependent) any_path_dep = true;
 
@@ -3020,6 +3175,60 @@ private:
         return pos.hand[BLACK];
     }
 
+    // Maximal disproof hand at an OR leaf (no legal checks): any piece type Black already
+    // holds (>0) failed to produce any check, so holding more of it cannot create a check.
+    Hand backprop_disproof_leaf_or(const Position& pos) const {
+        const Hand off_board = pos.hand[BLACK] + pos.hand[WHITE];
+        Hand dh = pos.hand[BLACK];
+        for (int pt = PAWN; pt <= ROOK; ++pt) {
+            PieceType ptype = static_cast<PieceType>(pt);
+            if (hand_count(pos.hand[BLACK], ptype) > 0) {
+                dh = hand_set(dh, ptype, hand_count(off_board, ptype));
+            }
+        }
+        return dh;
+    }
+
+    // Maximal disproof hand at an AND node disproven by a single evasion m:
+    // m remains legal as long as White still holds m.drop_pt() (if drop) and dh <= off_board.
+    Hand backprop_disproof_and(const Position& pos, Move m, Hand ch_dh) const {
+        const Hand off_board = pos.hand[BLACK] + pos.hand[WHITE];
+        Hand dh = hand_min(ch_dh, off_board);
+        if (m.is_drop()) {
+            PieceType pt = m.drop_pt();
+            int cap = hand_count(off_board, pt) - 1;
+            if (cap < 0) cap = 0;
+            if (hand_count(dh, pt) > cap) dh = hand_set(dh, pt, cap);
+        }
+        return hand_max(dh, pos.hand[BLACK]);
+    }
+
+    // Maximal disproof hand at an OR node where all legal checks are disproven:
+    // Piece types with count == 0 in hand[BLACK] are capped at 0 (no drops were generated).
+    Hand backprop_disproof_or(const Position& pos, const MoveList& moves, const Hand* c_dh, size_t n) const {
+        const Hand off_board = pos.hand[BLACK] + pos.hand[WHITE];
+        Hand dh = HAND_EMPTY;
+        for (int pt = PAWN; pt <= ROOK; ++pt) {
+            PieceType ptype = static_cast<PieceType>(pt);
+            if (hand_count(pos.hand[BLACK], ptype) > 0) {
+                dh = hand_set(dh, ptype, hand_count(off_board, ptype));
+            }
+        }
+        for (size_t i = 0; i < n; ++i) {
+            Hand pre = c_dh[i];
+            if (moves[i].is_drop()) {
+                PieceType pt = moves[i].drop_pt();
+                int c = hand_count(pre, pt) + 1;
+                int lim = hand_count(off_board, pt);
+                pre = hand_set(pre, pt, c < lim ? c : lim);
+            } else if (moves[i].captured_pt() != PT_NONE && moves[i].captured_pt() != KING) {
+                pre = hand_sub_clamped(pre, unpromote_pt(moves[i].captured_pt()));
+            }
+            dh = hand_min(dh, pre);
+        }
+        return hand_max(dh, pos.hand[BLACK]);
+    }
+
     NodeOutcome mid(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth) {
         stats_.nodes++;
         if (stats_.nodes >= max_nodes_) {
@@ -3092,7 +3301,7 @@ private:
 
         if (moves.empty()) {
             if (is_or) {
-                Hand dh = safe_disproof_hand(pos);
+                Hand dh = backprop_disproof_leaf_or(pos);
                 tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 return {INF_PN, 0, dh, Move::none(), false};
             } else {
@@ -3107,13 +3316,8 @@ private:
         uint32_t c_pn[MoveList::CAP];
         uint32_t c_dn[MoveList::CAP];
         Hand c_ph[MoveList::CAP];
+        Hand c_dh[MoveList::CAP];
         uint8_t c_path_dep[MoveList::CAP];
-        for (size_t i = 0; i < n; ++i) {
-            c_pn[i] = 1;
-            c_dn[i] = 1;
-            c_ph[i] = HAND_EMPTY;
-            c_path_dep[i] = 0;
-        }
         bool has_old_child = false;
 
         uint64_t c_hash[MoveList::CAP];
@@ -3125,6 +3329,11 @@ private:
         }
         const Color child_side = opp(pos.side);
         for (size_t i = 0; i < n; ++i) {
+            c_pn[i] = 1;
+            c_dn[i] = 1;
+            c_ph[i] = HAND_EMPTY;
+            c_dh[i] = c_hand[i];
+            c_path_dep[i] = 0;
             bool looped = false;
             for (const auto& anc : path_) {
                 if (anc.board_hash == c_hash[i] && anc.side == child_side &&
@@ -3144,6 +3353,7 @@ private:
                     c_pn[i] = lr.pn;
                     c_dn[i] = lr.dn;
                     if (lr.status == ST_PROVEN) c_ph[i] = lr.dom_hand;
+                    if (lr.status == ST_DISPROVEN) c_dh[i] = lr.dom_hand;
                     if (lr.status == ST_WORKING && lr.min_depth <= udepth) {
                         has_old_child = true;
                     }
@@ -3193,15 +3403,23 @@ private:
                 return {0, INF_PN, ph, is_or ? best_move : Move::none(), false};
             }
             if (cur_dn == 0) {
-                for (size_t i = 0; i < n; ++i) {
-                    if (c_path_dep[i]) any_path_dep = true;
+                bool disproof_pdep = false;
+                if (is_or) {
+                    for (size_t i = 0; i < n; ++i) {
+                        if (c_path_dep[i]) { disproof_pdep = true; break; }
+                    }
+                } else {
+                    disproof_pdep = (c_path_dep[best_idx] != 0);
                 }
-                Hand dh = safe_disproof_hand(pos);
+                Hand dh = disproof_pdep
+                    ? pos.hand[BLACK]
+                    : (is_or ? backprop_disproof_or(pos, moves, c_dh, n)
+                             : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]));
                 path_.pop_back();
-                if (!any_path_dep) {
+                if (!disproof_pdep) {
                     tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 }
-                return {INF_PN, 0, dh, Move::none(), any_path_dep};
+                return {INF_PN, 0, dh, Move::none(), disproof_pdep};
             }
             if (cur_pn >= th_pn || cur_dn >= th_dn) {
                 if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
@@ -3234,6 +3452,7 @@ private:
             c_pn[best_idx] = ch.pn;
             c_dn[best_idx] = ch.dn;
             if (ch.pn == 0) c_ph[best_idx] = ch.dom_hand;
+            if (ch.dn == 0) c_dh[best_idx] = ch.dom_hand;
             c_path_dep[best_idx] = ch.path_dependent;
             if (ch.path_dependent) any_path_dep = true;
 
@@ -3459,41 +3678,40 @@ private:
     }
 
     BoundedOutcome mid_bounded(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left) {
-        if (aborted_) return {1, 1, Move::none()};
+        if (aborted_) return {1, 1, Move::none(), HAND_EMPTY};
         stats_.nodes++;
         if (stats_.nodes >= max_nodes_) {
             aborted_ = true;
-            return {1, 1, Move::none()};
+            return {1, 1, Move::none(), HAND_EMPTY};
         }
 
         const bool is_or = (pos.side == BLACK);
         if (plies_left <= 0) {
-            if (is_or) return {INF_PN, 0, Move::none()};
-            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none()}
-                                              : BoundedOutcome{0, INF_PN, Move::none()};
+            if (is_or) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
+            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none(), pos.hand[BLACK]}
+                                              : BoundedOutcome{0, INF_PN, Move::none(), HAND_EMPTY};
         }
 
-        const uint64_t fkey = bounded_key(pos);
+        const uint64_t bhash = pos.board_hash;
+        const Hand bhand = pos.hand[BLACK];
         const uint16_t upl = static_cast<uint16_t>(plies_left);
         BoundedOutcome cached;
-        if (btt_probe(fkey, upl, cached)) {
-            if (cached.pn == 0 || cached.dn == 0) {
+        if (btt_probe(bhash, bhand, upl, cached)) {
+            if (cached.pn == 0 || cached.dn == 0 || cached.pn >= th_pn || cached.dn >= th_dn) {
                 stats_.tt_hits++;
                 return cached;
             }
-        } else if (bproof_probe(pos.board_hash, pos.side, pos.hand[BLACK], upl, cached)) {
-            stats_.tt_hits++;
-            return cached;
         }
 
         // Cross-layer pruning from main df-pn TT: globally disproven => disproven for any bound
-        auto main_lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+        auto main_lr = tt_.probe(bhash, bhand);
         if (main_lr.found && main_lr.status == ST_DISPROVEN) {
-            btt_store(fkey, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
-            return {INF_PN, 0, Move::none()};
+            btt_store(bhash, main_lr.dom_hand, BTT_INF_PLIES, INF_PN, 0, Move::none(), ST_DISPROVEN);
+            return {INF_PN, 0, Move::none(), main_lr.dom_hand};
         }
 
         MoveList moves;
+        bool has_interpose_sq = false;
         if (is_or) {
             pos.generate_checks(moves);
             // Instant Mate-in-1 check
@@ -3503,60 +3721,76 @@ private:
                 pos.undo_move(m);
                 if (mated) {
                     stats_.mate1_hits++;
-                    if (btt_store(fkey, 1, 0, INF_PN, m, ST_PROVEN))
-                        bproof_store(pos.board_hash, BLACK, pos.hand[BLACK], 1, m);
-                    return {0, INF_PN, m};
+                    Hand ph = backprop_proof_or(pos, m, HAND_EMPTY);
+                    if (btt_store(bhash, ph, 1, 0, INF_PN, m, ST_PROVEN))
+                        bproof_store(bhash, BLACK, ph, 1, m);
+                    return {0, INF_PN, m, ph};
                 }
             }
             if (plies_left <= 1) {
-                btt_store(fkey, 1, INF_PN, 0, Move::none(), ST_DISPROVEN);
-                return {INF_PN, 0, Move::none()};
+                Hand dh = moves.empty() ? backprop_disproof_leaf_or(pos) : bhand;
+                btt_store(bhash, dh, moves.empty() ? BTT_INF_PLIES : 1, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                return {INF_PN, 0, Move::none(), dh};
             }
         } else {
             pos.generate_evasions(moves);
             if (moves.empty()) {
-                if (btt_store(fkey, 0, 0, INF_PN, Move::none(), ST_PROVEN))
-                    bproof_store(pos.board_hash, WHITE, pos.hand[BLACK], 0, Move::none());
-                return {0, INF_PN, Move::none()};
+                if (btt_store(bhash, HAND_EMPTY, 0, 0, INF_PN, Move::none(), ST_PROVEN))
+                    bproof_store(bhash, WHITE, HAND_EMPTY, 0, Move::none());
+                return {0, INF_PN, Move::none(), HAND_EMPTY};
+            }
+            Square checkers[2];
+            int nchk = pos.find_checkers(WHITE, checkers);
+            if (nchk == 1) {
+                int d = geom().dir_between[pos.king_sq[WHITE]][checkers[0]];
+                if (d >= 0) {
+                    int dist = std::max(std::abs(sq_x(pos.king_sq[WHITE]) - sq_x(checkers[0])),
+                                        std::abs(sq_y(pos.king_sq[WHITE]) - sq_y(checkers[0])));
+                    if (dist >= 2) has_interpose_sq = true;
+                }
             }
         }
 
         if (moves.empty()) {
-            btt_store(fkey, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
-            return {INF_PN, 0, Move::none()};
+            Hand dh = backprop_disproof_leaf_or(pos);
+            btt_store(bhash, dh, BTT_INF_PLIES, INF_PN, 0, Move::none(), ST_DISPROVEN);
+            return {INF_PN, 0, Move::none(), dh};
         }
 
         const size_t n = moves.size();
         uint32_t c_pn[MoveList::CAP];
         uint32_t c_dn[MoveList::CAP];
+        Hand c_ph[MoveList::CAP];
+        Hand c_dh[MoveList::CAP];
         const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
-        const Color child_side = opp(pos.side);
-        const uint64_t side_xor = (child_side == WHITE) ? 0xD6E8FEB86659FD93ULL : 0ULL;
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
-        uint64_t c_fkey[MoveList::CAP];
         for (size_t i = 0; i < n; ++i) {
             c_hash[i] = pos.child_board_hash(moves[i]);
             c_hand[i] = pos.child_black_hand(moves[i]);
-            c_fkey[i] = full_state_key(c_hash[i], c_hand[i]) ^ side_xor;
-            __builtin_prefetch(&btt_[c_fkey[i] & BTT_MASK], 0, 1);
+            __builtin_prefetch(&bdom_[c_hash[i] & BDOM_MASK], 0, 1);
+            __builtin_prefetch(&btt_[bwork_idx(c_hash[i], c_hand[i], child_pl)], 0, 1);
             tt_.prefetch(c_hash[i]);
         }
 
         for (size_t i = 0; i < n; ++i) {
+            c_ph[i] = HAND_EMPTY;
+            c_dh[i] = c_hand[i];
             BoundedOutcome co;
-            if (btt_probe(c_fkey[i], child_pl, co)) {
+            if (btt_probe(c_hash[i], c_hand[i], child_pl, co)) {
                 c_pn[i] = co.pn;
                 c_dn[i] = co.dn;
+                if (co.pn == 0) c_ph[i] = co.dom_hand;
+                if (co.dn == 0) c_dh[i] = co.dom_hand;
             } else {
                 auto lr = tt_.probe(c_hash[i], c_hand[i]);
                 if (lr.found && lr.status == ST_DISPROVEN) {
                     c_pn[i] = INF_PN;
                     c_dn[i] = 0;
+                    c_dh[i] = lr.dom_hand;
                 } else {
                     auto init = initial_pndn(pos, moves[i]);
-                    // Prefer main-TT winning move at OR nodes
                     if (is_or && main_lr.found && main_lr.best_move == moves[i]) {
                         c_pn[i] = 1;
                         c_dn[i] = init.second;
@@ -3589,17 +3823,27 @@ private:
 
             if (cur_pn == 0) {
                 Move wm = is_or ? best_move : Move::none();
-                if (btt_store(fkey, upl, 0, INF_PN, wm, ST_PROVEN))
-                    bproof_store(pos.board_hash, pos.side, pos.hand[BLACK], upl, wm);
-                return {0, INF_PN, wm};
+                Hand ph = HAND_EMPTY;
+                if (is_or) {
+                    ph = backprop_proof_or(pos, moves[best_idx], c_ph[best_idx]);
+                } else {
+                    Hand merged = HAND_EMPTY;
+                    for (size_t i = 0; i < n; ++i) merged = hand_max(merged, c_ph[i]);
+                    ph = backprop_proof_and(pos, merged, has_interpose_sq);
+                }
+                if (btt_store(bhash, ph, upl, 0, INF_PN, wm, ST_PROVEN))
+                    bproof_store(bhash, pos.side, ph, upl, wm);
+                return {0, INF_PN, wm, ph};
             }
             if (cur_dn == 0) {
-                btt_store(fkey, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
-                return {INF_PN, 0, Move::none()};
+                Hand dh = is_or ? backprop_disproof_or(pos, moves, c_dh, n)
+                                : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]);
+                btt_store(bhash, dh, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                return {INF_PN, 0, Move::none(), dh};
             }
             if (cur_pn >= th_pn || cur_dn >= th_dn) {
-                btt_store(fkey, upl, cur_pn, cur_dn, best_move, ST_WORKING);
-                return {cur_pn, cur_dn, best_move};
+                btt_store(bhash, bhand, upl, cur_pn, cur_dn, best_move, ST_WORKING);
+                return {cur_pn, cur_dn, best_move, bhand};
             }
 
             uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 / 8u));
@@ -3618,6 +3862,8 @@ private:
 
             c_pn[best_idx] = ch.pn;
             c_dn[best_idx] = ch.dn;
+            if (ch.pn == 0) c_ph[best_idx] = ch.dom_hand;
+            if (ch.dn == 0) c_dh[best_idx] = ch.dom_hand;
 
             // Sound 2-ply Muda-ai dominance skipping at WHITE drop-interposition nodes
             if (!is_or && single_king && ch.pn == 0 && moves[best_idx].is_drop() &&
@@ -3628,13 +3874,13 @@ private:
                 pos.do_move(ch.best_move);
                 bool immediate_mate = !pos.has_any_evasion(WHITE);
                 bool dom_proven = immediate_mate;
+                Hand dom_ph = HAND_EMPTY;
                 if (!dom_proven && plies_left >= 3) {
-                    uint64_t bhash_after = pos.board_hash;
-                    uint64_t parent_hand_key = full_state_key(bhash_after, c_hand[best_idx]) ^ 0xD6E8FEB86659FD93ULL;
                     BoundedOutcome after_co;
-                    if (btt_probe(parent_hand_key, static_cast<uint16_t>(plies_left - 2), after_co) &&
+                    if (btt_probe(pos.board_hash, bhand, static_cast<uint16_t>(plies_left - 2), after_co) &&
                         after_co.pn == 0) {
                         dom_proven = true;
+                        dom_ph = after_co.dom_hand;
                     }
                 }
                 pos.undo_move(ch.best_move);
@@ -3645,19 +3891,20 @@ private:
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
+                            c_ph[j] = dom_ph;
                             stats_.mudaai_skips++;
                             Move adapted_cap = Move::make_move(
                                 ch.best_move.from(), ch.best_move.to(),
                                 ch.best_move.moved_pt(), moves[j].drop_pt(),
                                 ch.best_move.is_promo());
-                            if (btt_store(c_fkey[j], child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
-                                bproof_store(c_hash[j], BLACK, c_hand[j], child_pl, adapted_cap);
+                            if (btt_store(c_hash[j], dom_ph, child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
+                                bproof_store(c_hash[j], BLACK, dom_ph, child_pl, adapted_cap);
                         }
                     }
                 }
             }
         }
-        return {1, 1, Move::none()};
+        return {1, 1, Move::none(), HAND_EMPTY};
     }
 
     BoundedOutcome solve_bounded_parallel(const Position& root_pos, int target_plies, int num_threads) {
@@ -3750,45 +3997,44 @@ private:
                                       std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes) {
         if (labort || stop_flag.load(std::memory_order_relaxed)) {
             labort = true;
-            return {1, 1, Move::none()};
+            return {1, 1, Move::none(), HAND_EMPTY};
         }
         lst.nodes++;
         if ((lst.nodes & 1023u) == 0) {
             if (total_nodes.fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
                 labort = true;
                 stop_flag.store(true, std::memory_order_relaxed);
-                return {1, 1, Move::none()};
+                return {1, 1, Move::none(), HAND_EMPTY};
             }
         }
 
         const bool is_or = (pos.side == BLACK);
         if (plies_left <= 0) {
-            if (is_or) return {INF_PN, 0, Move::none()};
-            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none()}
-                                              : BoundedOutcome{0, INF_PN, Move::none()};
+            if (is_or) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
+            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none(), pos.hand[BLACK]}
+                                              : BoundedOutcome{0, INF_PN, Move::none(), HAND_EMPTY};
         }
 
-        const uint64_t fkey = bounded_key(pos);
+        const uint64_t bhash = pos.board_hash;
+        const Hand bhand = pos.hand[BLACK];
         const uint16_t upl = static_cast<uint16_t>(plies_left);
         BoundedOutcome cached;
-        if (btt_probe(fkey, upl, cached)) {
-            if (cached.pn == 0 || cached.dn == 0) {
+        if (btt_probe(bhash, bhand, upl, cached)) {
+            if (cached.pn == 0 || cached.dn == 0 || cached.pn >= th_pn || cached.dn >= th_dn) {
                 lst.tt_hits++;
                 return cached;
             }
-        } else if (bproof_probe(pos.board_hash, pos.side, pos.hand[BLACK], upl, cached)) {
-            lst.tt_hits++;
-            return cached;
         }
 
         // Cross-layer pruning from read-only main df-pn TT: globally disproven => disproven for any bound
-        auto main_lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+        auto main_lr = tt_.probe(bhash, bhand);
         if (main_lr.found && main_lr.status == ST_DISPROVEN) {
-            btt_store(fkey, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
-            return {INF_PN, 0, Move::none()};
+            btt_store(bhash, main_lr.dom_hand, BTT_INF_PLIES, INF_PN, 0, Move::none(), ST_DISPROVEN);
+            return {INF_PN, 0, Move::none(), main_lr.dom_hand};
         }
 
         MoveList moves;
+        bool has_interpose_sq = false;
         if (is_or) {
             pos.generate_checks(moves);
             for (Move m : moves) {
@@ -3797,57 +4043,74 @@ private:
                 pos.undo_move(m);
                 if (mated) {
                     lst.mate1_hits++;
-                    if (btt_store(fkey, 1, 0, INF_PN, m, ST_PROVEN))
-                        bproof_store(pos.board_hash, BLACK, pos.hand[BLACK], 1, m);
-                    return {0, INF_PN, m};
+                    Hand ph = backprop_proof_or(pos, m, HAND_EMPTY);
+                    if (btt_store(bhash, ph, 1, 0, INF_PN, m, ST_PROVEN))
+                        bproof_store(bhash, BLACK, ph, 1, m);
+                    return {0, INF_PN, m, ph};
                 }
             }
             if (plies_left <= 1) {
-                btt_store(fkey, 1, INF_PN, 0, Move::none(), ST_DISPROVEN);
-                return {INF_PN, 0, Move::none()};
+                Hand dh = moves.empty() ? backprop_disproof_leaf_or(pos) : bhand;
+                btt_store(bhash, dh, moves.empty() ? BTT_INF_PLIES : 1, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                return {INF_PN, 0, Move::none(), dh};
             }
         } else {
             pos.generate_evasions(moves);
             if (moves.empty()) {
-                if (btt_store(fkey, 0, 0, INF_PN, Move::none(), ST_PROVEN))
-                    bproof_store(pos.board_hash, WHITE, pos.hand[BLACK], 0, Move::none());
-                return {0, INF_PN, Move::none()};
+                if (btt_store(bhash, HAND_EMPTY, 0, 0, INF_PN, Move::none(), ST_PROVEN))
+                    bproof_store(bhash, WHITE, HAND_EMPTY, 0, Move::none());
+                return {0, INF_PN, Move::none(), HAND_EMPTY};
+            }
+            Square checkers[2];
+            int nchk = pos.find_checkers(WHITE, checkers);
+            if (nchk == 1) {
+                int d = geom().dir_between[pos.king_sq[WHITE]][checkers[0]];
+                if (d >= 0) {
+                    int dist = std::max(std::abs(sq_x(pos.king_sq[WHITE]) - sq_x(checkers[0])),
+                                        std::abs(sq_y(pos.king_sq[WHITE]) - sq_y(checkers[0])));
+                    if (dist >= 2) has_interpose_sq = true;
+                }
             }
         }
 
         if (moves.empty()) {
-            btt_store(fkey, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
-            return {INF_PN, 0, Move::none()};
+            Hand dh = backprop_disproof_leaf_or(pos);
+            btt_store(bhash, dh, BTT_INF_PLIES, INF_PN, 0, Move::none(), ST_DISPROVEN);
+            return {INF_PN, 0, Move::none(), dh};
         }
 
         const size_t n = moves.size();
         uint32_t c_pn[MoveList::CAP];
         uint32_t c_dn[MoveList::CAP];
+        Hand c_ph[MoveList::CAP];
+        Hand c_dh[MoveList::CAP];
         const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
-        const Color child_side = opp(pos.side);
-        const uint64_t side_xor = (child_side == WHITE) ? 0xD6E8FEB86659FD93ULL : 0ULL;
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
-        uint64_t c_fkey[MoveList::CAP];
         for (size_t i = 0; i < n; ++i) {
             c_hash[i] = pos.child_board_hash(moves[i]);
             c_hand[i] = pos.child_black_hand(moves[i]);
-            c_fkey[i] = full_state_key(c_hash[i], c_hand[i]) ^ side_xor;
-            __builtin_prefetch(&btt_[c_fkey[i] & BTT_MASK], 0, 1);
+            __builtin_prefetch(&bdom_[c_hash[i] & BDOM_MASK], 0, 1);
+            __builtin_prefetch(&btt_[bwork_idx(c_hash[i], c_hand[i], child_pl)], 0, 1);
             tt_.prefetch(c_hash[i]);
         }
 
         for (size_t i = 0; i < n; ++i) {
+            c_ph[i] = HAND_EMPTY;
+            c_dh[i] = c_hand[i];
             BoundedOutcome co;
-            if (btt_probe(c_fkey[i], child_pl, co)) {
+            if (btt_probe(c_hash[i], c_hand[i], child_pl, co)) {
                 c_pn[i] = co.pn;
                 c_dn[i] = co.dn;
+                if (co.pn == 0) c_ph[i] = co.dom_hand;
+                if (co.dn == 0) c_dh[i] = co.dom_hand;
             } else {
                 auto lr = tt_.probe(c_hash[i], c_hand[i]);
                 if (lr.found && lr.status == ST_DISPROVEN) {
                     c_pn[i] = INF_PN;
                     c_dn[i] = 0;
+                    c_dh[i] = lr.dom_hand;
                 } else {
                     auto init = initial_pndn(pos, moves[i]);
                     if (is_or && main_lr.found && main_lr.best_move == moves[i]) {
@@ -3871,7 +4134,7 @@ private:
             // Periodic cooperative BTT refresh (lock-free seqlock probe)
             if ((++iter & 7u) == 0) {
                 BoundedOutcome self_co;
-                if (btt_probe(fkey, upl, self_co)) {
+                if (btt_probe(bhash, bhand, upl, self_co)) {
                     if (self_co.pn == 0 || self_co.dn == 0) {
                         lst.tt_hits++;
                         return self_co;
@@ -3880,10 +4143,11 @@ private:
                 for (size_t i = 0; i < n; ++i) {
                     if (c_pn[i] == 0 || c_dn[i] == 0) continue;
                     BoundedOutcome co;
-                    if (btt_probe(c_fkey[i], child_pl, co)) {
+                    if (btt_probe(c_hash[i], c_hand[i], child_pl, co)) {
                         c_pn[i] = co.pn;
                         c_dn[i] = co.dn;
-                        if (co.pn == 0 || co.dn == 0) lst.tt_hits++;
+                        if (co.pn == 0) { c_ph[i] = co.dom_hand; lst.tt_hits++; }
+                        else if (co.dn == 0) { c_dh[i] = co.dom_hand; lst.tt_hits++; }
                     }
                 }
             }
@@ -3906,17 +4170,27 @@ private:
 
             if (cur_pn == 0) {
                 Move wm = is_or ? best_move : Move::none();
-                if (btt_store(fkey, upl, 0, INF_PN, wm, ST_PROVEN))
-                    bproof_store(pos.board_hash, pos.side, pos.hand[BLACK], upl, wm);
-                return {0, INF_PN, wm};
+                Hand ph = HAND_EMPTY;
+                if (is_or) {
+                    ph = backprop_proof_or(pos, moves[best_idx], c_ph[best_idx]);
+                } else {
+                    Hand merged = HAND_EMPTY;
+                    for (size_t i = 0; i < n; ++i) merged = hand_max(merged, c_ph[i]);
+                    ph = backprop_proof_and(pos, merged, has_interpose_sq);
+                }
+                if (btt_store(bhash, ph, upl, 0, INF_PN, wm, ST_PROVEN))
+                    bproof_store(bhash, pos.side, ph, upl, wm);
+                return {0, INF_PN, wm, ph};
             }
             if (cur_dn == 0) {
-                btt_store(fkey, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
-                return {INF_PN, 0, Move::none()};
+                Hand dh = is_or ? backprop_disproof_or(pos, moves, c_dh, n)
+                                : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]);
+                btt_store(bhash, dh, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                return {INF_PN, 0, Move::none(), dh};
             }
             if (cur_pn >= th_pn || cur_dn >= th_dn) {
-                btt_store(fkey, upl, cur_pn, cur_dn, best_move, ST_WORKING);
-                return {cur_pn, cur_dn, best_move};
+                btt_store(bhash, bhand, upl, cur_pn, cur_dn, best_move, ST_WORKING);
+                return {cur_pn, cur_dn, best_move, bhand};
             }
 
             // Bounded shallow-depth portfolio diversification for non-zero workers
@@ -3955,6 +4229,8 @@ private:
 
             c_pn[pick] = ch.pn;
             c_dn[pick] = ch.dn;
+            if (ch.pn == 0) c_ph[pick] = ch.dom_hand;
+            if (ch.dn == 0) c_dh[pick] = ch.dom_hand;
 
             // Sound 2-ply Muda-ai dominance skipping at WHITE drop-interposition nodes
             if (!is_or && single_king && ch.pn == 0 && moves[pick].is_drop() &&
@@ -3965,13 +4241,13 @@ private:
                 pos.do_move(ch.best_move);
                 bool immediate_mate = !pos.has_any_evasion(WHITE);
                 bool dom_proven = immediate_mate;
+                Hand dom_ph = HAND_EMPTY;
                 if (!dom_proven && plies_left >= 3) {
-                    uint64_t bhash_after = pos.board_hash;
-                    uint64_t parent_hand_key = full_state_key(bhash_after, c_hand[pick]) ^ 0xD6E8FEB86659FD93ULL;
                     BoundedOutcome after_co;
-                    if (btt_probe(parent_hand_key, static_cast<uint16_t>(plies_left - 2), after_co) &&
+                    if (btt_probe(pos.board_hash, bhand, static_cast<uint16_t>(plies_left - 2), after_co) &&
                         after_co.pn == 0) {
                         dom_proven = true;
+                        dom_ph = after_co.dom_hand;
                     }
                 }
                 pos.undo_move(ch.best_move);
@@ -3982,19 +4258,20 @@ private:
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
+                            c_ph[j] = dom_ph;
                             lst.mudaai_skips++;
                             Move adapted_cap = Move::make_move(
                                 ch.best_move.from(), ch.best_move.to(),
                                 ch.best_move.moved_pt(), moves[j].drop_pt(),
                                 ch.best_move.is_promo());
-                            if (btt_store(c_fkey[j], child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
-                                bproof_store(c_hash[j], BLACK, c_hand[j], child_pl, adapted_cap);
+                            if (btt_store(c_hash[j], dom_ph, child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
+                                bproof_store(c_hash[j], BLACK, dom_ph, child_pl, adapted_cap);
                         }
                     }
                 }
             }
         }
-        return {1, 1, Move::none()};
+        return {1, 1, Move::none(), HAND_EMPTY};
     }
 
     VerifyResult verify_from_bounded_tt(Position pos, int max_plies) {
@@ -4044,7 +4321,7 @@ private:
             BoundedOutcome co;
             bool has_co = bproof_probe(pos.board_hash, BLACK, pos.hand[BLACK], static_cast<uint16_t>(plies_left), co);
             if (!has_co || co.best_move.is_none()) {
-                has_co = btt_probe(bounded_key(pos), static_cast<uint16_t>(plies_left), co) && co.pn == 0;
+                has_co = btt_probe(pos.board_hash, pos.hand[BLACK], static_cast<uint16_t>(plies_left), co) && co.pn == 0;
             }
             bool has_best = has_co && !co.best_move.is_none();
             if (has_best) {
@@ -4075,9 +4352,17 @@ private:
                 BoundedOutcome cco;
                 bool hinted = is_best ||
                               bproof_probe(pos.board_hash, WHITE, pos.hand[BLACK], static_cast<uint16_t>(child_limit), cco) ||
-                              (btt_probe(bounded_key(pos), static_cast<uint16_t>(child_limit), cco) && cco.pn == 0);
+                              (btt_probe(pos.board_hash, pos.hand[BLACK], static_cast<uint16_t>(child_limit), cco) && cco.pn == 0);
                 bool try_surplus_tiebreak = false;
                 bool child_deep_tb = in_deep_tiebreak;
+                bool allow_hinted = hinted;
+                if (best.ok && hinted && child_limit > 8) {
+                    if (deep_tiebreak_nodes > 0) {
+                        child_deep_tb = true;
+                    } else {
+                        allow_hinted = false;
+                    }
+                }
                 if (best.ok && best.surplus_count > min_possible_r) {
                     if (child_limit <= 8) {
                         try_surplus_tiebreak = true;
@@ -4086,7 +4371,7 @@ private:
                         child_deep_tb = true;
                     }
                 }
-                if (hinted || (!best.ok && (checks.size() <= 4 || child_limit <= 10)) || try_surplus_tiebreak) {
+                if (allow_hinted || (!best.ok && (checks.size() <= 4 || child_limit <= 10)) || try_surplus_tiebreak) {
                     auto sub = verify_bounded_rec(pos, child_limit, memo, deep_tiebreak_nodes, child_deep_tb);
                     if (sub.ok && sub.plies + 1 <= plies_left) {
                         int cp = sub.plies + 1;
@@ -6257,7 +6542,7 @@ private:
                 if (!d.is_drop() && d.moved_pt() == KING) sc += 500;
                 if (plies_left >= 4 && has_btt) {
                     BoundedOutcome co;
-                    if (hint_solver_->btt_probe(full_state_key(dhash, dhand), child_pl, co)) {
+                    if (hint_solver_->btt_probe(dhash, dhand, child_pl, co)) {
                         if (co.dn == 0) sc += 10000;
                         else if (co.pn == 0) sc -= 2000;
                         else if (co.pn > co.dn) sc += 200;

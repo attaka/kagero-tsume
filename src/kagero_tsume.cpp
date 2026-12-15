@@ -41,6 +41,7 @@
 
 #include "proof/extractor_mate.hpp"
 #include "proof/extractor_lb.hpp"
+#include "proof/extractor_nomate.hpp"
 
 namespace kagero {
 
@@ -2793,6 +2794,83 @@ public:
                 res.lb_cert_verify_ms = res.cert_verify_ms;
                 res.lb_proof_saved = res.proof_saved;
             }
+            return;
+        }
+
+        if (cfg.proof_cert_kind == proof::CertificateKind::NO_MATE) {
+            if (res.verdict != Verdict::NO_MATE) {
+                res.proof_status = proof::VerificationStatus::UNKNOWN;
+                if (res.abort_reason == AbortReason::EXTERNAL_STOP) {
+                    res.proof_failure_kind = proof::VerificationFailureKind::VERIFY_EXTERNAL_STOP;
+                    res.proof_message = "search aborted by external_stop";
+                } else if (res.abort_reason == AbortReason::TIME_LIMIT) {
+                    res.proof_failure_kind = proof::VerificationFailureKind::VERIFY_TIME_LIMIT;
+                    res.proof_message = "search aborted by time_limit";
+                } else if (res.verdict == Verdict::MATE) {
+                    res.proof_failure_kind = proof::VerificationFailureKind::INVALID_TERMINAL;
+                    res.proof_message = "search proved MATE; cannot certify NO_MATE";
+                } else {
+                    res.proof_failure_kind = proof::VerificationFailureKind::VERIFY_NODE_LIMIT;
+                    res.proof_message = "search did not prove unbounded NO_MATE";
+                }
+                return;
+            }
+            proof::NoMateExtractionRequest req;
+            req.ruleset = proof::Ruleset::core_v1();
+            req.initial_sfen = root_sfen;
+            req.attacker = proof::Color::BLACK;
+            req.budget = ebudget;
+            req.strict_hint_only = cfg.strict_proof_hint_only;
+            if (use_btt) {
+                req.hint_fn = [this](const proof::ExactBoardKey& k) -> std::vector<std::string> {
+                    std::vector<std::string> hints;
+                    uint64_t bh = 0;
+                    Hand bhand = HAND_EMPTY;
+                    bhash_and_hand_from_exact_key(k, bh, bhand);
+                    BoundedOutcome bo;
+                    if (btt_probe(bh, bhand, BTT_INF_PLIES, bo) && bo.dn == 0 && !bo.best_move.is_none()) {
+                        hints.push_back(bo.best_move.to_usi());
+                    }
+                    return hints;
+                };
+            }
+            auto tb0 = std::chrono::steady_clock::now();
+            auto ext = proof::NoMateDagExtractor::extract(req);
+            res.cert_build_ms = elapsed_ms(tb0);
+            if (ext.status != proof::VerificationStatus::VALID || !ext.cert.has_value()) {
+                res.proof_status = proof::VerificationStatus::UNKNOWN;
+                res.proof_failure_kind = ext.failure_kind;
+                res.proof_message = ext.message;
+                return;
+            }
+            auto tv0 = std::chrono::steady_clock::now();
+            auto vr = proof::IndependentVerifier::verify(*ext.cert, vbudget, proof::ProfileScope::KAGERO_INTERNAL);
+            res.cert_verify_ms = elapsed_ms(tv0);
+            if (vr.status != proof::VerificationStatus::VALID) {
+                res.proof_status = vr.status;
+                res.proof_failure_kind = vr.failure_kind;
+                res.proof_message = vr.message;
+                return;
+            }
+            if (cfg.export_proof_json || !cfg.proof_store_path.empty()) {
+                std::string json = proof::ProofStore::certificate_to_json(*ext.cert);
+                if (!cfg.proof_store_path.empty()) {
+                    auto sr = proof::ProofStore::save_json_atomic(cfg.proof_store_path, json, cfg.simulate_proof_save_failure);
+                    if (!sr.ok) {
+                        res.proof_status = proof::VerificationStatus::UNKNOWN;
+                        res.proof_failure_kind = proof::VerificationFailureKind::VERIFY_EXTERNAL_STOP;
+                        res.proof_message = "proof_store_save_failed: " + sr.error;
+                        return;
+                    }
+                    res.proof_saved = true;
+                }
+                res.proof_cert_json = std::move(json);
+            }
+            res.proof_status = proof::VerificationStatus::VALID;
+            res.proof_failure_kind = proof::VerificationFailureKind::NONE;
+            res.proof_dag_nodes = ext.cert->dag.nodes.size();
+            res.proof_dag_edges = static_cast<size_t>(ext.edges_built);
+            res.proof_cert = std::move(ext.cert);
             return;
         }
 

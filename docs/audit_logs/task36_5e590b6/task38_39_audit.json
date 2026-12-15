@@ -1,0 +1,118 @@
+{
+  "task38a_maximality_audit": {
+    "non_hereditary_counterexample": {
+      "universe": [
+        "e1",
+        "e2"
+      ],
+      "safe_sets": [
+        [],
+        [
+          "e1",
+          "e2"
+        ]
+      ],
+      "sequential_result": [],
+      "single_edge_non_addable": true,
+      "is_maximal_safe_on": false,
+      "gap_demonstrated": true
+    },
+    "hereditary_non_confluent_model": {
+      "downward_closed": true,
+      "all_6_permutations_reach_IsMaximalSafeOn": true,
+      "distinct_maximal_sizes": [
+        1,
+        2
+      ],
+      "outcomes": {
+        "e1->e2->e3": {
+          "result": [
+            "e1",
+            "e3"
+          ],
+          "size": 2,
+          "single_edge_non_addable": true,
+          "is_maximal_safe_on": true
+        },
+        "e1->e3->e2": {
+          "result": [
+            "e1",
+            "e3"
+          ],
+          "size": 2,
+          "single_edge_non_addable": true,
+          "is_maximal_safe_on": true
+        },
+        "e2->e1->e3": {
+          "result": [
+            "e2"
+          ],
+          "size": 1,
+          "single_edge_non_addable": true,
+          "is_maximal_safe_on": true
+        },
+        "e2->e3->e1": {
+          "result": [
+            "e2"
+          ],
+          "size": 1,
+          "single_edge_non_addable": true,
+          "is_maximal_safe_on": true
+        },
+        "e3->e1->e2": {
+          "result": [
+            "e1",
+            "e3"
+          ],
+          "size": 2,
+          "single_edge_non_addable": true,
+          "is_maximal_safe_on": true
+        },
+        "e3->e2->e1": {
+          "result": [
+            "e1",
+            "e3"
+          ],
+          "size": 2,
+          "single_edge_non_addable": true,
+          "is_maximal_safe_on": true
+        }
+      }
+    }
+  },
+  "task39_layer_conflation_mutants": {
+    "execution_layer": "REF-PROTOTYPE-ONLY (KT Stage 2C..2G NOT IMPLEMENTED)",
+    "total_new_mutants": 4,
+    "ref_killed": 4,
+    "mutants": [
+      {
+        "mutant_id": "MF-11_CONFLATE_HAND_GE_WITH_REPETITION",
+        "target_stage": "Stage 2C/2E",
+        "ref_expected": "INVALID/INVALID_TERMINAL",
+        "mut_observed": "VALID",
+        "status": "REF-KILLED"
+      },
+      {
+        "mutant_id": "MF-12_CONFLATE_UPPER_BOUND_WITH_MINIMALITY",
+        "target_stage": "Stage 2C/2D",
+        "ref_expected": "UPPER_BOUND_ONLY",
+        "mut_observed": "EXACT_V_STAR",
+        "status": "REF-KILLED"
+      },
+      {
+        "mutant_id": "MF-13_BATCH_MUDAAI_VS_SEQUENTIAL",
+        "target_stage": "Stage 2C/Mudaai",
+        "ref_expected": "SOUND",
+        "mut_observed": "UNSOUND_BATCH_COLLAPSE",
+        "status": "REF-KILLED"
+      },
+      {
+        "mutant_id": "MF-14_CONFLATE_SAKUI_SET_WITH_SINGLE_REP",
+        "target_stage": "Stage 2C+/Sakui",
+        "ref_expected": "set_size=2",
+        "mut_observed": "set_size=1",
+        "status": "REF-KILLED"
+      }
+    ]
+  }
+}

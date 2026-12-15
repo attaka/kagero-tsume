@@ -1,0 +1,10 @@
+=== TASK-37: MASK-01..05 Re-Verification (9a94a0a vs 5e590b6) ===
+MASK-01          [internal] | old=VALID/NONE                       | new=INVALID/MALFORMED_HEADER_OR_SFEN   | Missing defender_hand_mode (single defect, MATE)
+MASK-02-BASE     [internal] | old=VALID/NONE                       | new=VALID/NONE                       | Valid VALUE_LOWER_BOUND baseline (NAT-BE-02)
+MASK-02-VLB      [internal] | old=INVALID/MALFORMED_HEADER_OR_SFEN   | new=INVALID/MALFORMED_HEADER_OR_SFEN   | Missing path_dependent on VALUE_LOWER_BOUND (single defect)
+MASK-02-MATE     [internal] | old=INVALID/MALFORMED_HEADER_OR_SFEN   | new=VALID/NONE                       | Missing path_dependent on MATE (2B-01 Option A check)
+MASK-03-INT      [internal] | old=VALID/NONE                       | new=VALID/NONE                       | Odd history P_start under internal scope (NAT-09 baseline)
+MASK-03-CORE     [core_v1 ] | old=VALID/NONE                       | new=UNKNOWN/UNSUPPORTED_PROFILE        | CORE_V1 + non-empty history (single defect, NAT-09-COREV1)
+MASK-04          [internal] | old=VALID/NONE                       | new=INVALID/MALFORMED_HEADER_OR_SFEN   | Uppercase SFEN turn 'B' (single defect)
+MASK-05-MASKED   [internal] | old=INVALID/FORBIDDEN_NODE_KIND        | new=INVALID/FORBIDDEN_NODE_KIND        | VLB bound_plies=0 WITH forbidden MATE nodes (masked)
+MASK-05-UNMASKED [internal] | old=VALID/NONE                       | new=VALID/NONE                       | VLB bound_plies=0 WITH valid VLB nodes (unmasked)

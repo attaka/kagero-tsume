@@ -1,0 +1,14 @@
+=== TASK-26/36: Comprehensive Strict JSON Adversarial Audit (9a94a0a, ASan/UBSan=CLEAN) ===
+  baseline           : total= 1  verdict_match= 1/ 1  reason_match= 1/ 1
+  missing_field      : total=23  verdict_match=22/23  reason_match=22/23
+  null_injection     : total=16  verdict_match=16/16  reason_match=16/16
+  type_mismatch      : total=10  verdict_match=10/10  reason_match=10/10
+  duplicate_key      : total= 5  verdict_match= 5/ 5  reason_match= 5/ 5
+  unknown_field      : total= 5  verdict_match= 5/ 5  reason_match= 5/ 5
+  boundary_syntax    : total= 9  verdict_match= 9/ 9  reason_match= 8/ 9
+  TOTAL              : total=69  verdict_match=68/69  reason_match=67/69
+
+DISCREPANCIES / DEFECTS FOUND:
+  SJ-MISS-RS-defender_hand_mode [missing_field  ] got=VALID/NONE exp=INVALID/MALFORMED_HEADER_OR_SFEN
+  SJ-BND-LB-ZERO               [boundary_syntax] got=INVALID/FORBIDDEN_NODE_KIND exp=INVALID/MALFORMED_HEADER_OR_SFEN
+

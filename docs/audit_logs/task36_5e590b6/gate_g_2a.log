@@ -1,0 +1,45 @@
+STDOUT:
+
+=== 1. Stage 2A Defect Regression Suite (P2-01/02, P3-01/02) ===
+[PASS] REG-P2-01a : CORE_V1 + non-empty history (len=1) -> expected UNKNOWN/UNSUPPORTED_PROFILE, got UNKNOWN/UNSUPPORTED_PROFILE
+[PASS] REG-P2-01b : CORE_V1 + non-empty history (len=2) -> expected UNKNOWN/UNSUPPORTED_PROFILE, got UNKNOWN/UNSUPPORTED_PROFILE
+[PASS] REG-P2-02a : Odd history P_start (turn=w, attacker=BLACK, single_king) -> got VALID/NONE ()
+[PASS] REG-P2-02b : Odd history P_start (turn=b, attacker=WHITE, single_king) -> got VALID/NONE ()
+[PASS] REG-P3-01 : SatBound private encapsulation: value_writable=false, kind_writable=false
+[PASS] REG-P3-02a : Uppercase 'B' turn -> expected INVALID, got INVALID
+[PASS] REG-P3-02b : Uppercase 'W' turn -> expected INVALID, got INVALID
+
+=== 2. Attacker x Start-Turn x Root-Turn x KingMode Matrix ===
+[PASS] MAT-01 : atk=B hist_len=0 km=single -> VALID/NONE
+[PASS] MAT-02 : atk=B hist_len=2 km=single -> VALID/NONE
+[PASS] MAT-03 : atk=W hist_len=0 km=single -> VALID/NONE
+[PASS] MAT-04 : atk=W hist_len=2 km=single -> VALID/NONE
+[PASS] MAT-05 : atk=B hist_len=0 km=dual -> VALID/NONE
+[PASS] MAT-06 : atk=B hist_len=2 km=dual -> VALID/NONE
+[PASS] MAT-07 : atk=W hist_len=0 km=dual -> VALID/NONE
+[PASS] MAT-08 : atk=W hist_len=2 km=dual -> VALID/NONE
+[PASS] MAT-09 : atk=B hist_len=1 km=single -> VALID/NONE
+[PASS] MAT-10 : atk=B hist_len=3 km=single -> VALID/NONE
+[PASS] MAT-11 : atk=W hist_len=1 km=single -> VALID/NONE
+[PASS] MAT-12 : atk=W hist_len=3 km=single -> VALID/NONE
+[PASS] MAT-13 : atk=B hist_len=1 km=dual -> VALID/NONE
+[PASS] MAT-14 : atk=B hist_len=3 km=dual -> VALID/NONE
+[PASS] MAT-15 : atk=W hist_len=1 km=dual -> VALID/NONE
+[PASS] MAT-16 : atk=W hist_len=3 km=dual -> VALID/NONE
+
+=== 3. Adversarial SatBound Invariants, Boundaries & Closure ===
+[PASS] SAT-01 : MAX_FINITE == UINT32_MAX - 1
+[PASS] SAT-02 : finite(UINT32_MAX) == nullopt
+[PASS] SAT-03 : finite(MAX_FINITE) valid
+[PASS] SAT-04 : zero & infinite valid
+[PASS] SAT-05 : sat_add1(MAX_FINITE) signals overflow and never promotes to Infinite
+[PASS] SAT-06 : sat_add1(Infinite) == Infinite without overflow
+[PASS] SAT-07 : Total ordering across {0, 1, 2, MAXF-1, MAXF, Infinite}
+[PASS] SAT-08 : sat_min/sat_max idempotence, commutativity, associativity
+[PASS] SAT-09 : sat_add1 monotonicity on non-overflowing pairs
+[PASS] SAT-10 : meets_lower_bound boundary checks (0, 1, MAX_FINITE, UINT32_MAX)
+
+Summary: PASS=33 FAIL=0
+
+STDERR:
+

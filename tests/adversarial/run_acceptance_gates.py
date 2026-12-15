@@ -184,13 +184,15 @@ def run_g_2b_nat(bin_2b: Path, work_dir: Path, log_path: Path) -> Dict[str, Any]
     }
 
 
-def run_g_2b_json(log_path: Path) -> Dict[str, Any]:
+def run_g_2b_json(repo: Path, commit_sha: str, log_path: Path) -> Dict[str, Any]:
     p = subprocess.run(
-        ["python3", str(REPO_ROOT / "tests" / "adversarial" / "run_strict_json_audit.py")],
+        [
+            "python3", str(REPO_ROOT / "tests" / "adversarial" / "run_strict_json_audit.py"),
+            "--repo", str(repo), "--commit", commit_sha,
+        ],
         capture_output=True, text=True, timeout=60,
     )
     log_path.write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
-    # Parse verdict_match and reason_match from TOTAL line
     tot = v_ok = r_ok = 0
     for line in p.stdout.splitlines():
         if line.strip().startswith("TOTAL"):
@@ -204,7 +206,7 @@ def run_g_2b_json(log_path: Path) -> Dict[str, Any]:
                     r_ok = int(tok.split("=")[1].split("/")[0])
     return {
         "gate": "G-2B-JSON",
-        "passed": (tot > 0 and v_ok == tot),
+        "passed": (tot > 0 and v_ok == tot and r_ok == tot),
         "total": tot,
         "verdict_match": v_ok,
         "reason_match": r_ok,
@@ -259,49 +261,45 @@ def run_g_2b_adv(bin_2b: Path, work_dir: Path, log_path: Path) -> Dict[str, Any]
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {
         "gate": "G-2B-ADV",
-        "passed": (conf_v == conf_tot),
+        "passed": (conf_v == conf_tot and open_v == open_tot),
         "confirmed": {"total": conf_tot, "verdict_match": conf_v, "reason_match": conf_r},
         "open": {"total": open_tot, "verdict_match": open_v, "reason_match": open_r},
         "reason_diffs": reason_diffs,
     }
 
 
-def run_g_2b_mut(log_path: Path) -> Dict[str, Any]:
+def run_g_2b_mut(repo: Path, commit_sha: str, log_path: Path) -> Dict[str, Any]:
     p1 = subprocess.run(
-        ["python3", str(REPO_ROOT / "tests" / "adversarial" / "run_stage2b_mutations.py")],
-        capture_output=True, text=True, timeout=180,
+        [
+            "python3", str(REPO_ROOT / "tests" / "adversarial" / "run_stage2b_mutations.py"),
+            "--repo", str(repo), "--commit", commit_sha,
+        ],
+        capture_output=True, text=True, timeout=240,
     )
-    p2 = subprocess.run(
-        ["python3", str(REPO_ROOT / "tests" / "adversarial" / "run_task25_survivors.py")],
-        capture_output=True, text=True, timeout=60,
-    )
-    log_path.write_text("=== BASE 35-MUTANT CAMPAIGN ===\n" + p1.stdout + "\n=== TASK-25 SURVIVORS ===\n" + p2.stdout, encoding="utf-8")
-    killed_base = 0
-    preexist = 0
+    log_path.write_text(p1.stdout + "\n" + p1.stderr, encoding="utf-8")
+    killed = survived = preexist = unverif = 0
     for line in p1.stdout.splitlines():
         if line.startswith("KILLED"):
-            killed_base = int(line.split(":")[1].strip())
+            killed = int(line.split(":")[1].strip())
+        elif line.startswith("SURVIVED"):
+            survived = int(line.split(":")[1].strip())
         elif line.startswith("PREEXISTING_DEFECT_IN_IUT"):
-            preexist = int(line.split(":")[1].strip().split()[0])
-    killed_surv = 0
-    for line in p2.stdout.splitlines():
-        if line.startswith("TASK-25 Survivor Resolution:"):
-            killed_surv = int(line.split(":")[1].strip().split("/")[0])
-    total_killed = killed_base + killed_surv
+            preexist = int(line.split(":")[1].strip())
+        elif line.startswith("UNVERIFIABLE"):
+            unverif = int(line.split(":")[1].strip())
     return {
         "gate": "G-2B-MUT",
-        "passed": (total_killed == 35 and preexist == 0),
+        "passed": (killed == 35 and survived == 0 and preexist == 0 and unverif == 0),
         "total_mutants": 35,
-        "killed": total_killed,
-        "survived": 35 - total_killed - preexist,
+        "killed": killed,
+        "survived": survived,
         "preexisting_defect_in_iut": preexist,
-        "unverifiable": 0,
-        "post_fix_reinjection_ready": ["M12_SKIP_CORE_V1_EMPTY_HIST", "M13_ALLOW_MISSING_HEADER_FIELDS"],
+        "unverifiable": unverif,
     }
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="TASK-31 Automated 5-Gate Acceptance Runner")
+    ap = argparse.ArgumentParser(description="TASK-31/36 Automated 5-Gate Acceptance Runner")
     ap.add_argument("--repo", type=Path, default=DEFAULT_KAGERO_REPO)
     ap.add_argument("--commit", type=str, default="9a94a0a")
     ap.add_argument("--out-dir", type=Path, default=Path("/tmp/kagero_acceptance_gates"))
@@ -323,12 +321,12 @@ def main() -> int:
             raise SystemExit(2)
 
         g2b_nat = run_g_2b_nat(bin_2b, td, args.out_dir / "gate_g_2b_nat.log")
-        g2b_json = run_g_2b_json(args.out_dir / "gate_g_2b_json.log")
+        g2b_json = run_g_2b_json(args.repo, commit_sha, args.out_dir / "gate_g_2b_json.log")
         g2b_adv = run_g_2b_adv(bin_2b, td, args.out_dir / "gate_g_2b_adv.log")
         g2b_mut = (
             {"gate": "G-2B-MUT", "passed": False, "skipped": True}
             if args.skip_mutants
-            else run_g_2b_mut(args.out_dir / "gate_g_2b_mut.log")
+            else run_g_2b_mut(args.repo, commit_sha, args.out_dir / "gate_g_2b_mut.log")
         )
 
     gates = [g2a, g2b_nat, g2b_json, g2b_adv, g2b_mut]

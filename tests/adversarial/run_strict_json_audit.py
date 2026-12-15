@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 """
-TASK-26: Comprehensive Strict JSON Adversarial Audit against Kagero Stage 2B (9a94a0a).
-ZERO adapter, ZERO repair. Hermetically extracts src/proof from fixed commit 9a94a0a.
-Covers:
-  1. Individual omission of EVERY required field (root, ruleset, dag, node, edge)
-  2. Explicit `null` injection on EVERY non-nullable field
-  3. Type mismatches (string/int/float/bool/array/object swaps)
-  4. Duplicate keys at every JSON nesting level (root, ruleset, dag, node, edge)
-  5. Unknown fields at every JSON nesting level (additionalProperties: false)
-  6. Boundary values & syntax hostility (u32 overflow, negative, leading zero, float, depth>64, control char, trailing garbage)
-  7. Implicit defaulting audit (defender_hand_mode, claim_scope, initial_history_moves, path_dependent)
+TASK-26 / TASK-36: Comprehensive Strict JSON Adversarial Audit (69 cases, zero adapter, ASan/UBSan).
+Accepts --commit <SHA> and hermetically extracts src/proof via `git archive`.
 """
 
 from __future__ import annotations
 
+import argparse
 import copy
 import json
 import subprocess
@@ -50,15 +43,15 @@ VALID_BASE: Dict[str, Any] = {
 }
 
 
-def extract_and_build(td: Path) -> Path:
-    base = td / "base_9a94a0a"
+def extract_and_build(td: Path, repo: Path, commit: str) -> Path:
+    base = td / f"base_{commit[:8]}"
     base.mkdir(parents=True, exist_ok=True)
     tar_p = subprocess.run(
-        ["git", "-C", "/Users/ataka/kagero-tsume", "archive", "9a94a0a", "src/proof"],
+        ["git", "-C", str(repo), "archive", commit, "src/proof"],
         capture_output=True, check=True,
     )
     subprocess.run(["tar", "-xf", "-", "-C", str(base)], input=tar_p.stdout, check=True)
-    out_bin = td / "bin_9a94a0a"
+    out_bin = td / "bin_iut"
     subprocess.run(
         [
             "clang++", "-std=c++20", "-O0", "-fsanitize=address,undefined",
@@ -74,13 +67,11 @@ def extract_and_build(td: Path) -> Path:
 
 
 def build_cases() -> List[Tuple[str, str, str, str, str]]:
-    """Returns list of (case_id, category, raw_json, exp_status, exp_failure_kind)."""
     cases: List[Tuple[str, str, str, str, str]] = []
 
     def add_obj(cid: str, cat: str, obj: Dict[str, Any], st: str = "INVALID", fk: str = "MALFORMED_HEADER_OR_SFEN") -> None:
         cases.append((cid, cat, json.dumps(obj, ensure_ascii=False), st, fk))
 
-    # Sanity baseline
     add_obj("SJ-BASE-00", "baseline", copy.deepcopy(VALID_BASE), "VALID", "NONE")
 
     # 1. Individual omission of EVERY required field (23 fields)
@@ -110,7 +101,7 @@ def build_cases() -> List[Tuple[str, str, str, str, str]]:
         del o["dag"]["nodes"][0]["edges"][0][k]
         add_obj(f"SJ-MISS-EDGE-{k}", "missing_field", o)
 
-    # 2. Explicit null injection on non-nullable fields (16 fields)
+    # 2. Explicit null injection (16 fields)
     for k in ["format_version", "certificate_kind", "ruleset", "initial_sfen",
               "initial_history_moves", "attacker", "claim", "claim_scope", "dag"]:
         o = copy.deepcopy(VALID_BASE)
@@ -147,7 +138,7 @@ def build_cases() -> List[Tuple[str, str, str, str, str]]:
         fn(o)
         add_obj(cid, "type_mismatch", o)
 
-    # 4. Duplicate keys at every level (5 raw JSON cases)
+    # 4. Duplicate keys (5 levels)
     base_s = json.dumps(VALID_BASE, ensure_ascii=False)
     cases.append(("SJ-DUP-ROOT", "duplicate_key", base_s.replace('"attacker": "black"', '"attacker": "black", "attacker": "white"'), "INVALID", "MALFORMED_HEADER_OR_SFEN"))
     cases.append(("SJ-DUP-RS", "duplicate_key", base_s.replace('"king_mode": "single_king"', '"king_mode": "single_king", "king_mode": "dual_king"'), "INVALID", "MALFORMED_HEADER_OR_SFEN"))
@@ -155,7 +146,7 @@ def build_cases() -> List[Tuple[str, str, str, str, str]]:
     cases.append(("SJ-DUP-NODE", "duplicate_key", base_s.replace('"path_dependent": false', '"path_dependent": false, "path_dependent": true', 1), "INVALID", "MALFORMED_HEADER_OR_SFEN"))
     cases.append(("SJ-DUP-EDGE", "duplicate_key", base_s.replace('"child": 1', '"child": 1, "child": 0'), "INVALID", "MALFORMED_HEADER_OR_SFEN"))
 
-    # 5. Unknown fields at every level (5 cases)
+    # 5. Unknown fields (5 levels)
     o = copy.deepcopy(VALID_BASE); o["extra_root"] = 1; add_obj("SJ-UNK-ROOT", "unknown_field", o)
     o = copy.deepcopy(VALID_BASE); o["ruleset"]["extra_rs"] = 1; add_obj("SJ-UNK-RS", "unknown_field", o)
     o = copy.deepcopy(VALID_BASE); o["dag"]["extra_dag"] = 1; add_obj("SJ-UNK-DAG", "unknown_field", o)
@@ -177,12 +168,18 @@ def build_cases() -> List[Tuple[str, str, str, str, str]]:
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", type=Path, default=Path("/Users/ataka/kagero-tsume"))
+    ap.add_argument("--commit", type=str, default="9a94a0a")
+    args = ap.parse_args()
+
     with tempfile.TemporaryDirectory() as td_str:
         td = Path(td_str)
-        bin_p = extract_and_build(td)
+        bin_p = extract_and_build(td, args.repo, args.commit)
         cases = build_cases()
         cat_stats: Dict[str, List[int]] = {}
         failures: List[str] = []
+        asan_clean = True
 
         for cid, cat, raw, exp_st, exp_fk in cases:
             f = td / f"{cid}.json"
@@ -191,6 +188,8 @@ def main() -> int:
                 [str(bin_p), str(f), "-", "-", "0", "0", "0", "internal"],
                 capture_output=True, text=True, timeout=15,
             )
+            if "AddressSanitizer" in p.stderr or "UndefinedBehaviorSanitizer" in p.stderr:
+                asan_clean = False
             res = json.loads(p.stdout.strip()) if p.stdout.strip() else {"status": "CRASH", "failure_kind": "CRASH"}
             st_ok = (res["status"] == exp_st)
             fk_ok = (res["failure_kind"] == exp_fk)
@@ -206,7 +205,7 @@ def main() -> int:
         tot = sum(v[0] for v in cat_stats.values())
         v_ok = sum(v[1] for v in cat_stats.values())
         r_ok = sum(v[2] for v in cat_stats.values())
-        print("=== TASK-26: Comprehensive Strict JSON Adversarial Audit (9a94a0a, ASan/UBSan) ===")
+        print(f"=== TASK-26/36: Comprehensive Strict JSON Adversarial Audit ({args.commit[:7]}, ASan/UBSan={'CLEAN' if asan_clean else 'ERROR'}) ===")
         for cat, (n, vo, ro) in cat_stats.items():
             print(f"  {cat:18} : total={n:2d}  verdict_match={vo:2d}/{n:2d}  reason_match={ro:2d}/{n:2d}")
         print(f"  TOTAL              : total={tot:2d}  verdict_match={v_ok:2d}/{tot:2d}  reason_match={r_ok:2d}/{tot:2d}")

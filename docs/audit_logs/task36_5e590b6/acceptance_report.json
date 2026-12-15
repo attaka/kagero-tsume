@@ -1,0 +1,65 @@
+{
+  "schema_version": "kagero.acceptance_gates.v1",
+  "timestamp_utc": "2026-12-15T22:01:29.835181+00:00",
+  "target_commit": "5e590b683ff50397d46227723490590c643604e2",
+  "isolation_mode": "git_archive_hermetic",
+  "overall_recommendation": "REJECT",
+  "final_authority": "GMN-00",
+  "gates": [
+    {
+      "gate": "G-2A",
+      "passed": true,
+      "compile_ok": true,
+      "exit_code": 0,
+      "pass_count": 33,
+      "fail_count": 0,
+      "total": 33,
+      "asan_ubsan_clean": true
+    },
+    {
+      "gate": "G-2B-NAT",
+      "passed": true,
+      "total": 11,
+      "verdict_match": 11,
+      "reason_match": 11,
+      "mismatches": []
+    },
+    {
+      "gate": "G-2B-JSON",
+      "passed": false,
+      "total": 69,
+      "verdict_match": 68,
+      "reason_match": 67
+    },
+    {
+      "gate": "G-2B-ADV",
+      "passed": true,
+      "confirmed": {
+        "total": 61,
+        "verdict_match": 61,
+        "reason_match": 60
+      },
+      "open": {
+        "total": 0,
+        "verdict_match": 0,
+        "reason_match": 0
+      },
+      "reason_diffs": [
+        {
+          "case_id": "ADV-08D",
+          "got": "MALFORMED_HEADER_OR_SFEN",
+          "exp": "BOUND_VIOLATION"
+        }
+      ]
+    },
+    {
+      "gate": "G-2B-MUT",
+      "passed": true,
+      "total_mutants": 35,
+      "killed": 35,
+      "survived": 0,
+      "preexisting_defect_in_iut": 0,
+      "unverifiable": 0
+    }
+  ]
+}

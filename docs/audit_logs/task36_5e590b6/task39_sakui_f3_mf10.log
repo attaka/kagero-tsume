@@ -1,0 +1,13 @@
+=== TASK-34: Executable Sakui/Completeness Prototype Audit (F3-01..10 & MF-01..10) ===
+F3-01  [abstract+shogi              ] | REF=INVALID/MISSING_MIDLINE_COOK_PROOF                 | MF-01: VALID/NONE                     | KILLED
+F3-02  [real_shogi(z206-type)       ] | REF=INVALID/INSUFFICIENT_COOK_LOWER_BOUND              | MF-02: VALID/NONE                     | KILLED
+F3-03  [real_shogi(CE-SHOGI-01)     ] | REF=INVALID/FINAL_MOVE_NON_UNIQUE                      | MF-03: VALID/NONE                     | KILLED
+F3-04  [abstract(varCookGame)       ] | REF=INVALID/VARIATION_DEFECT                           | MF-04: VALID/NONE                     | KILLED
+F3-05  [real_shogi(SAKUI-LEFTOVER-01)] | REF=INVALID/LEFTOVER_PIECES_PRESENT                    | MF-05: VALID/NONE                     | KILLED
+F3-06  [abstract+shogi(equal-var)   ] | REF=INVALID/REPRESENTATIVE_CONFLATED_WITH_UNIQUENESS   | MF-06: VALID/NONE                     | KILLED
+F3-07  [abstract+shogi              ] | REF=INVALID/EMPTY_SAKUI_SET_FABRICATED_REP             | MF-07: INVALID/REPRESENTATIVE_CONFLATED_WITH_UNIQUENESS | KILLED
+F3-08  [real_shogi(z038/CE01)       ] | REF=INVALID/PLY_METRIC_CONFLATION                      | MF-08: VALID/NONE                     | KILLED
+F3-09  [abstract                    ] | REF=INVALID/LAYER_CONFLATION                           | MF-09: VALID/NONE                     | KILLED
+F3-10  [real_shogi(layer-isolation) ] | REF=VALID/NONE                                       | MF-10: INVALID/LAYER2_LEAKED_TO_LAYER0  | KILLED
+
+SUMMARY: F3 Prototype REF-PASS = 10/10 | MF Mutants KILLED = 10/10

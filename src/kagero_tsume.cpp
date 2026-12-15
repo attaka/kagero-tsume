@@ -578,16 +578,27 @@ struct Position {
     bool parse_sfen(const std::string& sfen) {
         clear();
         std::istringstream iss(sfen);
-        std::string board_str;
-        std::string side_str("b");
-        std::string hand_str("-");
-        if (!(iss >> board_str)) return false;
-        std::string tok;
-        if (iss >> tok) side_str = tok;
-        if (iss >> tok) hand_str = tok;
+        std::string board_str, side_str, hand_str;
+        if (!(iss >> board_str >> side_str >> hand_str)) return false;
+        std::string ply_str, extra_tok;
+        if (iss >> ply_str) {
+            // Optional 4th token: positive integer move number
+            if (ply_str.empty()) return false;
+            for (char ch : ply_str) {
+                if (ch < '0' || ch > '9') return false;
+            }
+            try {
+                long long mv = std::stoll(ply_str);
+                if (mv < 1) return false;
+            } catch (...) {
+                return false;
+            }
+            if (iss >> extra_tok) return false; // Reject unexpected 5th+ tokens
+        }
 
         int x = 0, y = 0;
         bool promo = false;
+        bool prev_digit = false;
         int king_cnt[2] = {0, 0};
         bool pawn_on_file[2][9] = {};
         for (char ch : board_str) {
@@ -595,12 +606,16 @@ struct Position {
                 if (x != 9 || promo) return false;
                 x = 0;
                 y++;
+                prev_digit = false;
             } else if (ch >= '1' && ch <= '9') {
-                if (promo) return false;
+                if (promo || prev_digit) return false; // Reject consecutive empty-square digits
                 x += (ch - '0');
+                if (x > 9) return false;
+                prev_digit = true;
             } else if (ch == '+') {
                 if (promo) return false;
                 promo = true;
+                prev_digit = false;
             } else {
                 if (x >= 9 || y >= 9) return false;
                 Color c = (ch >= 'A' && ch <= 'Z') ? BLACK : WHITE;
@@ -635,9 +650,11 @@ struct Position {
                 put_piece(make_sq(x, y), make_piece(c, pt));
                 x++;
                 promo = false;
+                prev_digit = false;
             }
         }
         if (y != 8 || x != 9 || promo) return false;
+        // Tsume-shogi allows single-king (BLACK king omitted); general shogi has both kings.
         if (king_cnt[WHITE] != 1 || king_cnt[BLACK] > 1) return false;
 
         if (side_str == "w" || side_str == "W") side = WHITE;
@@ -646,15 +663,21 @@ struct Position {
         if (side == WHITE) board_hash ^= zobrist().side;
 
         int explicit_white_hand[9] = {};
+        bool seen_hand[2][9] = {};
         if (hand_str != "-") {
             int count = 0;
+            bool has_digits = false;
             for (char ch : hand_str) {
                 if (ch >= '0' && ch <= '9') {
+                    if (!has_digits && ch == '0') return false; // Reject leading zero / "0P"
+                    has_digits = true;
                     count = count * 10 + (ch - '0');
                     if (count > 18) return false;
                 } else {
-                    int n = (count == 0) ? 1 : count;
+                    if (has_digits && count < 2) return false; // Reject "1P"
+                    int n = has_digits ? count : 1;
                     count = 0;
+                    has_digits = false;
                     Color c = (ch >= 'A' && ch <= 'Z') ? BLACK : WHITE;
                     char u = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
                     PieceType pt = PT_NONE;
@@ -668,6 +691,8 @@ struct Position {
                         case 'R': pt = ROOK; break;
                         default: return false;
                     }
+                    if (seen_hand[c][pt]) return false; // Reject duplicate piece types in hand
+                    seen_hand[c][pt] = true;
                     if (c == BLACK) {
                         if (hand_count(hand[BLACK], pt) + n > TOTAL_PIECES[pt]) return false;
                         hand[BLACK] = hand_add(hand[BLACK], pt, n);
@@ -676,7 +701,7 @@ struct Position {
                     }
                 }
             }
-            if (count != 0) return false;
+            if (has_digits) return false;
         }
         for (int pt = PAWN; pt <= ROOK; ++pt) {
             int used = board_pt_count[pt] + hand_count(hand[BLACK], static_cast<PieceType>(pt)) + explicit_white_hand[pt];
@@ -685,6 +710,94 @@ struct Position {
         hand[WHITE] = compute_white_hand();
         if (in_check(opp(side))) return false; // non-mover king cannot already be in check
         return king_sq[WHITE] != SQ_NONE;
+    }
+
+    // Parse and validate a single USI move string (e.g., "2b2a+", "G*2b") and apply it if legal.
+    bool parse_and_apply_usi_move(const std::string& usi) {
+        if (usi.size() < 4 || usi.size() > 5) return false;
+        const Color us = side;
+        const Color them = opp(us);
+        auto parse_sq = [](char f, char r) -> Square {
+            if (f < '1' || f > '9' || r < 'a' || r > 'i') return SQ_NONE;
+            int x = 9 - (f - '0');
+            int y = r - 'a';
+            return make_sq(x, y);
+        };
+
+        if (usi[1] == '*') {
+            if (usi.size() != 4) return false;
+            PieceType pt = PT_NONE;
+            switch (usi[0]) {
+                case 'P': pt = PAWN; break;
+                case 'L': pt = LANCE; break;
+                case 'N': pt = KNIGHT; break;
+                case 'S': pt = SILVER; break;
+                case 'G': pt = GOLD; break;
+                case 'B': pt = BISHOP; break;
+                case 'R': pt = ROOK; break;
+                default: return false;
+            }
+            Square to = parse_sq(usi[2], usi[3]);
+            if (to == SQ_NONE || board[to] != EMPTY) return false;
+            if (hand_count(hand[us], pt) == 0) return false;
+            int ty = sq_y(to);
+            if (pt == PAWN || pt == LANCE) {
+                if ((us == BLACK && ty == 0) || (us == WHITE && ty == 8)) return false;
+            } else if (pt == KNIGHT) {
+                if ((us == BLACK && ty <= 1) || (us == WHITE && ty >= 7)) return false;
+            }
+            if (pt == PAWN) {
+                int tx = sq_x(to);
+                for (int y = 0; y < 9; ++y) {
+                    Piece p = board[make_sq(tx, y)];
+                    if (p != EMPTY && piece_color(p) == us && piece_type(p) == PAWN) return false; // nifu
+                }
+            }
+            Move m = Move::make_drop(pt, to);
+            do_move(m);
+            bool ok = true;
+            if (king_sq[us] != SQ_NONE && in_check(us)) ok = false;
+            if (ok && pt == PAWN && king_sq[them] != SQ_NONE && in_check(them) && !has_any_evasion(them)) {
+                ok = false; // uchifuzume
+            }
+            if (!ok) {
+                undo_move(m);
+                return false;
+            }
+            return true;
+        }
+
+        if (usi.size() == 5 && usi[4] != '+') return false;
+        bool promo = (usi.size() == 5);
+        Square from = parse_sq(usi[0], usi[1]);
+        Square to = parse_sq(usi[2], usi[3]);
+        if (from == SQ_NONE || to == SQ_NONE || from == to) return false;
+        Piece moved = board[from];
+        if (moved == EMPTY || piece_color(moved) != us) return false;
+        Piece cap = board[to];
+        if (cap != EMPTY && piece_color(cap) == us) return false;
+        PieceType pt = piece_type(moved);
+        PieceType cap_pt = (cap == EMPTY) ? PT_NONE : piece_type(cap);
+
+        // Verify move geometry via piece_attacks_sq
+        if (!piece_attacks_sq(us, pt, from, to)) return false;
+
+        int fy = sq_y(from), ty = sq_y(to);
+        bool in_pzone = (us == BLACK) ? (fy <= 2 || ty <= 2) : (fy >= 6 || ty >= 6);
+        if (promo) {
+            if (!can_promote(pt) || !in_pzone) return false;
+        } else {
+            if ((pt == PAWN || pt == LANCE) && ((us == BLACK && ty == 0) || (us == WHITE && ty == 8))) return false;
+            if (pt == KNIGHT && ((us == BLACK && ty <= 1) || (us == WHITE && ty >= 7))) return false;
+        }
+
+        Move m = Move::make_move(from, to, pt, cap_pt, promo);
+        do_move(m);
+        if (king_sq[us] != SQ_NONE && in_check(us)) {
+            undo_move(m);
+            return false;
+        }
+        return true;
     }
 
     void do_move(Move m) {
@@ -1918,6 +2031,13 @@ public:
     using Config = SolverConfig;
 
     explicit DfPnSolver(size_t tt_clusters = (1u << 17)) : tt_(tt_clusters) {}
+
+    void clear_tables() {
+        tt_.clear();
+        btt_.reset();
+        bdom_.reset();
+        for (auto& sh : bproof_shards_) sh.clear();
+    }
 
     bool test_bounded_proof_hand_regression(Position p_mate, Position p_nomate, int num_threads) {
         stats_ = SolveStats{};
@@ -8807,47 +8927,217 @@ inline int run_self_test(bool verbose_stats = false) {
     return (total_passed == total_cases) ? 0 : 1;
 }
 
-inline void run_usi() {
-    DfPnSolver solver(1u << 19);
+inline void run_usi_stream(std::istream& in, std::ostream& out) {
+    static const std::string STARTPOS_SFEN =
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
+
+    size_t tt_mb = 64;
+    int num_threads = 1;
+    bool need_reinit = false;
+    auto make_solver = [](size_t mb) {
+        size_t tt_bytes = std::max<size_t>(4, mb) * 1024ULL * 1024ULL;
+        size_t raw_clusters = tt_bytes / sizeof(TranspositionTable::TTCluster);
+        size_t tt_clusters = (1u << 14);
+        while ((tt_clusters << 1) <= raw_clusters) tt_clusters <<= 1;
+        return std::make_unique<DfPnSolver>(tt_clusters);
+    };
+
+    auto solver = make_solver(tt_mb);
     Position cur_pos;
+    bool has_valid_pos = false;
+
+    std::mutex out_mtx;
+    std::atomic<bool> stop_flag{false};
+    std::atomic<uint64_t> active_gen{0};
+    std::thread search_thread;
+
+    auto stop_and_join = [&](bool suppress_output) {
+        if (suppress_output) {
+            active_gen.fetch_add(1, std::memory_order_acq_rel);
+        }
+        stop_flag.store(true, std::memory_order_release);
+        if (search_thread.joinable()) {
+            search_thread.join();
+        }
+    };
+
     std::string line;
-    while (std::getline(std::cin, line)) {
+    while (std::getline(in, line)) {
         std::istringstream iss(line);
         std::string cmd;
-        iss >> cmd;
+        if (!(iss >> cmd)) continue;
         if (cmd == "usi") {
-            std::cout << "id name Kagero-Tsume 0.3\n"
-                      << "id author Kagero\n"
-                      << "usiok\n" << std::flush;
-        } else if (cmd == "isready") {
-            std::cout << "readyok\n" << std::flush;
-        } else if (cmd == "position") {
-            std::string sub;
-            iss >> sub;
-            if (sub == "sfen") {
-                std::string b, s, h, ply;
-                iss >> b >> s >> h;
-                if (iss >> ply && ply != "moves") {
+            std::lock_guard<std::mutex> lk(out_mtx);
+            out << "id name Kagero-Tsume 0.6.3\n"
+                << "id author Kagero\n"
+                << "option name USI_Hash type spin default 64 min 4 max 4096\n"
+                << "option name Threads type spin default 1 min 1 max 32\n"
+                << "usiok\n" << std::flush;
+        } else if (cmd == "setoption") {
+            stop_and_join(true);
+            std::string tok, name, val;
+            while (iss >> tok) {
+                if (tok == "name") {
+                    iss >> name;
+                } else if (tok == "value") {
+                    iss >> val;
                 }
-                cur_pos.parse_sfen(b + " " + s + " " + h);
+            }
+            try {
+                if (name == "USI_Hash" && !val.empty()) {
+                    size_t v = std::max<size_t>(4, std::min<size_t>(4096, std::stoull(val)));
+                    if (v != tt_mb) { tt_mb = v; need_reinit = true; }
+                } else if (name == "Threads" && !val.empty()) {
+                    num_threads = std::max(1, std::min(32, std::stoi(val)));
+                }
+            } catch (...) {
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "info string invalid setoption value\n" << std::flush;
+            }
+        } else if (cmd == "isready") {
+            stop_and_join(true);
+            if (need_reinit) {
+                solver = make_solver(tt_mb);
+                need_reinit = false;
+            }
+            std::lock_guard<std::mutex> lk(out_mtx);
+            out << "readyok\n" << std::flush;
+        } else if (cmd == "usinewgame") {
+            stop_and_join(true);
+            if (need_reinit) {
+                solver = make_solver(tt_mb);
+                need_reinit = false;
+            } else {
+                solver->clear_tables();
+            }
+            has_valid_pos = false;
+            cur_pos.clear();
+        } else if (cmd == "position") {
+            // Stop any running search and invalidate its generation before touching position
+            stop_and_join(true);
+            has_valid_pos = false;
+            std::string sub;
+            if (!(iss >> sub)) {
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "info string error: missing position subcommand\n" << std::flush;
+                continue;
+            }
+            Position tmp;
+            bool ok = false;
+            std::string next_tok;
+            if (sub == "startpos") {
+                ok = tmp.parse_sfen(STARTPOS_SFEN);
+                if (ok) iss >> next_tok;
+            } else if (sub == "sfen") {
+                std::string b, s, h;
+                if (iss >> b >> s >> h) {
+                    std::string maybe_ply;
+                    if (iss >> maybe_ply) {
+                        if (maybe_ply == "moves") {
+                            ok = tmp.parse_sfen(b + " " + s + " " + h);
+                            next_tok = "moves";
+                        } else {
+                            ok = tmp.parse_sfen(b + " " + s + " " + h + " " + maybe_ply);
+                            if (ok) iss >> next_tok;
+                        }
+                    } else {
+                        ok = tmp.parse_sfen(b + " " + s + " " + h);
+                    }
+                }
+            }
+            if (ok && !next_tok.empty()) {
+                if (next_tok != "moves") {
+                    ok = false;
+                } else {
+                    std::string mv;
+                    while (iss >> mv) {
+                        if (!tmp.parse_and_apply_usi_move(mv)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (ok) {
+                cur_pos = tmp;
+                has_valid_pos = true;
+            } else {
+                cur_pos.clear();
+                has_valid_pos = false;
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "info string error: invalid position or illegal move\n" << std::flush;
             }
         } else if (cmd == "go") {
+            stop_and_join(true);
+            if (!has_valid_pos) {
+                std::lock_guard<std::mutex> lk(out_mtx);
+                out << "info string error: no valid position\n"
+                    << "checkmate timeout\n" << std::flush;
+                continue;
+            }
             DfPnSolver::Config cfg;
             cfg.max_nodes = 10000000;
+            cfg.num_threads = num_threads;
             cfg.find_shortest = true;
             cfg.verify_proof = true;
-            auto res = solver.solve(cur_pos, cfg);
-            if (res.verdict == Verdict::MATE && res.verified) {
-                std::cout << "checkmate " << format_pv_usi(res.pv) << "\n" << std::flush;
-            } else if (res.verdict == Verdict::NO_MATE) {
-                std::cout << "checkmate nomate\n" << std::flush;
-            } else {
-                std::cout << "checkmate timeout\n" << std::flush;
+            cfg.max_time_ms = 0.0;
+
+            std::string tok;
+            while (iss >> tok) {
+                if (tok == "mate") {
+                    std::string mt;
+                    if (iss >> mt) {
+                        if (mt == "infinite") {
+                            cfg.max_time_ms = 0.0;
+                            cfg.max_nodes = 100000000ULL;
+                        } else {
+                            try {
+                                double ms = std::stod(mt);
+                                if (ms > 0.0) cfg.max_time_ms = ms;
+                            } catch (...) {}
+                        }
+                    }
+                } else if (tok == "nodes") {
+                    std::string nt;
+                    if (iss >> nt) {
+                        try { cfg.max_nodes = std::max<uint64_t>(1, std::stoull(nt)); } catch (...) {}
+                    }
+                }
             }
+
+            stop_flag.store(false, std::memory_order_release);
+            cfg.external_stop = &stop_flag;
+            const uint64_t my_gen = active_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+            Position pos_copy = cur_pos;
+            DfPnSolver* solver_ptr = solver.get();
+
+            search_thread = std::thread([solver_ptr, pos_copy, cfg, my_gen, &active_gen, &out_mtx, &out]() {
+                auto res = solver_ptr->solve(pos_copy, cfg);
+                std::lock_guard<std::mutex> lk(out_mtx);
+                if (active_gen.load(std::memory_order_acquire) != my_gen) {
+                    return; // Superseded by new position / usinewgame / quit
+                }
+                if (res.verdict == Verdict::MATE && res.verified) {
+                    out << "checkmate " << format_pv_usi(res.pv) << "\n" << std::flush;
+                } else if (res.verdict == Verdict::NO_MATE) {
+                    out << "checkmate nomate\n" << std::flush;
+                } else {
+                    out << "checkmate timeout\n" << std::flush;
+                }
+            });
+        } else if (cmd == "stop") {
+            // Signal stop and wait for the running search to emit its checkmate response
+            stop_and_join(false);
         } else if (cmd == "quit") {
+            stop_and_join(true);
             break;
         }
     }
+    stop_and_join(true);
+}
+
+inline void run_usi() {
+    run_usi_stream(std::cin, std::cout);
 }
 
 } // namespace kagero

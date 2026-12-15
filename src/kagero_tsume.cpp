@@ -4019,6 +4019,7 @@ private:
                 c_dn[i] = 0;
                 c_path_dep[i] = 1;
                 any_path_dep = true;
+                stats_.loop_cuts++;
             } else {
                 auto lr = tt_.probe(c_hash[i], c_hand[i]);
                 if (lr.found) {
@@ -4447,8 +4448,9 @@ private:
         const bool is_or = (pos.side == BLACK);
         if (plies_left <= 0) {
             if (is_or) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
-            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none(), pos.hand[BLACK]}
-                                              : BoundedOutcome{0, INF_PN, Move::none(), HAND_EMPTY};
+            if (pos.has_any_evasion(WHITE)) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
+            Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
+            return {0, INF_PN, Move::none(), ph};
         }
 
         const uint64_t bhash = pos.board_hash;
@@ -4816,6 +4818,9 @@ private:
             stats_.tt_hits += ws.s.tt_hits;
             stats_.mate1_hits += ws.s.mate1_hits;
             stats_.mudaai_skips += ws.s.mudaai_skips;
+            stats_.staged_inter_nodes += ws.s.staged_inter_nodes;
+            stats_.staged_inter_opened += ws.s.staged_inter_opened;
+            stats_.staged_inter_total += ws.s.staged_inter_total;
         }
         if (!solved) {
             AbortReason sr = static_cast<AbortReason>(ctrl.abort_reason.load(std::memory_order_relaxed));
@@ -4862,8 +4867,9 @@ private:
         const bool is_or = (pos.side == BLACK);
         if (plies_left <= 0) {
             if (is_or) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
-            return pos.has_any_evasion(WHITE) ? BoundedOutcome{INF_PN, 0, Move::none(), pos.hand[BLACK]}
-                                              : BoundedOutcome{0, INF_PN, Move::none(), HAND_EMPTY};
+            if (pos.has_any_evasion(WHITE)) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
+            Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
+            return {0, INF_PN, Move::none(), ph};
         }
 
         const uint64_t bhash = pos.board_hash;

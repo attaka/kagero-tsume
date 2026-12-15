@@ -5529,29 +5529,21 @@ private:
 
             Eval best_ev;
             bool have_best = false;
-            auto descend_from_best = [&]() {
+            auto descend_from_best = [&](int init_lb) {
                 int best_len = static_cast<int>(best_ev.pv.size());
                 int cur_sur = compute_pv_surplus_count(root, best_ev.pv);
                 if (cur_sur > 0) {
                     s1.max_nodes_ = std::max(s1.nodes_ + 1000, (max_nodes * 3) / 4);
                     s1.max_ms_ = max_ms * 0.75;
                 }
-                int lb = -1;
-                int improvements = 0;
+                int lb = init_lb;
                 while (best_len > 1 && best_len - 2 > lb) {
                     int d = best_len - 2;
-                    if (improvements >= 1 && best_len - lb > 8) {
-                        d = lb + ((best_len - lb) / 2);
-                        if ((d & 1) == 0) --d;
-                        if (d < lb + 2) d = lb + 2;
-                        if (d > best_len - 2) d = best_len - 2;
-                    }
                     Eval cand;
                     int r = try_depth(d, cand);
                     if (r == 1) {
                         best_ev = std::move(cand);
                         best_len = static_cast<int>(best_ev.pv.size());
-                        ++improvements;
                         cur_sur = compute_pv_surplus_count(root, best_ev.pv);
                         if (cur_sur == 0) {
                             s1.max_nodes_ = max_nodes;
@@ -5581,26 +5573,38 @@ private:
 
             if (r0 == 1) {
                 have_best = true;
-                descend_from_best();
+                descend_from_best(-1);
             } else if (r0 == 0) {
-                for (int d = start_depth + 2; d <= max_depth; d += 2) {
+                int lb = start_depth;
+                bool first_step = true;
+                while (lb + 2 <= max_depth) {
+                    int d = lb + 2;
+                    if (!first_step && max_depth - lb >= 6) {
+                        d = lb + ((max_depth - lb) / 2);
+                        if ((d & 1) == 0) --d;
+                        if (d < lb + 2) d = lb + 2;
+                        if (d > max_depth) d = max_depth;
+                    }
+                    first_step = false;
                     Eval cand;
                     int r = try_depth(d, cand);
                     if (r == 1) {
                         best_ev = std::move(cand);
                         have_best = true;
+                        if (d > lb + 2) descend_from_best(lb);
                         break;
-                    } else if (r == -1) {
+                    } else if (r == 0) {
+                        lb = d;
+                    } else {
                         break;
                     }
                 }
             } else if (start_depth < max_depth) {
-                // Incumbent probe was inconclusive: anchor at max_depth (guaranteed <= strict_plies) and descend.
                 Eval cand;
                 if (try_depth(max_depth, cand) == 1) {
                     best_ev = std::move(cand);
                     have_best = true;
-                    descend_from_best();
+                    descend_from_best(-1);
                 }
             }
 
@@ -5906,7 +5910,7 @@ private:
             path.push_back(dk);
             MoveList checks;
             pos.generate_checks(checks);
-            // 1. Collapsed capture on d.to()
+            // 1. Collapsed capture on d.to(): futile only if attacker still mates in <= l0 WITHOUT using the captured piece
             for (Move cap : checks) {
                 if (cap.is_drop() || cap.to() != d.to()) continue;
                 pos.do_move(cap);
@@ -5918,9 +5922,18 @@ private:
                     return true;
                 }
                 if (l0 >= 2) {
+                    PieceType cap_pt = unpromote_pt(cap.captured_pt());
+                    Hand saved_bh = pos.hand[BLACK];
+                    Hand saved_wh = pos.hand[WHITE];
+                    if (cap_pt != PT_NONE && hand_count(saved_bh, cap_pt) > 0) {
+                        pos.hand[BLACK] = hand_sub(saved_bh, cap_pt);
+                        pos.hand[WHITE] = hand_add(saved_wh, cap_pt);
+                    }
                     uint64_t ck = nominal_key(pos);
                     if (!path_contains(path, ck)) {
                         NominalOutcome sub = mid_nominal_and(pos, INF_PN - 1, INF_PN - 1, l0, path);
+                        pos.hand[BLACK] = saved_bh;
+                        pos.hand[WHITE] = saved_wh;
                         pos.undo_move(cap);
                         if (aborted_) { path.pop_back(); pos.undo_move(d); return false; }
                         if (sub.pn == 0) {
@@ -5931,6 +5944,8 @@ private:
                         }
                     } else {
                         rep_events_++;
+                        pos.hand[BLACK] = saved_bh;
+                        pos.hand[WHITE] = saved_wh;
                         pos.undo_move(cap);
                     }
                 } else {
@@ -6114,8 +6129,9 @@ private:
         NominalOutcome mid_nominal_inter_or(Position& pos, uint32_t th_pn, uint32_t th_dn,
                                             int plies_left, Move d, int l0,
                                             uint64_t parent_key0, std::vector<uint64_t>& path,
-                                            bool& out_futile) {
+                                            bool& out_futile, bool& out_strip_futile) {
             out_futile = false;
+            out_strip_futile = false;
             if (check_abort()) return {1, 1, 0, Move::none(), true};
             const uint64_t key0 = nominal_key(pos);
             const uint16_t upl = static_cast<uint16_t>(plies_left);
@@ -6139,8 +6155,10 @@ private:
                 pos.undo_move(m);
                 if (no_ev) {
                     ntt_store(key0, 1, 0, INF_PN, m, ST_PROVEN);
-                    if ((!m.is_drop() && m.to() == d.to()) || 2 <= l0) {
+                    bool is_cap = (!m.is_drop() && m.to() == d.to());
+                    if (is_cap || 2 <= l0) {
                         out_futile = true;
+                        if (is_cap) out_strip_futile = true;
                         note_futile(parent_key0, d, 0, path, rep0, und0);
                         return {0, INF_PN, 0, m, false};
                     }
@@ -6172,49 +6190,78 @@ private:
             }
 
             path.push_back(key0);
-            const size_t n = checks.size();
-            uint32_t c_pn[MoveList::CAP];
-            uint32_t c_dn[MoveList::CAP];
-            uint16_t c_pl[MoveList::CAP];
-            uint16_t c_budget[MoveList::CAP];
-            uint8_t c_is_cap[MoveList::CAP];
-            uint8_t c_pdep[MoveList::CAP];
+            constexpr size_t INTER_CAP = MoveList::CAP + 16;
+            Move c_move[INTER_CAP];
+            uint32_t c_pn[INTER_CAP];
+            uint32_t c_dn[INTER_CAP];
+            uint16_t c_pl[INTER_CAP];
+            uint16_t c_budget[INTER_CAP];
+            uint8_t c_strip[INTER_CAP];
+            uint8_t c_pdep[INTER_CAP];
 
+            const size_t nchecks = checks.size();
             Move hint = (norm_child_pl >= 2) ? lookup_hint_move(pos, std::max(norm_child_pl, cap_budget) + 1) : Move::none();
             bool has_prio = false;
-            for (size_t i = 0; i < n; ++i) {
+            for (size_t i = 0; i < nchecks; ++i) {
                 if ((!checks[i].is_drop() && checks[i].to() == d.to()) || (!hint.is_none() && checks[i] == hint)) {
                     has_prio = true;
                     break;
                 }
             }
 
-            for (size_t i = 0; i < n; ++i) {
-                c_pdep[i] = 0;
-                bool is_cap = (!checks[i].is_drop() && checks[i].to() == d.to());
-                c_is_cap[i] = is_cap ? 1 : 0;
-                uint16_t cb = static_cast<uint16_t>(is_cap ? std::max(norm_child_pl, cap_budget) : norm_child_pl);
-                c_budget[i] = cb;
-                c_pl[i] = cb;
-                uint64_t chash = pos.child_board_hash(checks[i]);
-                Hand chand = pos.child_black_hand(checks[i]);
+            size_t n = 0;
+            auto add_child = [&](Move m, uint16_t cb, bool strip_cap, bool prio) {
+                if (n >= INTER_CAP) return;
+                size_t idx = n++;
+                c_move[idx] = m;
+                c_budget[idx] = cb;
+                c_pl[idx] = cb;
+                c_strip[idx] = strip_cap ? 1 : 0;
+                c_pdep[idx] = 0;
+                uint64_t chash = pos.child_board_hash(m);
+                Hand chand = pos.child_black_hand(m);
+                if (strip_cap) {
+                    PieceType cap_pt = unpromote_pt(m.captured_pt());
+                    if (cap_pt != PT_NONE && hand_count(chand, cap_pt) > 0) {
+                        chand = hand_sub(chand, cap_pt);
+                    }
+                }
                 uint64_t ck = nominal_key(chash, chand, WHITE);
                 if (path_contains(path, ck)) {
                     rep_events_++;
-                    c_pn[i] = INF_PN; c_dn[i] = 0; c_pdep[i] = 1;
-                    continue;
+                    c_pn[idx] = INF_PN; c_dn[idx] = 0; c_pdep[idx] = 1;
+                    return;
                 }
                 NominalOutcome co;
                 if (ntt_probe(ck, cb, co)) {
-                    c_pn[i] = co.pn; c_dn[i] = co.dn; c_pl[i] = co.plies;
+                    c_pn[idx] = co.pn; c_dn[idx] = co.dn; c_pl[idx] = co.plies;
                 } else if (cb >= 4 && is_strictly_disproven(chash, chand)) {
-                    c_pn[i] = INF_PN; c_dn[i] = 0;
+                    c_pn[idx] = INF_PN; c_dn[idx] = 0;
                 } else {
-                    auto init = hint_solver_ ? hint_solver_->initial_pndn(pos, checks[i]) : std::pair<uint32_t, uint32_t>{1u, 1u};
-                    bool prio = is_cap || (checks[i] == hint);
-                    c_pn[i] = prio ? 1u : (has_prio ? init.first + 1u : init.first);
-                    c_dn[i] = init.second;
+                    auto init = hint_solver_ ? hint_solver_->initial_pndn(pos, m) : std::pair<uint32_t, uint32_t>{1u, 1u};
+                    c_pn[idx] = prio ? 1u : (has_prio ? init.first + 1u : init.first);
+                    c_dn[idx] = init.second;
                 }
+            };
+
+            const bool need_extra_strip = (cap_budget > norm_child_pl && cap_budget >= 2);
+            for (size_t i = 0; i < nchecks; ++i) {
+                bool is_cap = (!checks[i].is_drop() && checks[i].to() == d.to());
+                if (is_cap && need_extra_strip) {
+                    // Only add a separate stripped-hand futility child when l0 > norm_child_pl;
+                    // when l0 <= norm_child_pl, disproving the normal child dominates the stripped child.
+                    add_child(checks[i], static_cast<uint16_t>(cap_budget), true, true);
+                }
+                if (norm_child_pl >= 2) {
+                    bool prio = is_cap || (!hint.is_none() && checks[i] == hint);
+                    add_child(checks[i], static_cast<uint16_t>(norm_child_pl), false, prio);
+                }
+            }
+
+            if (n == 0) {
+                path.pop_back();
+                ntt_store(key0, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                return {INF_PN, 0, upl, Move::none(), false};
             }
 
             while (!aborted_) {
@@ -6224,23 +6271,73 @@ private:
 
                 if (cur_pn == 0) {
                     uint16_t ch_pl = c_pl[best_idx];
-                    path.pop_back();
-                    if (c_is_cap[best_idx] && static_cast<int>(ch_pl) <= l0) {
+                    Move best_m = c_move[best_idx];
+                    if (c_strip[best_idx]) {
+                        path.pop_back();
                         out_futile = true;
+                        out_strip_futile = true;
                         note_futile(parent_key0, d, static_cast<int>(ch_pl), path, rep0, und0);
                         if (static_cast<int>(ch_pl) <= norm_child_pl) {
-                            ntt_store(key0, static_cast<uint16_t>(ch_pl + 1), 0, INF_PN, checks[best_idx], ST_PROVEN);
+                            ntt_store(key0, static_cast<uint16_t>(ch_pl + 1), 0, INF_PN, best_m, ST_PROVEN);
                         }
-                        return {0, INF_PN, 0, checks[best_idx], false};
+                        return {0, INF_PN, 0, best_m, false};
                     }
                     uint16_t proven_pl = static_cast<uint16_t>(ch_pl + 1);
-                    ntt_store(key0, proven_pl, 0, INF_PN, checks[best_idx], ST_PROVEN);
                     if (static_cast<int>(proven_pl) + 1 <= l0) {
+                        ntt_store(key0, proven_pl, 0, INF_PN, best_m, ST_PROVEN);
+                        path.pop_back();
                         out_futile = true;
                         note_futile(parent_key0, d, static_cast<int>(proven_pl) + 1, path, rep0, und0);
-                        return {0, INF_PN, 0, checks[best_idx], false};
+                        return {0, INF_PN, 0, best_m, false};
                     }
-                    return {0, INF_PN, proven_pl, checks[best_idx], false};
+                    // Borderline collapsed capture when l0 <= norm_child_pl (ch_pl == l0 or l0 - 1):
+                    // test stripped-hand futility within parent thresholds.
+                    if (!best_m.is_drop() && best_m.to() == d.to() && static_cast<int>(ch_pl) <= l0 && l0 >= 2) {
+                        pos.do_move(best_m);
+                        PieceType cap_pt = unpromote_pt(best_m.captured_pt());
+                        Hand saved_bh = pos.hand[BLACK];
+                        Hand saved_wh = pos.hand[WHITE];
+                        if (cap_pt != PT_NONE && hand_count(saved_bh, cap_pt) > 0) {
+                            pos.hand[BLACK] = hand_sub(saved_bh, cap_pt);
+                            pos.hand[WHITE] = hand_add(saved_wh, cap_pt);
+                        }
+                        uint64_t ck_wo = nominal_key(pos);
+                        bool is_stripped_futile = false;
+                        bool strip_suspended = false;
+                        NominalOutcome sub_wo{INF_PN, 0, static_cast<uint16_t>(l0), Move::none(), false};
+                        int stripped_bound = static_cast<int>(ch_pl);
+                        if (!path_contains(path, ck_wo)) {
+                            sub_wo = mid_nominal_and(pos, th_pn, th_dn, l0, path);
+                            if (!aborted_) {
+                                if (sub_wo.pn == 0) {
+                                    is_stripped_futile = true;
+                                    stripped_bound = static_cast<int>(sub_wo.plies);
+                                } else if (sub_wo.dn > 0) {
+                                    strip_suspended = true;
+                                }
+                            }
+                        } else {
+                            rep_events_++;
+                        }
+                        pos.hand[BLACK] = saved_bh;
+                        pos.hand[WHITE] = saved_wh;
+                        pos.undo_move(best_m);
+                        if (aborted_) { path.pop_back(); return {1, 1, upl, Move::none(), true}; }
+                        if (is_stripped_futile) {
+                            path.pop_back();
+                            out_futile = true;
+                            out_strip_futile = true;
+                            note_futile(parent_key0, d, stripped_bound, path, rep0, und0);
+                            return {0, INF_PN, 0, best_m, false};
+                        }
+                        if (strip_suspended) {
+                            path.pop_back();
+                            return {sub_wo.pn, sub_wo.dn, upl, best_m, false};
+                        }
+                    }
+                    ntt_store(key0, proven_pl, 0, INF_PN, best_m, ST_PROVEN);
+                    path.pop_back();
+                    return {0, INF_PN, proven_pl, best_m, false};
                 }
                 if (cur_dn == 0) {
                     bool any_pdep = false;
@@ -6251,19 +6348,33 @@ private:
                 }
                 if (cur_pn >= th_pn || cur_dn >= th_dn) {
                     path.pop_back();
-                    if (!extra_cap_budget) {
-                        ntt_store(key0, upl, cur_pn, cur_dn, checks[best_idx], ST_WORKING);
+                    if (!extra_cap_budget && !c_strip[best_idx]) {
+                        ntt_store(key0, upl, cur_pn, cur_dn, c_move[best_idx], ST_WORKING);
                     }
-                    return {cur_pn, cur_dn, upl, checks[best_idx], false};
+                    return {cur_pn, cur_dn, upl, c_move[best_idx], false};
                 }
 
                 uint32_t next_th = (sc.min2 >= INF_PN) ? INF_PN : sat_add(sc.min2, std::max<uint32_t>(1u, sc.min2 >> 3));
                 uint32_t child_th_pn = std::min(th_pn, next_th);
                 uint32_t child_th_dn = (th_dn >= INF_PN) ? INF_PN : sat_add(th_dn - cur_dn, c_dn[best_idx]);
 
-                pos.do_move(checks[best_idx]);
+                Move bm = c_move[best_idx];
+                pos.do_move(bm);
+                Hand saved_bh = pos.hand[BLACK];
+                Hand saved_wh = pos.hand[WHITE];
+                if (c_strip[best_idx]) {
+                    PieceType cap_pt = unpromote_pt(bm.captured_pt());
+                    if (cap_pt != PT_NONE && hand_count(saved_bh, cap_pt) > 0) {
+                        pos.hand[BLACK] = hand_sub(saved_bh, cap_pt);
+                        pos.hand[WHITE] = hand_add(saved_wh, cap_pt);
+                    }
+                }
                 NominalOutcome ch = mid_nominal_and(pos, child_th_pn, child_th_dn, static_cast<int>(c_budget[best_idx]), path);
-                pos.undo_move(checks[best_idx]);
+                if (c_strip[best_idx]) {
+                    pos.hand[BLACK] = saved_bh;
+                    pos.hand[WHITE] = saved_wh;
+                }
+                pos.undo_move(bm);
 
                 c_pn[best_idx] = ch.pn;
                 c_dn[best_idx] = ch.dn;
@@ -6417,8 +6528,27 @@ private:
             uint8_t i_pdep[MoveList::CAP];
             uint8_t i_futile[MoveList::CAP];
 
+            const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
+            const Square wksq = pos.king_sq[WHITE];
+            const int wkx = sq_x(wksq), wky = sq_y(wksq);
+            int8_t instant_sq[81];
+            std::memset(instant_sq, -1, sizeof(instant_sq));
             for (Move d : inters) {
                 if (aborted_) { path.pop_back(); return {1, 1, upl, Move::none(), true}; }
+                if (hint_solver_ && single_king && d.is_drop()) {
+                    Square sq = d.to();
+                    if (std::max(std::abs(sq_x(sq) - wkx), std::abs(sq_y(sq) - wky)) == 1) {
+                        if (instant_sq[sq] < 0) {
+                            instant_sq[sq] = !hint_solver_->find_instant_mudaai_cap(pos, d).is_none() ? 1 : 0;
+                        }
+                        if (instant_sq[sq] == 1) {
+                            if (futility_oracle_ == nullptr) {
+                                note_futile(key0, d, 0, path, rep_events_, undecided_events_);
+                            }
+                            continue;
+                        }
+                    }
+                }
                 if (futility_oracle_ != nullptr) {
                     bool fut = futility_oracle_->check_futile_dfpn(pos, key0, d, l0, path);
                     if (futility_oracle_->aborted_) { aborted_ = true; path.pop_back(); return {1, 1, upl, Move::none(), true}; }
@@ -6502,17 +6632,37 @@ private:
                     uint32_t child_th_dn = std::min(th_dn, next_th);
 
                     bool is_fut = false;
-                    pos.do_move(active_inters[best_idx]);
+                    bool is_strip_fut = false;
+                    uint64_t iter_rep0 = rep_events_;
+                    uint64_t iter_und0 = undecided_events_;
+                    Move cur_d = active_inters[best_idx];
+                    pos.do_move(cur_d);
                     NominalOutcome ch = (futility_oracle_ == nullptr)
-                        ? mid_nominal_inter_or(pos, child_th_pn, child_th_dn, plies_left - 1, active_inters[best_idx], l0, key0, path, is_fut)
+                        ? mid_nominal_inter_or(pos, child_th_pn, child_th_dn, plies_left - 1, cur_d, l0, key0, path, is_fut, is_strip_fut)
                         : mid_nominal_or(pos, child_th_pn, child_th_dn, plies_left - 1, path);
-                    pos.undo_move(active_inters[best_idx]);
+                    pos.undo_move(cur_d);
 
                     i_pn[best_idx] = ch.pn;
                     i_dn[best_idx] = ch.dn;
                     i_pl[best_idx] = ch.plies;
                     i_pdep[best_idx] = ch.path_dep ? 1 : 0;
                     i_futile[best_idx] = is_fut ? 1 : 0;
+                    // Same-square drop futility propagation: if cur_d was proven futile via a stripped-hand
+                    // capture (independent of the dropped piece type), every other drop on cur_d.to() is futile.
+                    if (is_strip_fut && ch.pn == 0 && cur_d.is_drop() && futility_oracle_ == nullptr) {
+                        Square dsq = cur_d.to();
+                        for (size_t j = 0; j < ni; ++j) {
+                            if (j == best_idx || i_pn[j] == 0) continue;
+                            if (active_inters[j].is_drop() && active_inters[j].to() == dsq) {
+                                i_pn[j] = 0;
+                                i_dn[j] = INF_PN;
+                                i_pl[j] = 0;
+                                i_pdep[j] = 0;
+                                i_futile[j] = 1;
+                                note_futile(key0, active_inters[j], l0, path, iter_rep0, iter_und0);
+                            }
+                        }
+                    }
                 }
                 if (aborted_) { path.pop_back(); return {1, 1, upl, Move::none(), true}; }
                 for (size_t k = 0; k < ni; ++k) {
@@ -7261,13 +7411,24 @@ private:
             for (Move cap : checks) {
                 if (cap.is_drop() || cap.to() != d.to()) continue;
                 pos.do_move(cap);
+                PieceType cap_pt = unpromote_pt(cap.captured_pt());
+                Hand saved_bh = pos.hand[BLACK];
+                Hand saved_wh = pos.hand[WHITE];
+                if (cap_pt != PT_NONE && hand_count(saved_bh, cap_pt) > 0) {
+                    pos.hand[BLACK] = hand_sub(saved_bh, cap_pt);
+                    pos.hand[WHITE] = hand_add(saved_wh, cap_pt);
+                }
                 uint64_t ck = nominal_key(pos);
                 if (path_contains(path, ck)) {
                     rep_events_++;
+                    pos.hand[BLACK] = saved_bh;
+                    pos.hand[WHITE] = saved_wh;
                     pos.undo_move(cap);
                     continue;
                 }
                 Eval sub = search_excl_defender(pos, cap_budget, path);
+                pos.hand[BLACK] = saved_bh;
+                pos.hand[WHITE] = saved_wh;
                 pos.undo_move(cap);
                 if (aborted_) {
                     path.pop_back();
@@ -7350,7 +7511,7 @@ private:
             pos.generate_checks(checks);
 
             if (futility_oracle_ == nullptr) {
-                // 2. Collapsed test (0 plies): checking capture on d.to()
+                // 2. Collapsed test: checking capture on d.to() mating in <= cap_budget WITHOUT using the captured piece
                 int cap_budget = std::min(l0, plies_left);
                 for (Move cap : checks) {
                     if (cap.is_drop() || cap.to() != d.to()) continue;
@@ -7362,13 +7523,24 @@ private:
                         note_futile(key0, d, 0, path, rep0, und0);
                         return {InterKind::FUTILE, {}};
                     }
+                    PieceType cap_pt = unpromote_pt(cap.captured_pt());
+                    Hand saved_bh = pos.hand[BLACK];
+                    Hand saved_wh = pos.hand[WHITE];
+                    if (cap_pt != PT_NONE && hand_count(saved_bh, cap_pt) > 0) {
+                        pos.hand[BLACK] = hand_sub(saved_bh, cap_pt);
+                        pos.hand[WHITE] = hand_add(saved_wh, cap_pt);
+                    }
                     uint64_t ck = nominal_key(pos);
                     if (path_contains(path, ck)) {
                         rep_events_++;
+                        pos.hand[BLACK] = saved_bh;
+                        pos.hand[WHITE] = saved_wh;
                         pos.undo_move(cap);
                         continue;
                     }
                     Eval sub = search_excl_defender(pos, cap_budget, path);
+                    pos.hand[BLACK] = saved_bh;
+                    pos.hand[WHITE] = saved_wh;
                     pos.undo_move(cap);
                     if (aborted_) {
                         path.pop_back();
@@ -8015,6 +8187,36 @@ inline int run_self_test(bool verbose_stats = false) {
                       << (nthreads == 1 ? "T33_bounded_staged_1T" : "T34_bounded_staged_4T")
                       << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
                       << " plies=11 ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
+        // T35/T36: NominalExclusionSolver stripped-hand futility check (must NOT over-exclude a
+        // captured interposition whose piece is required to deliver mate within l0 plies, 1T/4T)
+        const std::string sfen_nominal_used_inter = "brlll4/lssss4/7gn/5Bnp1/7k1/5RP1P/8p/6pN1/6N2 b - 1";
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver sn(1u << 15);
+            DfPnSolver::Config ncfg;
+            ncfg.max_nodes = 200000;
+            ncfg.find_shortest = true;
+            ncfg.verify_proof = true;
+            ncfg.find_nominal = true;
+            ncfg.num_threads = nthreads;
+            Position p_nu;
+            bool ok = p_nu.parse_sfen(sfen_nominal_used_inter);
+            int nm_pl = 0;
+            if (ok) {
+                auto rn = sn.solve(p_nu, ncfg);
+                nm_pl = rn.mudaai_excluded_plies;
+                ok = (rn.verdict == Verdict::MATE && rn.verified && rn.shortest_proven &&
+                      rn.verified_max_plies == 5 && rn.mudaai_excluded_plies == 5 &&
+                      !rn.mudaai_excluded_surplus);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T35_nominal_used_inter_1T" : "T36_nominal_used_inter_4T")
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " plies=" << std::setw(2) << nm_pl
+                      << " ver=" << (ok ? "OK" : "NG") << "\n";
             if (ok) extra_passed++;
         }
     }

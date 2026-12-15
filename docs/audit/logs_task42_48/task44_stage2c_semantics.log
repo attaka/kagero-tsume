@@ -1,0 +1,29 @@
+=== TASK-44 PART B: STAGE 2C SEMANTICS PRESERVATION ADVERSARIAL SUITE (ca969db) ===
+S2C-ADV-01 | single_king + remaining + b + BLACK (distant check interposition)
+  parse_sfen_checked: VALID ()
+  MateDagExtractor  : VALID () has_cert=1
+  IndependentVerify : INVALID(position is not MATED)
+S2C-ADV-02 | single_king + explicit (unsupported in core.v1) + b + BLACK
+  parse_sfen_checked: UNKNOWN (unsupported ruleset/profile)
+  MateDagExtractor  : UNKNOWN (unsupported ruleset/profile) has_cert=0
+  IndependentVerify : N/A
+S2C-ADV-03 | dual_king + remaining + b + BLACK (1-ply mate)
+  parse_sfen_checked: VALID ()
+  MateDagExtractor  : VALID () has_cert=1
+  IndependentVerify : VALID()
+S2C-ADV-04 | single_king with attacker king present (must reject)
+  parse_sfen_checked: INVALID (single_king requires attacker_kings==0 and defender_kings==1)
+  MateDagExtractor  : VALID () has_cert=1
+  IndependentVerify : INVALID(single_king requires attacker_kings==0 and defender_kings==1)
+S2C-ADV-05 | single_king + w turn + BLACK attacker (defender-to-move root)
+  parse_sfen_checked: VALID ()
+  MateDagExtractor  : UNKNOWN (failed to parse initial_sfen) has_cert=0
+  IndependentVerify : N/A
+S2C-ADV-06 | single_king + w turn + WHITE attacker (reversed attacker)
+  parse_sfen_checked: VALID ()
+  MateDagExtractor  : UNKNOWN (failed to reconstruct exact-state acyclic mate DAG (e.g. hand_ge cut dependency or cycle)) has_cert=0
+  IndependentVerify : N/A
+S2C-ADV-07 | material overflow (5 golds > 4, must reject)
+  parse_sfen_checked: INVALID (total piece count exceeds standard limit)
+  MateDagExtractor  : VALID () has_cert=1
+  IndependentVerify : INVALID(total piece count exceeds standard limit)

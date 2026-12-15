@@ -1,0 +1,112 @@
+diff --git a/src/proof/extractor_lb.hpp b/src/proof/extractor_lb.hpp
+index 066c05a..32f0910 100644
+--- a/src/proof/extractor_lb.hpp
++++ b/src/proof/extractor_lb.hpp
+@@ -29,7 +29,7 @@ struct LowerBoundExtractionRequest {
+ };
+ 
+ struct LowerBoundExtractionResult {
+-    VerificationStatus status = VerificationStatus::UNKNOWN;
++    ExtractionStatus status = ExtractionStatus::FAILED;
+     VerificationFailureKind failure_kind = VerificationFailureKind::NONE;
+     std::string message;
+     std::optional<ProofCertificate> cert;
+diff --git a/src/proof/extractor_mate.cpp b/src/proof/extractor_mate.cpp
+index 09e8c83..df3b52c 100644
+--- a/src/proof/extractor_mate.cpp
++++ b/src/proof/extractor_mate.cpp
+@@ -668,16 +668,38 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
+     return out;
+ }
+ 
+-std::string ProofStore::certificate_to_json(const ProofCertificate& cert) {
++std::optional<std::string> ProofStore::certificate_to_json(const ProofCertificate& cert) {
++    // TASK-45 Fail-Closed serialization: reject UNKNOWN or unsupported enum values without silent fallback.
++    std::string king_str;
++    switch (cert.header.ruleset.king_mode) {
++        case KingMode::SINGLE_KING: king_str = "single_king"; break;
++        case KingMode::DUAL_KING:   king_str = "dual_king"; break;
++        default: return std::nullopt;
++    }
++    std::string hand_str;
++    switch (cert.header.ruleset.defender_hand_mode) {
++        case DefenderHandMode::REMAINING: hand_str = "remaining"; break;
++        case DefenderHandMode::EXPLICIT:  hand_str = "explicit"; break;
++        default: return std::nullopt;
++    }
++    std::string hist_str;
++    switch (cert.header.ruleset.history_contract) {
++        case HistoryContract::CONTRACT_A: hist_str = "contract_a"; break;
++        case HistoryContract::CONTRACT_B: hist_str = "contract_b"; break;
++        default: return std::nullopt;
++    }
++    if (cert.header.ruleset.mudaai_mode != MudaaiMode::NONE_BASE_MODEL) return std::nullopt;
++    if (cert.header.ruleset.uchifuzume != UchifuzumeMode::FORBIDDEN) return std::nullopt;
++
+     std::string out;
+     out.reserve(512 + cert.dag.nodes.size() * 64);
+     out += "{\n";
+     out += "  \"format_version\": " + json_escape(cert.header.format_version) + ",\n";
+     out += "  \"certificate_kind\": " + json_escape(cert_kind_str(cert.header.certificate_kind)) + ",\n";
+     out += "  \"ruleset\": {\n";
+-    out += "    \"king_mode\": " + json_escape(cert.header.ruleset.king_mode == KingMode::DUAL_KING ? "dual_king" : "single_king") + ",\n";
+-    out += "    \"defender_hand_mode\": \"remaining\",\n";
+-    out += "    \"history_contract\": " + json_escape(cert.header.ruleset.history_contract == HistoryContract::CONTRACT_A ? "contract_a" : "contract_b") + ",\n";
++    out += "    \"king_mode\": " + json_escape(king_str) + ",\n";
++    out += "    \"defender_hand_mode\": " + json_escape(hand_str) + ",\n";
++    out += "    \"history_contract\": " + json_escape(hist_str) + ",\n";
+     out += "    \"mudaai_mode\": \"none_base_model\",\n";
+     out += "    \"uchifuzume\": \"forbidden\"\n";
+     out += "  },\n";
+diff --git a/src/proof/extractor_mate.hpp b/src/proof/extractor_mate.hpp
+index 48431fa..c782250 100644
+--- a/src/proof/extractor_mate.hpp
++++ b/src/proof/extractor_mate.hpp
+@@ -40,7 +40,7 @@ struct MateExtractionRequest {
+ };
+ 
+ struct MateExtractionResult {
+-    VerificationStatus status = VerificationStatus::UNKNOWN;
++    ExtractionStatus status = ExtractionStatus::FAILED;
+     VerificationFailureKind failure_kind = VerificationFailureKind::NONE;
+     std::string message;
+     std::optional<ProofCertificate> cert;
+@@ -64,7 +64,7 @@ struct ProofSaveResult {
+ 
+ class ProofStore {
+ public:
+-    static std::string certificate_to_json(const ProofCertificate& cert);
++    static std::optional<std::string> certificate_to_json(const ProofCertificate& cert);
+     static ProofSaveResult save_json_atomic(
+         const std::string& path,
+         const std::string& json_text,
+diff --git a/src/proof/extractor_nomate.hpp b/src/proof/extractor_nomate.hpp
+index 3d84528..805f3c8 100644
+--- a/src/proof/extractor_nomate.hpp
++++ b/src/proof/extractor_nomate.hpp
+@@ -27,7 +27,7 @@ struct NoMateExtractionRequest {
+ };
+ 
+ struct NoMateExtractionResult {
+-    VerificationStatus status = VerificationStatus::UNKNOWN;
++    ExtractionStatus status = ExtractionStatus::FAILED;
+     VerificationFailureKind failure_kind = VerificationFailureKind::NONE;
+     std::string message;
+     std::optional<ProofCertificate> cert;
+diff --git a/src/proof/types.hpp b/src/proof/types.hpp
+index 5b7f95b..961c674 100644
+--- a/src/proof/types.hpp
++++ b/src/proof/types.hpp
+@@ -17,6 +17,12 @@ namespace kagero::proof {
+ 
+ using NodeId = uint32_t;
+ 
++enum class ExtractionStatus : uint8_t {
++    EXTRACTED = 0,       // Unverified candidate DAG extracted; MUST pass IndependentVerifier::verify
++    FAILED = 1,          // Extraction failed (no valid proof candidate constructed)
++    BUDGET_EXHAUSTED = 2 // Extraction stopped due to node/time/external stop budget
++};
++
+ enum class VerificationStatus : uint8_t {
+     VALID = 0,
+     INVALID = 1,

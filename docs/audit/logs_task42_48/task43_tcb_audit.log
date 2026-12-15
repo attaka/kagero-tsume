@@ -1,0 +1,6 @@
+=== TASK-43: TCB UNVERIFIED->VERIFIED CONSTRUCTION PATHS (d352ab7) ===
+[TCB-PATH-1] VerificationResult::make_valid() public factory: status=VALID proven_ub=1 proven_lb=Infinite (FORGED WITHOUT RUNNING IndependentVerifier!)
+[TCB-PATH-2] ShortestProofResult public mutable fields: shortest_certified=true plies=1 (FORGED WITHOUT INTEGRATOR OR VERIFIER!)
+[TCB-PATH-3] ShortestProofIntegrator::integrate(UB=1, LB=Finite(1)) => SHORTEST_CERTIFIED (PRE-2D-P0-01, propagates to SolveResult)
+[TCB-PATH-4] ProofStore::certificate_to_json(UNKNOWN ruleset): verify_before=2 (2=UNKNOWN) => verify_after=0 (0=VALID) [UNKNOWN->VALID PROMOTION CONFIRMED]
+[TCB-PATH-5] MateDagExtractor / LowerBoundDagExtractor / NoMateDagExtractor return VerificationStatus::VALID directly without IndependentVerifier::verify

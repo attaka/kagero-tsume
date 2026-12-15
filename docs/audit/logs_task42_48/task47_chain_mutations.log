@@ -1,0 +1,19 @@
+=== TASK-47: PHASE 2 PROOF-CHAIN INTEGRATED MUTATION CAMPAIGN (d352ab7, ASan/UBSan) ===
+BASELINE: PASS | ALL_CHAIN_CHECKS_PASS
+[KILLED    ] MC01_INVERT_UB_LB_CMP              | FAIL [C1-PARITY-SHORTEST] expected SHORTEST_CERTIFIED for UB=3, LB=Finite(2) | 上下界比較演算子の反転 (lb > ub -> lb < ub)
+[SURVIVED  ] MC02_DELETE_CONTRADICTION_CHECK    | passed all live proof-chain checks (requires soundness-broken input or dedicated unit test) | 矛盾検査の削除
+[KILLED    ] MC03_DELETE_PARITY_ADJUSTMENT      | FAIL [C1-PARITY-SHORTEST] expected SHORTEST_CERTIFIED for UB=3, LB=Finite(2) | 偶奇補正の削除
+[SURVIVED  ] MC04_MISCONVERT_INFINITE           | passed all live proof-chain checks (requires soundness-broken input or dedicated unit test) | Infinite の誤変換 (!lb.is_finite() 無視)
+[KILLED    ] MC05_DELETE_REMAINING_HAND         | FAIL [C5-REMAINING-HAND] expected 14 legal evasions under remaining hand, got 0 | SFEN 残余持駒補完の削除
+[KILLED    ] MC06_FORCE_NORMALIZE_UNSUPPORTED   | FAIL [C6-UNSUPPORTED-PROFILE] expected UNKNOWN for unsupported EXPLICIT defender_hand_mode | 非対応形式の強制正規化
+[KILLED    ] MC07_PROMOTE_UNKNOWN_TO_VALID      | FAIL [C7-VERIFY-BUDGET-UNKNOWN] expected UNKNOWN on max_verify_nodes=1 | UNKNOWN から VALID への昇格 (VERIFY_NODE_LIMIT)
+[KILLED    ] MC08_DIRECT_FORGE_VALID            | FAIL [C3-VERIFY-BYPASS] integrate must reject invalid UB cert | 検証済み状態の直接生成 (IndependentVerifier バイパス)
+[KILLED    ] MC09_CROSS_SFEN_COMPOSITION        | FAIL [C4-HEADER-MISMATCH] integrate must reject mismatched initial_sfen | 異なる局面・規則の証明書合成
+[KILLED    ] MC10_BUDGET_EXHAUSTED_AS_VALID     | FAIL [C8-NOMATE-BUDGET-UNKNOWN] expected UNKNOWN on NoMateDagExtractor max_nodes=1 | 予算枯渇状態の成功扱い (NoMateDagExtractor)
+
+=== TASK-47 SUMMARY ===
+Total Mutants : 10
+KILLED        : 8
+SURVIVED      : 2
+EQUIVALENT    : 0
+UNVERIFIED    : 0

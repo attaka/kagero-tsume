@@ -1,0 +1,10 @@
+=== RT c3ead9d ISOLATED BINARY MEASUREMENT (TASK-44) ===
+SFEN: 7lk/9/7G1/8R/9/9/9/9/9 w - 1
+Board::from_sfen hand_white: [0, 0, 0, 0, 0, 0, 0]
+evasion_moves (as-parsed / explicit): real=0, inter=0, total=0
+legal_moves   (as-parsed / explicit): count=0
+SFEN (explicitly filled remaining): 7lk/9/7G1/8R/9/9/9/9/9 w 18p3l4n4s3g2br 1
+Board::from_sfen hand_white: [18, 3, 4, 4, 3, 2, 1]
+evasion_moves (remaining-filled): real=0, inter=14, total=14
+legal_moves   (remaining-filled): count=14
+legal_moves USI (sorted): ["B*1b", "B*1c", "G*1b", "G*1c", "L*1b", "L*1c", "N*1b", "N*1c", "P*1b", "P*1c", "R*1b", "R*1c", "S*1b", "S*1c"]

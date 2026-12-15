@@ -1,0 +1,10 @@
+=== TASK-46: STAGE 2E INDEPENDENT ADVERSARIAL AUDIT (d352ab7) ===
+[1] Baseline NO_MATE extract (strict_hint_only=false): status=VALID nodes=3 has_cert=1
+    IndependentVerifier::verify: status=VALID proven_lb=Infinite
+[2] PRE-2E-P2-01 strict_hint_only=true (empty hints): status=UNKNOWN failure_kind=5 msg=no legal evasion available under strict_hint_only
+[3a] PRE-2E-P2-02 integrate(UB, NO_MATE): status=5 lb_verif_fk=1 msg=composition rejected: initial_sfen position mismatch (lb_msg=lb_cert must be VALUE_LOWER_BOUND)
+[3b] PRE-2E-P2-02 integrate(nullopt, NO_MATE): status=5 msg=lower-bound verification failed: lb_cert must be VALUE_LOWER_BOUND (lb_msg=lb_cert must be VALUE_LOWER_BOUND)
+[4] PRE-2E-P2-03 NO_MATE JSON silent fallback: BEFORE=UNKNOWN AFTER=VALID
+[5] PRE-2E-P2-04 NoMateDagExtractor::extract return type is VerificationStatus::VALID directly (no internal verify call)
+[6] Budget exhaustion (max_nodes=1): status=UNKNOWN fk=17 | Re-search (full budget): status=VALID nodes=3
+[7] GHI/Repetition NO_MATE (4k4/... b G 1): extract=VALID verify=VALID nodes=11 rep_leaves=0 path_dep_nodes=0

@@ -2347,13 +2347,27 @@ public:
         root_pos.generate_checks(checks);
 
         tt_.new_search();
+        external_stop_ = cfg.external_stop;
+        has_deadline_ = (cfg.max_time_ms > 0.0);
+        if (has_deadline_) {
+            deadline_ = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(cfg.max_time_ms));
+        }
         for (Move m : checks) {
             stats_ = SolveStats{};
             max_nodes_ = cfg.max_nodes;
             max_depth_ = cfg.max_depth;
+            staged_interpositions_ = cfg.staged_interpositions;
             aborted_ = false;
+            abort_reason_ = AbortReason::NONE;
             path_.clear();
             path_.push_back({root_pos.board_hash, root_pos.hand[BLACK], BLACK});
+
+            AbortReason pre_r = AbortReason::NONE;
+            if (check_time_or_stop(pre_r)) {
+                ures.unknown_branches++;
+                continue;
+            }
 
             root_pos.do_move(m);
             if (!root_pos.has_any_evasion(WHITE)) {
@@ -2367,8 +2381,10 @@ public:
                         full_pv.push_back(m);
                         full_pv.insert(full_pv.end(), vr.pv.begin(), vr.pv.end());
                         ures.solutions.push_back({m, std::move(full_pv)});
+                    } else {
+                        ures.unknown_branches++;
                     }
-                } else if (ch.dn != 0 || aborted_) {
+                } else if (ch.dn != 0 || aborted_ || ch.depth_truncated) {
                     ures.unknown_branches++;
                 }
             }

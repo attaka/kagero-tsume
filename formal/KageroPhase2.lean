@@ -2263,4 +2263,49 @@ end Task65GlobalSoundness
 #print axioms thm_65_global_solver_soundness
 #print axioms thm_65_global_nomate_soundness
 
+section Task69GhiAdversarial
+
+/-- Minimal 3-node game showing LBTree sharing without `depSet t ⊆ hist` is UNSOUND:
+    0(atk) -> [1, 2], 1(def) -> [0], 2(def, mated) -> [].
+    At hist=[0], `t = defendChoice 1 (repetition 0)` is valid with `lbVal t = infinite` (≥ 2),
+    yet at hist=[], `WHistB lbShareGame 2 1 []` holds (1 -> 0 -> 2). -/
+def lbShareGame : Game Nat where
+  turn n := if n = 0 then Turn.atk else Turn.def
+  succ n := match n with
+    | 0 => [1, 2]
+    | 1 => [0]
+    | _ => []
+  isMated n := n == 2
+
+theorem thm_69_unsound_lb_sharing_without_depset :
+    let t : LBTree Nat := LBTree.defendChoice 1 (LBTree.repetition 0)
+    depSet t = [0] ∧
+    ValidLBTree lbShareGame true [0] t ∧
+    leOptNat 2 (lbVal t) ∧
+    WHistB lbShareGame 2 t.pos [] := by
+  intro t
+  refine ⟨by decide, ?_, trivial, ?_⟩
+  · simp [t, ValidLBTree, lbShareGame, LBTree.pos]
+  · dsimp only [t, LBTree.pos]
+    refine Or.inr ⟨by decide, Or.inr ⟨rfl, fun q hq => ?_⟩⟩
+    have hq0 : q = 0 := by simpa [lbShareGame] using hq
+    subst hq0
+    refine Or.inr ⟨by decide, Or.inl ⟨rfl, 2, by simp [lbShareGame], ?_⟩⟩
+    exact ⟨by decide, rfl, rfl⟩
+
+/-- Cross-history Upper-Bound / Mate sharing without `P_now ⊆ P_proof` is UNSOUND (TASK-69). -/
+theorem thm_69_unsound_ub_sharing_cross_history :
+    WHistB ceGame 3 4 [1, 0] ∧
+    ¬ WHistB ceGame 3 4 [3, 2, 0] ∧
+    ¬ (∀ x ∈ ([3, 2, 0] : List Nat), x ∈ ([1, 0] : List Nat)) := by
+  refine ⟨thm_01_path1_wins, thm_01_path2_loses 3, ?_⟩
+  intro h
+  have : (3 : Nat) ∈ ([1, 0] : List Nat) := h 3 (by simp)
+  simp at this
+
+end Task69GhiAdversarial
+
+#print axioms thm_69_unsound_lb_sharing_without_depset
+#print axioms thm_69_unsound_ub_sharing_cross_history
+
 end KageroPhase2

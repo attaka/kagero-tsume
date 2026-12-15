@@ -54,14 +54,23 @@
 ### Task 5：RT・Kagero 共通中立オラクル設計（`oracle/docs/CROSS_ENGINE_ORACLE_SPEC.md`）
 - 既存エンジン固有の意味論に依存しない中立交換スキーマ `tsume.oracle.v1`（SFEN・履歴・`RuleProfile`・探索境界・4 値判定・証明書・PV）と、オラクル vs エンジン間の厳密な差分判定マトリクスを定義（`PROVEN`）。
 
+### 最終健全性確立（TASK-06〜TASK-12）
+- **TASK-06（打ち歩詰め再帰の整礎停止性）**: 数値深度上限を完全撤去し、双方の持駒歩合計 `total_hand_pawns(pos)` の厳密減少（$\mathbb{N}$ 上の整礎順序）で停止性を保証。Release / ASan+UBSan とも自己テスト **15/15 PASS**（`PROVEN` / `EMPIRICALLY_VERIFIED`）。
+- **TASK-07（最短手数保証のゼロトラスト独立検証）**: `MATE_PROOF`（$h \ge 2$）に随伴 `shorter_refutation`（`BOUNDED_NO_MATE_PROOF`）を必須化し、`cert_checker.py` の敵対的テスト **15/15 PASS**（虚偽 `shortest_guaranteed` 拒否 `T12`–`T15` 含む）（`PROVEN` / `EMPIRICALLY_VERIFIED`）。
+- **TASK-08（`positional.nomate.v1` 正規化変換器＋G5 23 事例回帰）**: `oracle/verifier/cert_normalizer.py` を実装。敵対的テスト **7/7 PASS**、G5 全 **152/152**（複数選択 AND 23 事例すべてを含む）で正規化＋ゼロトラスト検証 **失敗 0 件**（`PROVEN` / `EMPIRICALLY_VERIFIED`）。
+- **TASK-09（`inferior_hand` 空履歴ルート健全性監査）**: `oracle/tests/inferior_hand_audit.py` にて打ち歩詰め持駒独立性 **200/200**、王手集合単調性 **200/200**、空履歴ルート比較（単玉 **135/135**・双玉 **142/142**）で違反 0 件を確認し、非空履歴での反転（`G2`）および双玉一般証明未完了を厳格隔離（`EMPIRICALLY_VERIFIED` / 一般証明は `UNPROVEN`）。
+- **TASK-10（GMN-00 `b4d88dc`・GMN-01 `169b25a` 突合）**: `oracle/docs/SPEC_ALIGNMENT_AUDIT.md` にて `core.v1`・双玉 PRE-03a・反復 4 レジーム・`ADV-06C`・Lean 4 定理群との突合および正式仕様凍結後の再検証手順を確立（`PROVEN` / `EMPIRICALLY_VERIFIED`）。
+- **TASK-11（除外 8 局面明文化＋9〜15 手検証拡充）**: `oracle/tests/deep_ply_suite.py` にて除外 8 局面（インデックス `32..35, 104..107`、全 8 件が Family 1・3c 角の初期王手）を特定し、9〜15 手強制詰み **10/10 PASS**（厳密境界 `k-2`・ゼロトラスト最短証明書・Kagero 1T/4T 手数完全一致）（`PROVEN` / `EMPIRICALLY_VERIFIED`）。
+- **TASK-12（KT・RT・独立オラクル三者差分検証ハーネス）**: `oracle/interop/three_way_harness.py`（`/tmp/rt_oracle_adapter` 外部アダプタ方式、両本体未改変）を構築・実行し、Suite A **14/14 PASS**、Suite B（`remaining` vs `explicit` 境界分離）**4/4 PASS**、Suite C（独立三者合法手生成突合）**100/100 PASS（不一致 0 件）**（`EMPIRICALLY_VERIFIED`）。
+
 ---
 
-## 3. 残存課題（未証明・次フェーズ事項）
+## 3. 残存課題（未証明・凍結待ち事項の厳格隔離）
 
 | 課題 | 状態 | 分類 |
 |---|---|---|
-| Phase 2 正式仕様凍結後の `SemanticsPolicy` 最終適合性確認 | 正式仕様未凍結のため待機中（CLI オプションで即座に再検証可能） | `UNPROVEN` |
-| `inferior_hand` 反復判定の双玉を含む全 9×9 空履歴ルートでの一般健全性証明 | 102 ペアの持駒優越単調性で違反 0 だが一般証明は未完了 | `UNPROVEN` |
-| `oracle.cert.v1`（空履歴 `UNBOUNDED_NO_MATE_PROOF`）$\to$ `AD-04` 閉位置証明書（`positional.nomate.v1`）への自動正規化変換器 | 理論的存在は `PROVEN`、変換器実装は未着手 | `UNPROVEN` |
-| `kagero-tsume` / `rust-tsume` 双方への `tsume.oracle.v1` アダプタ実装と三者差分テスト | 両本体改変禁止のため設計完了段階 | `UNPROVEN` |
-| 11 手以上の長手数・大規模局面での性質検証 | 全幅オラクルの計算量上、小規模局面（$\le 7$ 手）に適用範囲を限定 | `UNPROVEN` |
+| Phase 2 正式仕様凍結後の最終適合性確認および `kagero.cert.v1` 接続 | 正式仕様未凍結（`b4d88dc` は凍結候補）。`SPEC_ALIGNMENT_AUDIT.md` の手順で凍結後即再検証可能 | `UNPROVEN`（凍結待ち） |
+| `inferior_hand` 反復判定の双玉・`remaining`・打ち歩詰めを含む全 9×9 空履歴ルート一般健全性証明 | 277 局面比較・400 補題検査で違反 0 だが、9×9 一般証明は未完了（`core.v1` 証明書では `REPETITION` 葉として不採用を維持） | `UNPROVEN` |
+| 単一ルート空履歴 9×9 実盤面における GHI 反例（`OPEN-01`）および契約 A＝4 回千日手の等価性 | GMN-01（`169b25a`）同様に未証明として隔離 | `UNPROVEN` |
+| 17 手以上・高分岐大規模局面での全幅探索検証 | 全幅オラクルの計算量上、小〜中規模局面（$\le 15$ 手）に適用範囲を限定 | `UNPROVEN` |
+| 検査器（`independent_shogi.py` / `cert_checker.py` / `cert_normalizer.py`）自身の定理証明支援系による形式検証 | 三者独立突合および敵対的テスト（15+7 種）で実測検証済みだが機械証明は未実施 | `UNPROVEN` |

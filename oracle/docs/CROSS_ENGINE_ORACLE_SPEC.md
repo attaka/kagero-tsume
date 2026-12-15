@@ -128,16 +128,29 @@
 
 | 軸 | `tsume_oracle`（本オラクル） | `kagero-tsume`（参考・未改変） | `rust-tsume`（参考・未改変） |
 |---|---|---|---|
-| `white_hand_policy` | `remaining` / `explicit` 両対応 | `remaining`（標準詰将棋） | `remaining`（標準詰将棋） |
-| `king_mode` | `single_king` / `dual_king` 両対応 | 両対応（`core.v1` は `single_king`） | 単玉中心（プロファイル明示必須） |
-| `mudaai_mode` | `none_base_model`（厳密全幅） | 段階的合駒展開あり（`core.v1` 比較時は結果整合を検証） | エンジン固有最適化あり（`core.v1` 比較時は結果整合を検証） |
-| `verdict` | 4 値厳密分離 | `MATE` / `NO_MATE` / `UNKNOWN`（有界・無界の分離はアダプタで明示マッピング） | エンジン固有列挙型（アダプタで 4 値へ正規化） |
+| `white_hand_policy` | `remaining` / `explicit` 両対応 | `remaining`（標準詰将棋） | `explicit`（`Board::from_sfen` は SFEN 明示持駒のみを玉方持駒として保持） |
+| `king_mode` | `single_king` / `dual_king` 両対応 | 両対応（`core.v1` は `single_king`） | 単玉・双玉対応（プロファイル明示必須） |
+| `mudaai_mode` | `none_base_model`（厳密全幅） | 段階的合駒展開あり（`core.v1` 比較時は結果整合を検証） | 遅延合駒展開あり（`TtSolver::solve_verified` で証明書検証済み判定を出力） |
+| `verdict` | 4 値厳密分離 | `MATE` / `NO_MATE` / `UNKNOWN`（有界・無界の分離はアダプタで明示マッピング） | `TtVerifiedVerdict::{Mate, NoMate, Unknown}`（外部アダプタで正規化） |
 | **作意**推定モード | 非対象（純粋数学的詰み判定のみ） | `--sakui-mode` は検証対象外（数学的詰み判定モードのみで突合） | 非対象 |
 
 ---
 
-## 6. 残存課題（未実装・未凍結事項）
+## 6. 外部アダプタ方式による三者差分検証ハーネス（TASK-12）
 
-1. `tsume.oracle.v1` の JSON 入出力アダプタ実装（`kagero-tsume` 側・`rust-tsume` 側）は各本体リポジトリの正式仕様凍結後に別トラックで実施する（本作業では両本体への変更禁止）。
-2. `positional.nomate.v1` への正規化変換器と双方向検査は未実装（`UNPROVEN`）。
-3. `mudaai_mode`（無駄合の数学的定義）が正式仕様で確定した場合、`RuleProfile` へ新バージョン `core.v2` を追加し、オラクルと独立検査器の双方に同一ポリシーを追加する構成とする。
+`oracle/interop/three_way_harness.py`（結果保存先：`oracle/results/three_way_diff.json`）を構築し、`kagero-tsume` 本体（`src/`）および `rust-tsume` 本体（`rust-tsume/src/`）を一切改変せずに三者差分検証を実現した。
+
+- **外部アダプタ構成**:
+  - `/tmp/rt_oracle_adapter` に独立 Rust クレートを自動生成し、`/Users/ataka/rust-tsume/rust-tsume`（`c3ead9d`）を `path` 依存（読み取り専用、`CARGO_TARGET_DIR=/tmp/rt_oracle_adapter_target`、`--offline` ビルド）として呼び出す。
+  - `rt_oracle_adapter` は `--list-checks`（`checking_moves`）、`--list-evasions`（`evasion_moves`）、`--solve`（`TtSolver::solve_verified` + `verify_proof_dag_strict`）を JSON で出力する。
+- **実測結果（`EMPIRICALLY_VERIFIED`）**:
+  - **Suite A（ポリシー不変 14 局面での三者判定一致: KT / RT / Oracle）**: **14/14 PASS**（1〜11 手詰み・単玉・双玉・打ち歩詰め・王手なし・成り詰みすべてで三者判定完全一致、KT とオラクルの最短手数完全一致、RT の `upper_bound` 完全一致）。
+  - **Suite B（`remaining` vs `explicit` 意味論境界の分離検証）**: **4/4 PASS**（遠距離飛・香打ち合駒局面および打ち歩詰め回避 3 手/1 手分岐局面において、**KT == Oracle(`remaining`)** かつ **RT == Oracle(`explicit`)** を確認。エンジンバグと規則プロファイル差異を明確に分離できることを実証）。
+  - **Suite C（独立三者合法手生成突合: C++ Oracle / Python `independent_shogi` / Rust `rust-tsume`, seed=`20261217`）**: **100/100 完全一致**（OR 王手生成 50 局面＋AND 応手生成 50 局面、打ち歩詰め・双玉含む、不一致 **0 件**）。
+
+---
+
+## 7. 残存課題（未凍結事項）
+
+1. `kagero.cert.v1` / `tsume.cert.v1` の正式スキーマが凍結された後、共通証明書フォーマットの相互変換アダプタを `oracle/interop/` へ追加する（凍結前の独断固定は禁止）。
+2. `mudaai_mode`（無駄合の数学的定義）が正式仕様で確定した場合、`RuleProfile` へ新バージョン `core.v2` を追加し、オラクルと独立検査器の双方に同一ポリシーを追加する構成とする。

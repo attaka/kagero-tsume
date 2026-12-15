@@ -271,19 +271,73 @@ def verify_certificate(cert: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
     if cert_kind == "MATE_PROOF" and height > max_plies:
         return False, {"error": f"verified mate height {height} exceeds max_plies {max_plies}", "stats": stats}
 
+    claimed_shortest = bool(cert.get("claimed_shortest_guaranteed", False))
+    verified_shortest = False
+    shorter_ref_stats = None
+
+    if cert_kind == "MATE_PROOF" and claimed_shortest:
+        claimed_plies = cert.get("claimed_plies")
+        if isinstance(claimed_plies, int) and claimed_plies != height:
+            return False, {
+                "error": f"claimed_shortest_guaranteed=true but claimed_plies ({claimed_plies}) != verified_height ({height})",
+                "stats": stats,
+            }
+        if height == 0:
+            verified_shortest = True
+        elif height == 1:
+            if pos.side != "b":
+                return False, {"error": "height==1 shortest mate claim invalid for non-OR root", "stats": stats}
+            verified_shortest = True
+        else:
+            ref = cert.get("shorter_refutation")
+            if not isinstance(ref, dict):
+                return False, {
+                    "error": f"claimed_shortest_guaranteed=true for height={height} requires non-null shorter_refutation",
+                    "stats": stats,
+                }
+            if ref.get("cert_kind") != "BOUNDED_NO_MATE_PROOF":
+                return False, {
+                    "error": f"shorter_refutation must be BOUNDED_NO_MATE_PROOF, got {ref.get('cert_kind')}",
+                    "stats": stats,
+                }
+            if ref.get("initial_sfen") != cert.get("initial_sfen") or ref.get("prefix_moves", []) != cert.get("prefix_moves", []):
+                return False, {"error": "shorter_refutation position/prefix_moves mismatch", "stats": stats}
+            if ref.get("policy") != cert.get("policy"):
+                return False, {"error": "shorter_refutation policy mismatch", "stats": stats}
+            ref_bound = ref.get("max_plies")
+            if pos.side == "b" and height % 2 == 1:
+                allowed_bounds = (height - 2, height - 1)
+            else:
+                allowed_bounds = (height - 1,)
+            if ref_bound not in allowed_bounds:
+                return False, {
+                    "error": f"shorter_refutation max_plies={ref_bound} does not cover all shorter mates for height={height} (expected in {allowed_bounds})",
+                    "stats": stats,
+                }
+            ref_ok, ref_info = verify_certificate(ref)
+            if not ref_ok:
+                return False, {
+                    "error": f"shorter_refutation verification failed: {ref_info.get('error')}",
+                    "stats": stats,
+                }
+            verified_shortest = True
+            shorter_ref_stats = ref_info.get("stats")
+
     return True, {
         "verified_cert_kind": cert_kind,
         "verified_height": height,
+        "verified_shortest_guaranteed": verified_shortest,
         "verified_path_dependent": stats["rep_leaves"] > 0,
         "stats": stats,
+        "shorter_refutation_stats": shorter_ref_stats,
     }
 
 
 def run_adversarial_tamper_tests(oracle_bin: Path) -> Tuple[int, int, List[str]]:
     """
     Generate genuine MATE_PROOF, BOUNDED_NO_MATE_PROOF, and UNBOUNDED_NO_MATE_PROOF
-    certificates, verify each passes, then apply 7 distinct adversarial mutations and
-    confirm the zero-trust checker rejects ALL 7.
+    certificates, verify each passes, then apply adversarial mutations (including
+    forged shortest_guaranteed claims) and confirm the zero-trust checker rejects ALL.
     """
     def emit_cert(sfen: str, max_plies: int, extra: List[str] = None) -> Dict[str, Any]:
         cmd = [str(oracle_bin), "--sfen", sfen, "--max-plies", str(max_plies), "--emit-cert", "-"]
@@ -304,10 +358,14 @@ def run_adversarial_tamper_tests(oracle_bin: Path) -> Tuple[int, int, List[str]]
             failed += 1
             notes.append(f"FAIL {name}: {detail}")
 
-    # 1. Genuine MATE_PROOF (3-ply mate)
+    # 1. Genuine MATE_PROOF (3-ply mate with shortest_guaranteed + shorter_refutation)
     c_mate = emit_cert("7kl/9/7G1/9/9/9/9/9/9 b RP 1", 3)
     ok, info = verify_certificate(c_mate)
-    expect("T01_valid_mate3_cert", ok and info["verified_height"] == 3, str(info))
+    expect(
+        "T01_valid_mate3_cert",
+        ok and info["verified_height"] == 3 and info["verified_shortest_guaranteed"] is True,
+        str(info),
+    )
 
     # 2. Genuine BOUNDED_NO_MATE_PROOF (3-ply mate at d=1)
     c_bnm = emit_cert("7kl/9/7G1/9/9/9/9/9/9 b RP 1", 1)
@@ -366,6 +424,45 @@ def run_adversarial_tamper_tests(oracle_bin: Path) -> Tuple[int, int, List[str]]
     t["root"]["move"] = "P*2b"
     ok, info = verify_certificate(t)
     expect("T11_reject_illegal_move_in_mate", not ok and "illegal check move" in info.get("error", ""), str(info))
+
+    # 12. Tamper H (TASK-07): Forge claimed_shortest_guaranteed=true without shorter_refutation -> MUST REJECT
+    t = copy.deepcopy(c_mate)
+    t["shorter_refutation"] = None
+    ok, info = verify_certificate(t)
+    expect(
+        "T12_reject_forged_shortest_missing_refutation",
+        not ok and "requires non-null shorter_refutation" in info.get("error", ""),
+        str(info),
+    )
+
+    # 13. Tamper I (TASK-07): Forge shorter_refutation with insufficient bound (max_plies=0 for 3-ply mate) -> MUST REJECT
+    t = copy.deepcopy(c_mate)
+    t["shorter_refutation"] = emit_cert("7kl/9/7G1/9/9/9/9/9/9 b RP 1", 0)
+    ok, info = verify_certificate(t)
+    expect(
+        "T13_reject_forged_shortest_wrong_bound",
+        not ok and "does not cover all shorter mates" in info.get("error", ""),
+        str(info),
+    )
+
+    # 14. Tamper J (TASK-07): Forge claimed_shortest_guaranteed=true with tampered shorter_refutation (dropped check branch) -> MUST REJECT
+    t = copy.deepcopy(c_mate)
+    t["shorter_refutation"]["root"]["branches"].pop()
+    ok, info = verify_certificate(t)
+    expect(
+        "T14_reject_forged_shortest_tampered_refutation",
+        not ok and "shorter_refutation verification failed" in info.get("error", ""),
+        str(info),
+    )
+
+    # 15. Valid non-shortest (--any-mate) MATE_PROOF: claimed_shortest_guaranteed=false, shorter_refutation=null -> MUST ACCEPT with verified_shortest_guaranteed=False
+    c_any = emit_cert("7kl/9/7G1/9/9/9/9/9/9 b RP 1", 3, ["--any-mate"])
+    ok, info = verify_certificate(c_any)
+    expect(
+        "T15_accept_any_mate_without_shortest_claim",
+        ok and c_any.get("claimed_shortest_guaranteed") is False and info["verified_shortest_guaranteed"] is False,
+        str(info),
+    )
 
     return passed, failed, notes
 

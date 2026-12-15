@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -513,18 +514,27 @@ inline std::vector<Move> generate_pseudo_legal_moves(const Position& pos) {
     return out;
 }
 
+// Well-founded termination measure for uchifuzume mutual recursion:
+// Every recursive call is triggered strictly by a non-capturing pawn drop (`P*`),
+// which strictly decreases `total_hand_pawns(pos)` by 1 on the natural numbers N.
+// Therefore termination is guaranteed mathematically without any numeric depth cap.
+inline int total_hand_pawns(const Position& pos) {
+    return pos.hand[0][static_cast<int>(PieceType::PAWN)] +
+           pos.hand[1][static_cast<int>(PieceType::PAWN)];
+}
+
 // Forward declaration for mutual recursion (uchifuzume check)
-inline bool has_any_legal_general_evasion(const Position& pos, const SemanticsPolicy& pol, int depth = 0);
+inline bool has_any_legal_general_evasion(const Position& pos, const SemanticsPolicy& pol);
 
 // Standard shogi legal moves for `pos.side` (used both for defender evasions and
 // for checking whether a pawn drop is uchifuzume).
 inline std::vector<Move> generate_legal_general_moves(const Position& pos,
                                                       const SemanticsPolicy& pol,
-                                                      bool check_uchifuzume = true,
-                                                      int uchifuzume_depth = 0) {
+                                                      bool check_uchifuzume = true) {
     std::vector<Move> legal;
     const Color us = pos.side;
     const Color them = opp(us);
+    const int cur_pawns = total_hand_pawns(pos);
     auto pseudo = generate_pseudo_legal_moves(pos);
     for (const Move& m : pseudo) {
         Position nxt = apply_move(pos, m);
@@ -535,8 +545,9 @@ inline std::vector<Move> generate_legal_general_moves(const Position& pos,
             if (in_check(nxt, them)) {
                 bool apply_rule = (us == Color::BLACK) ||
                                   (pol.def_uchifuzume == DefUchifuzumePolicy::FORBID);
-                if (apply_rule && uchifuzume_depth < 18) {
-                    if (!has_any_legal_general_evasion(nxt, pol, uchifuzume_depth + 1)) {
+                if (apply_rule) {
+                    assert(total_hand_pawns(nxt) == cur_pawns - 1);
+                    if (!has_any_legal_general_evasion(nxt, pol)) {
                         continue; // uchifuzume!
                     }
                 }
@@ -547,9 +558,10 @@ inline std::vector<Move> generate_legal_general_moves(const Position& pos,
     return legal;
 }
 
-inline bool has_any_legal_general_evasion(const Position& pos, const SemanticsPolicy& pol, int depth) {
+inline bool has_any_legal_general_evasion(const Position& pos, const SemanticsPolicy& pol) {
     const Color us = pos.side;
     const Color them = opp(us);
+    const int cur_pawns = total_hand_pawns(pos);
     auto pseudo = generate_pseudo_legal_moves(pos);
     for (const Move& m : pseudo) {
         Position nxt = apply_move(pos, m);
@@ -557,8 +569,9 @@ inline bool has_any_legal_general_evasion(const Position& pos, const SemanticsPo
         if (m.is_drop && m.drop_pt == PieceType::PAWN && in_check(nxt, them)) {
             bool apply_rule = (us == Color::BLACK) ||
                               (pol.def_uchifuzume == DefUchifuzumePolicy::FORBID);
-            if (apply_rule && depth < 18) {
-                if (!has_any_legal_general_evasion(nxt, pol, depth + 1)) {
+            if (apply_rule) {
+                assert(total_hand_pawns(nxt) == cur_pawns - 1);
+                if (!has_any_legal_general_evasion(nxt, pol)) {
                     continue;
                 }
             }
@@ -573,6 +586,7 @@ inline std::vector<Move> generate_tsume_checks(const Position& pos, const Semant
     std::vector<Move> checks;
     const Color us = pos.side;
     const Color them = opp(us);
+    const int cur_pawns = total_hand_pawns(pos);
     auto pseudo = generate_pseudo_legal_moves(pos);
     for (const Move& m : pseudo) {
         Position nxt = apply_move(pos, m);
@@ -582,7 +596,8 @@ inline std::vector<Move> generate_tsume_checks(const Position& pos, const Semant
         if (in_check(nxt, us)) continue;
         // 3. Uchifuzume prohibition
         if (m.is_drop && m.drop_pt == PieceType::PAWN) {
-            if (!has_any_legal_general_evasion(nxt, pol, 1)) continue;
+            assert(total_hand_pawns(nxt) == cur_pawns - 1);
+            if (!has_any_legal_general_evasion(nxt, pol)) continue;
         }
         checks.push_back(m);
     }
@@ -593,7 +608,7 @@ inline std::vector<Move> generate_tsume_checks(const Position& pos, const Semant
 // Tsume-shogi legal evasions for AND node (defender WHITE, precondition: in_check(WHITE))
 inline std::vector<Move> generate_tsume_evasions(const Position& pos, const SemanticsPolicy& pol) {
     if (!in_check(pos, pos.side)) return {};
-    auto evasions = generate_legal_general_moves(pos, pol, true, 0);
+    auto evasions = generate_legal_general_moves(pos, pol, true);
     std::sort(evasions.begin(), evasions.end());
     return evasions;
 }
@@ -824,7 +839,7 @@ inline bool apply_usi_move_checked(Position& pos, const std::string& usi,
     } else if (pos.side == Color::WHITE && in_check(pos, Color::WHITE)) {
         legal = generate_tsume_evasions(pos, pol);
     } else {
-        legal = generate_legal_general_moves(pos, pol, true, 0);
+        legal = generate_legal_general_moves(pos, pol, true);
     }
     for (const Move& m : legal) {
         if (m.to_usi() == usi) {
@@ -1746,6 +1761,22 @@ inline int run_self_tests() {
         check("O14_sfen_strict_rejection", r1 && r2 && r3 && r4 && r5 && r6);
     }
 
+    // 15. TASK-06: Well-founded termination measure (total_hand_pawns strictly decreases, zero depth cap)
+    {
+        Position p;
+        SemanticsPolicy pol;
+        pol.white_hand = WhiteHandPolicy::EXPLICIT;
+        // Black has 18 pawns in hand (maximum possible in shogi), White king at 1a, Black king at 1c, White lance at 2a, White pawn at 2b -> P*1b is uchifuzume
+        bool ok = parse_sfen("7lk/7p1/8K/9/9/9/9/9/9 b 17P 1", p, pol);
+        int before_pawns = total_hand_pawns(p);
+        auto checks = generate_tsume_checks(p, pol);
+        Move drop_p1b{true, -1, -1, 8, 1, PieceType::PAWN, false};
+        Position nxt = apply_move(p, drop_p1b);
+        int after_pawns = total_hand_pawns(nxt);
+        check("O15_uchifuzume_no_depth_cap_variant",
+              ok && before_pawns == 17 && after_pawns == 16 && checks.empty());
+    }
+
     std::cout << "\nOracle Self-Test Summary: " << passed << "/" << (passed + failed) << " PASS\n";
     return (failed == 0) ? 0 : 1;
 }
@@ -1982,6 +2013,46 @@ int main(int argc, char** argv) {
 
     auto r = oracle.solve(p, cfg, hist);
     if (!emit_cert_path.empty()) {
+        std::string prefix_json;
+        {
+            std::ostringstream pj;
+            pj << "[";
+            if (!prefix_moves_str.empty()) {
+                std::istringstream pss(prefix_moves_str);
+                std::string tok;
+                bool first = true;
+                while (pss >> tok) {
+                    if (!first) pj << ",";
+                    first = false;
+                    pj << "\"" << json_escape(tok) << "\"";
+                }
+            }
+            pj << "]";
+            prefix_json = pj.str();
+        }
+
+        // TASK-07: If claiming shortest_guaranteed on a MATE_PROOF with plies >= 3,
+        // emit a companion BOUNDED_NO_MATE_PROOF at max_plies = plies - 2 so a zero-trust
+        // verifier can independently confirm minimality without trusting the solver.
+        bool emit_shortest = r.shortest_guaranteed;
+        int ref_bound = -1;
+        OracleResult ref_res;
+        bool has_shorter_ref = false;
+        if (r.verdict == OracleVerdict::MATE && emit_shortest && r.plies >= 2) {
+            ref_bound = (p.side == Color::BLACK && (r.plies % 2 == 1)) ? (r.plies - 2) : (r.plies - 1);
+            OracleConfig rcfg = cfg;
+            rcfg.max_plies = ref_bound;
+            rcfg.build_cert = true;
+            rcfg.exact_shortest = true;
+            ref_res = oracle.solve(p, rcfg, hist);
+            if (ref_res.verdict == OracleVerdict::BOUNDED_NO_MATE && ref_res.cert) {
+                has_shorter_ref = true;
+            } else {
+                // Never emit an unbacked shortest_guaranteed=true claim
+                emit_shortest = false;
+            }
+        }
+
         std::ostringstream coss;
         const char* cert_kind = "NONE";
         if (r.verdict == OracleVerdict::MATE) cert_kind = "MATE_PROOF";
@@ -1991,27 +2062,34 @@ int main(int argc, char** argv) {
         coss << "{\"schema\":\"oracle.cert.v1\","
              << "\"cert_kind\":\"" << cert_kind << "\","
              << "\"initial_sfen\":\"" << json_escape(sfen) << "\","
-             << "\"prefix_moves\":[";
-        if (!prefix_moves_str.empty()) {
-            std::istringstream pss(prefix_moves_str);
-            std::string tok;
-            bool first = true;
-            while (pss >> tok) {
-                if (!first) coss << ",";
-                first = false;
-                coss << "\"" << json_escape(tok) << "\"";
-            }
-        }
-        coss << "],"
+             << "\"prefix_moves\":" << prefix_json << ","
              << "\"max_plies\":" << cfg.max_plies << ","
              << "\"claimed_verdict\":\"" << verdict_str(r.verdict) << "\","
              << "\"claimed_plies\":" << r.plies << ","
-             << "\"claimed_shortest_guaranteed\":" << (r.shortest_guaranteed ? "true" : "false") << ","
+             << "\"claimed_shortest_guaranteed\":" << (emit_shortest ? "true" : "false") << ","
              << "\"claimed_path_dependent\":" << (r.path_dependent ? "true" : "false") << ","
              << "\"policy\":" << cfg.policy.to_json() << ","
              << "\"root\":";
         if (r.cert) serialize_cert_node(coss, *r.cert);
         else coss << "null";
+        coss << ",\"shorter_refutation\":";
+        if (has_shorter_ref) {
+            coss << "{\"schema\":\"oracle.cert.v1\","
+                 << "\"cert_kind\":\"BOUNDED_NO_MATE_PROOF\","
+                 << "\"initial_sfen\":\"" << json_escape(sfen) << "\","
+                 << "\"prefix_moves\":" << prefix_json << ","
+                 << "\"max_plies\":" << ref_bound << ","
+                 << "\"claimed_verdict\":\"BOUNDED_NO_MATE\","
+                 << "\"claimed_plies\":-1,"
+                 << "\"claimed_shortest_guaranteed\":false,"
+                 << "\"claimed_path_dependent\":" << (ref_res.path_dependent ? "true" : "false") << ","
+                 << "\"policy\":" << cfg.policy.to_json() << ","
+                 << "\"root\":";
+            serialize_cert_node(coss, *ref_res.cert);
+            coss << ",\"shorter_refutation\":null}";
+        } else {
+            coss << "null";
+        }
         coss << "}\n";
 
         if (emit_cert_path == "-") {

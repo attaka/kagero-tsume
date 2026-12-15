@@ -38,4 +38,20 @@ echo "=== [Step 7] Run Expanded Property-Based Testing Suite (P1..P7) ==="
 python3 "${ORACLE_DIR}/tests/property_tests.py"
 
 echo ""
+echo "=== [Step 8] Run Positional NoMate Normalizer Adversarial & G5 Regression (TASK-08) ==="
+python3 "${ORACLE_DIR}/verifier/cert_normalizer.py" --test-adversarial --test-g5
+
+echo ""
+echo "=== [Step 9] Run inferior_hand Empty-History Root Soundness Audit (TASK-09) ==="
+python3 "${ORACLE_DIR}/tests/inferior_hand_audit.py"
+
+echo ""
+echo "=== [Step 10] Run Excluded-8 Audit & Deep-Ply 9..15 Verification Suite (TASK-11) ==="
+python3 "${ORACLE_DIR}/tests/deep_ply_suite.py"
+
+echo ""
+echo "=== [Step 11] Run Three-Way Differential Verification Harness (KT / RT / Oracle, TASK-12) ==="
+python3 "${ORACLE_DIR}/interop/three_way_harness.py"
+
+echo ""
 echo "=== ALL ORACLE VERIFICATION SUITES PASSED ==="

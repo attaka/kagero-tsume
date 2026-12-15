@@ -112,3 +112,22 @@ GMN-01 / `MATHEMATICAL_MODEL.md` の `OPEN-01`（「閉じた位置戦略 `NoMat
 | `OPEN-01`（非空履歴部分局面・`contract_b`） | 9×9 具体 SFEN（G1, G4）により反例を構成 | `PROVEN` / `EMPIRICALLY_VERIFIED` |
 | `OPEN-01`（`rep_threshold = 4` や `inferior_hand` 下での位置戦略還元性） | `rep_threshold = 4` の空履歴ルートも安全性ゲームに帰着するが、`inferior_hand` 下での閉位置証明書構築は未証明 | `UNPROVEN` |
 | G5 実験の探索範囲 | 227 局面・最大 7 手・200,000 ノードに限定（大規模局面・11 手以上の長手数ループは未探索） | `EMPIRICALLY_VERIFIED`（範囲限定） |
+
+---
+
+## 5. 最終検証追記（TASK-08 回帰テスト・TASK-09 `inferior_hand` 監査）
+
+### 5.1 G5 複数選択 AND 23 事例の回帰テスト化（TASK-08）
+- `oracle/verifier/cert_normalizer.py --test-g5` により、G5 の 152 件の `UNBOUNDED_NO_MATE_PROOF`（うち DFS 証明木内で同一 AND 局面に複数応手が選択されていた **23 事例すべて**を含む）を毎回 `positional.nomate.v1` へ正規化し、`verify_positional_nomate` でゼロトラスト検証する回帰テストを確立した。
+- 実測結果（`oracle/results/cert_normalizer_g5.json`）：**152/152 PASS（複数選択 23/23 PASS、失敗 0 件）**（`EMPIRICALLY_VERIFIED`）。
+
+### 5.2 `inferior_hand` 空履歴ルート健全性監査（TASK-09）
+- `oracle/tests/inferior_hand_audit.py`（固定シード `20261216`、`oracle/results/inferior_hand_audit.json`）により、単玉・双玉双方で `inferior_hand`（盤面・手番一致かつ攻方持駒 $\le$ 祖先攻方持駒）の健全性構成要素を個別に監査した：
+  1. **`uchifuzume_hand_independence`（打ち歩詰め判定の攻方持駒独立性）**: 単玉 100 局面＋双玉 100 局面（`remaining` / `explicit` 混在）＝ **200/200 違反 0 件**（`EMPIRICALLY_VERIFIED`）。
+  2. **`move_set_hand_monotonicity`（攻方合法王手集合の持駒単調性）**: 単玉 100 局面＋双玉 100 局面 ＝ **200/200 違反 0 件**（`EMPIRICALLY_VERIFIED`）。
+  3. **`empty_history_root_equivalence`（`exact` vs `inferior_hand` の空履歴ルート判定比較、`max_plies=7`, `max_nodes=150,000`）**:
+     - 単玉（150 局面）：双方確定 135 件（`MATE` 27、`UNBOUNDED_NO_MATE` 76、`BOUNDED_NO_MATE` 32、片側/双方 `UNKNOWN` 15）で **135/135 完全一致（健全性違反 0 件）**。なお 2 局面で `inferior_hand` 側が `BOUNDED_NO_MATE` より早く `UNBOUNDED_NO_MATE` へ到達（早期打切り）。
+     - 双玉（150 局面）：双方確定 142 件（`MATE` 53、`UNBOUNDED_NO_MATE` 56、`BOUNDED_NO_MATE` 33、`UNKNOWN` 8）で **142/142 完全一致（健全性違反 0 件）**。
+  4. **`non_empty_history_isolation_G2`（非空履歴での判定反転の隔離確認）**: 非空履歴（祖先がより多い攻方持駒を保持）では、`exact` が `MATE(1)` を返す部分局面に対し `inferior_hand` が `UNBOUNDED_NO_MATE` を返すことを確認（`PROVEN`：非空履歴では不健全）。
+- **未証明事項の厳格隔離（`UNPROVEN`）**:
+  - 上記 277 件の空履歴ルート比較および 400 件の補題検査で反例は 0 件であったが、**双玉・`remaining` 持駒補完・打ち歩詰め・二歩を含む 9×9 全合法局面における `inferior_hand` 空履歴ルート健全性の一般証明は未完了（`UNPROVEN`）** である。特に双玉局面では、攻方持駒減少に伴い `remaining` 補完下の玉方持駒が増加し、玉方歩打ち合駒の打ち歩詰め判定（`def_uchifuzume = forbid`）と相互作用する境界条件の形式的機械証明が未実施であるため、`core.v1` の証明書規則では GMN-00 (`b4d88dc` / `ADV-06C`) と整合して `inferior_hand` を `REPETITION` 葉として受理しない方針を維持する。

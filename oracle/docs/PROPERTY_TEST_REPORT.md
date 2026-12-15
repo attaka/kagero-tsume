@@ -67,4 +67,34 @@
 ## 3. 未証明事項・テスト空間の限界
 
 - **探索深度・盤面規模**: P4–P7 は $d \le 3$〜$7$ の小規模局面を対象としており、11 手以上の長手数詰将棋や大規模双玉局面での性質成立は未検証（`UNPROVEN`）。
-- **外部 C++ / Rust 将棋ライブラリとの三者突合**: 本環境には外部 Python パッケージ（`cshogi` 等）が存在しないため、独立実装した純 Python 規則エンジンとの二者突合にとどまる（Kagero 本体とは 99 局面×4 深度の差分検証を実施済み、`rust-tsume` との直接突合は Task 5 の中立交換形式を通じて将来実施予定）。
+- **外部 C++ / Rust 将棋ライブラリとの三者突合**: TASK-12 にて `oracle/interop/three_way_harness.py` を整備し、C++ オラクル・Python `independent_shogi.py`・Rust `rust-tsume` の三者間で 100 局面（OR 50 + AND 50）の合法手生成完全一致（不一致 0 件）を `EMPIRICALLY_VERIFIED` した（詳細は `CROSS_ENGINE_ORACLE_SPEC.md` 第 7 節）。
+
+---
+
+## 4. 除外 8 局面の理由明文化と 9〜15 手深手数検証（TASK-11）
+
+`oracle/tests/deep_ply_suite.py`（結果保存先：`oracle/results/deep_ply_suite.json`）にて以下を実施・検証した。
+
+### 4.1 網羅候補 250 局面中の除外 8 局面の監査 `[PROVEN]` / `[EMPIRICALLY_VERIFIED]`
+- `generate_exhaustive_small_sfens()` の全 250 候補を C++ `tsume_oracle` および独立 Python `parse_sfen_strict` の双方で検査した結果、**242/250 件が合法、8 件が除外**され、両実装のエラーメッセージは全 8 件で完全一致した。
+- **除外 8 局面の厳密一覧と理由**:
+  - 対象インデックス：`32, 33, 34, 35`（`8k/9/6B2/9/9/9/9/9/9 b {-,G,S,P} 1`）および `104, 105, 106, 107`（`7lk/9/6B2/9/9/9/9/9/9 b {-,G,S,P} 1`）。
+  - 除外理由：全 8 件とも Family 1（玉 1a・攻方角 3c・2b 空きマス）であり、初期局面において先手番でありながら後手玉（1a）が先手角（3c）の斜め利きによりすでに王手されているため、`non-mover king already in check`（非手番玉への初期王手）として正当に拒否された。
+
+### 4.2 9〜15 手深手数強制詰みの独立検証 `[EMPIRICALLY_VERIFIED]`
+単玉・双玉・駒打ち終局・分岐角折り返しを含む **9・11・13・15 手詰みの 10 局面**すべてについて、(1) `max_plies = k` での厳密最短詰み（`shortest_guaranteed = true`）、(2) `max_plies = k - 2` での厳密境界反証（`BOUNDED_NO_MATE`）、(3) ゼロトラスト証明書検証（随伴 `shorter_refutation` を含む）、(4) Kagero 本体 `1T_shortest` / `4T_shortest` との手数完全一致を検証し、**10/10 PASS** を達成した：
+
+| ケース ID | 手数 | ノード数 | オラクル時間 (ms) | `k-2` 境界 | 証明書 / 最短検証 | Kagero 1T / 4T |
+|---|---:|---:|---:|---|---|---|
+| `D09_corridor_clean` | 9 | 10 | 0.23 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(9) / MATE(9) |
+| `D09_corridor_dual_king` | 9 | 10 | 0.23 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(9) / MATE(9) |
+| `D09_corridor_branching_P` | 9 | 10 | 0.23 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(9) / MATE(9) |
+| `D11_corridor_clean` | 11 | 12 | 0.27 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(11) / MATE(11) |
+| `D11_corridor_dual_king` | 11 | 12 | 0.29 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(11) / MATE(11) |
+| `D11_corner_lance` | 11 | 20 | 0.51 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(11) / MATE(11) |
+| `D13_corner_lance` | 13 | 22 | 0.52 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(13) / MATE(13) |
+| `D13_corner_lance_dual_king` | 13 | 22 | 0.54 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(13) / MATE(13) |
+| `D15_double_silver_corner` | 15 | 168 | 3.11 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(15) / MATE(15) |
+| `D15_double_silver_dual_king` | 15 | 168 | 3.30 | `BOUNDED_NO_MATE` | PASS / PASS | MATE(15) / MATE(15) |
+
+* **残存する限界（`UNPROVEN`）**: 分岐係数の高い一般の 17 手以上・広盤面長手数詰将棋に対する全幅探索検証は、計算量の制約上未実施である。

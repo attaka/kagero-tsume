@@ -147,4 +147,18 @@
 | 打ち歩詰め再帰検査の停止性・健全性・完全性 | 歩 18 枚保存則＋再帰上限 18 により保証 | `PROVEN` |
 | PV 検証と強制詰み証明の分離 | `cert_checker.py` により強制詰み全応手被覆を独立検証 | `PROVEN` / `EMPIRICALLY_VERIFIED` |
 | `shortest_guaranteed` と資源制限時の最短性 | `max_nodes` / `max_ms` 制限下で `MATE` 存在は健全、最短性は `shortest_guaranteed == true` のときのみ保証 | `PROVEN` / `EMPIRICALLY_VERIFIED` |
-| 正式仕様（Phase 2 凍結後）への最終適合性 | 正式仕様未凍結のため未確定（ポリシー切替で再検証可能な構成） | `UNPROVEN` |
+| 正式仕様（Phase 2 凍結後）への最終適合性 | 正式仕様未凍結のため未確定（`SPEC_ALIGNMENT_AUDIT.md` にて突合済み・凍結後即再検証可能） | `UNPROVEN` |
+
+---
+
+## 7. 最終健全性確立の追記（TASK-06・TASK-07）
+
+### 7.1 TASK-06：打ち歩詰め再帰の深度上限依存性の完全解消 `[PROVEN]`
+- 旧実装に存在した数値深度上限（`uchifuzume_depth` / `depth < 18`）を C++ オラクル（`oracle/src/tsume_oracle.cpp`）および独立 Python 規則エンジン（`oracle/verifier/independent_shogi.py`）の双方から完全に撤去した。
+- **整礎停止性証明（Well-Founded Termination）**: 打ち歩詰め相互再帰は、盤上への非捕獲歩打ち（`P*`）による王手判定時のみ発生する。盤上歩打ちは手番側の持駒歩を 1 枚消費し駒捕獲を伴わないため、双方の持駒歩合計 $M(s) = \text{hand}_B(P) + \text{hand}_W(P) \in \mathbb{N}$ が再帰呼び出しごとに厳密に 1 減少する（$M(s') = M(s) - 1 < M(s)$）。$(\mathbb{N}, <)$ の整礎性より、任意の有限初期局面（標準将棋の歩 18 枚上限に依存しない一般局面を含む）において再帰は必ず有限回で停止する。
+- 実装上も各再帰呼び出し直前に `assert(total_hand_pawns(nxt) == cur_pawns - 1)` を配置し、Release / ASan+UBSan の内蔵テスト `O15_uchifuzume_no_depth_cap_variant`（17 歩持ち打ち歩詰め）を含め 15/15 PASS を確認した（`PROVEN` / `EMPIRICALLY_VERIFIED`）。
+
+### 7.2 TASK-07：最短手数保証（`shortest_guaranteed`）の独立検証化 `[PROVEN]` / `[EMPIRICALLY_VERIFIED]`
+- 従来の `MATE_PROOF` は「$d$ 手以内の詰み存在（上界）」のみを独立証明し、`claimed_shortest_guaranteed = true` の真偽は探索器自己申告に依存していた。
+- 本改修により、オラクルが `MATE` かつ `shortest_guaranteed = true`（手数 $h \ge 2$）の証明書を出力する際、随伴探索（OR ルート奇数手詰みは `max_plies = h - 2`、それ以外は `h - 1`）を実行し、独立した `BOUNDED_NO_MATE_PROOF` を `shorter_refutation` フィールドに埋め込む仕様とした。随伴証明が構築できない場合（資源枯渇等）は `claimed_shortest_guaranteed` を必ず `false` へ降格する。
+- ゼロトラスト検査器 `cert_checker.py` は、`claimed_shortest_guaranteed == true` かつ検証高さ $h \ge 2$ の場合、`shorter_refutation` の存在・同一局面/履歴/ポリシー・`max_plies` の厳密一致・および `shorter_refutation` 自身の再帰的ゼロトラスト検証を必須とした。敵対的テスト `T12`〜`T15`（欠落・上限偽装・改竄・正当な `--any-mate`）を含め 15/15 PASS（`EMPIRICALLY_VERIFIED`）。

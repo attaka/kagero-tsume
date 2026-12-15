@@ -328,17 +328,23 @@ def pseudo_legal_moves(pos: PyPosition) -> List[str]:
     return moves
 
 
-def has_any_legal_evasion(pos: PyPosition, def_uchifuzume: str = "forbid", depth: int = 0) -> bool:
+def total_hand_pawns(pos: PyPosition) -> int:
+    return pos.hand["b"]["P"] + pos.hand["w"]["P"]
+
+
+def has_any_legal_evasion(pos: PyPosition, def_uchifuzume: str = "forbid") -> bool:
     us = pos.side
     them = opp(us)
+    cur_pawns = total_hand_pawns(pos)
     for m in pseudo_legal_moves(pos):
         nxt = apply_usi_unchecked(pos, m)
         if in_check(nxt, us):
             continue
         if m.startswith("P*") and in_check(nxt, them):
             apply_rule = (us == "b") or (def_uchifuzume == "forbid")
-            if apply_rule and depth < 18:
-                if not has_any_legal_evasion(nxt, def_uchifuzume, depth + 1):
+            if apply_rule:
+                assert total_hand_pawns(nxt) == cur_pawns - 1
+                if not has_any_legal_evasion(nxt, def_uchifuzume):
                     continue
         return True
     return False
@@ -347,6 +353,7 @@ def has_any_legal_evasion(pos: PyPosition, def_uchifuzume: str = "forbid", depth
 def legal_general_moves(pos: PyPosition, def_uchifuzume: str = "forbid") -> List[str]:
     us = pos.side
     them = opp(us)
+    cur_pawns = total_hand_pawns(pos)
     out: List[str] = []
     for m in pseudo_legal_moves(pos):
         nxt = apply_usi_unchecked(pos, m)
@@ -355,7 +362,8 @@ def legal_general_moves(pos: PyPosition, def_uchifuzume: str = "forbid") -> List
         if m.startswith("P*") and in_check(nxt, them):
             apply_rule = (us == "b") or (def_uchifuzume == "forbid")
             if apply_rule:
-                if not has_any_legal_evasion(nxt, def_uchifuzume, 1):
+                assert total_hand_pawns(nxt) == cur_pawns - 1
+                if not has_any_legal_evasion(nxt, def_uchifuzume):
                     continue
         out.append(m)
     out.sort()
@@ -365,6 +373,7 @@ def legal_general_moves(pos: PyPosition, def_uchifuzume: str = "forbid") -> List
 def legal_tsume_checks(pos: PyPosition, def_uchifuzume: str = "forbid") -> List[str]:
     us = pos.side
     them = opp(us)
+    cur_pawns = total_hand_pawns(pos)
     out: List[str] = []
     for m in pseudo_legal_moves(pos):
         nxt = apply_usi_unchecked(pos, m)
@@ -373,7 +382,8 @@ def legal_tsume_checks(pos: PyPosition, def_uchifuzume: str = "forbid") -> List[
         if in_check(nxt, us):
             continue
         if m.startswith("P*"):
-            if not has_any_legal_evasion(nxt, def_uchifuzume, 1):
+            assert total_hand_pawns(nxt) == cur_pawns - 1
+            if not has_any_legal_evasion(nxt, def_uchifuzume):
                 continue
         out.append(m)
     out.sort()

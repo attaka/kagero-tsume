@@ -105,4 +105,23 @@
 ## 6. 制限事項・未証明事項
 
 - **証明書サイズ `[PROVEN]`**: 本証明書は TT 圧縮を行わない全幅木表現であるため、小規模局面（概ね $\le 7$ 手、ノード数数万以下）の参照検証用途に適する。大規模局面向けの DAG / 閉位置戦略圧縮形式（`AD-04`）との橋渡しは `CROSS_ENGINE_ORACLE_SPEC.md` で定義する。
-- **検査器自身の形式的検証**: `independent_shogi.py` と `cert_checker.py` は C++ オラクルとの 700 局面完全一致および 11 種敵対的テストで `EMPIRICALLY_VERIFIED` だが、定理証明支援系（Coq/Lean 等）による機械検証は未実施（`UNPROVEN`）。
+- **検査器自身の形式的検証**: `independent_shogi.py` と `cert_checker.py` は C++ オラクル・Rust `rust-tsume` との独立三者突合および 15 種敵対的テストで `EMPIRICALLY_VERIFIED` だが、定理証明支援系（Coq/Lean 等）による機械検証は未実施（`UNPROVEN`）。
+
+---
+
+## 7. 拡張仕様と実測検証（TASK-07・TASK-08）
+
+### 7.1 `shorter_refutation` による最短手数保証のゼロトラスト検証（TASK-07）
+- `oracle.cert.v1` に `shorter_refutation` フィールド（`BOUNDED_NO_MATE_PROOF` または `null`）を導入。
+- `claimed_shortest_guaranteed == true` かつ証明木高さ $h \ge 2$ の場合、検査器 `cert_checker.py` は `shorter_refutation` に対し以下を独立検査する：
+  1. `cert_kind == "BOUNDED_NO_MATE_PROOF"` かつ `initial_sfen` / `prefix_moves` / `policy` が主証明書と完全一致。
+  2. `max_plies == h - 2`（OR ルート奇数手詰み）または `h - 1`。
+  3. `verify_certificate(shorter_refutation)` がゼロトラストで受理されること。
+- **敵対的テスト拡充結果（`cert_checker.py --test-adversarial`）**: **15/15 PASS**（`T01`–`T11` に加え、`T12` 随伴欠落偽造拒否、`T13` 上界過小偽造拒否、`T14` 随伴内部改竄拒否、`T15` `--any-mate` 正常受理）。
+
+### 7.2 `oracle.cert.v1` $\to$ `positional.nomate.v1` 正規化変換器（TASK-08）
+- `oracle/verifier/cert_normalizer.py` を新規実装し、空履歴ルート（`prefix_moves == []`、`history_contract == "contract_b"`、`rep_key == "exact"`）の `UNBOUNDED_NO_MATE_PROOF` を位置的不詰み証明書 `positional.nomate.v1`（各 `ExactKey` に一意の `state_id`、OR 状態は全王手遷移を被覆、AND 状態は単一の合法応手 `chosen_move` と遷移先を保持）へ正規化する。
+- **Collapse Lemma 正規化アルゴリズム `[PROVEN]`**: DFS 証明木内の同一 AND `ExactKey` に複数応手が現れた場合、最小深度（または最初に現れた合法閉包）の単一選択へ縮約し、ルートからの BFS 到達可能状態のみを残すことで位置戦略の閉性を保存する。
+- **ゼロトラスト独立検査器 `verify_positional_nomate` 結果**:
+  - 敵対的改竄テスト（`N01`–`N07`: 正常受理、ルート欠落、OR 王手欠落、AND 非合法応手、閉包外遷移、到達不能孤立サイクル、重複 `ExactKey`）: **7/7 PASS**（`EMPIRICALLY_VERIFIED`）。
+  - **G5 全件回帰テスト（23 件の複数選択 AND 事例を含む）**: **152/152** の `UNBOUNDED_NO_MATE_PROOF` すべてが `positional.nomate.v1` へ正規化され、ゼロトラスト独立検証を **失敗 0 件** で通過（`oracle/results/cert_normalizer_g5.json`、`EMPIRICALLY_VERIFIED`）。

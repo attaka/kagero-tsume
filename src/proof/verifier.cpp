@@ -954,7 +954,7 @@ VerificationResult verify_certificate_json(
     const VerifyBudget& budget,
     ProfileScope scope) {
     ProofCertificate cert;
-    auto parse_res = parse_certificate_json(json_text, cert, scope);
+    auto parse_res = parse_certificate_json(json_text, cert, scope, budget);
     if (parse_res.status != VerificationStatus::VALID) {
         return parse_res;
     }

@@ -103,6 +103,17 @@ static void test_adversarial_dataset_47() {
     int passed = 0;
     for (const auto& mc : cases) {
         std::string json = read_file_str(base + mc.file);
+        // Legacy 47-case dataset pre-dates explicit defender_hand_mode; inject "remaining"
+        // only when "ruleset" is present without "defender_hand_mode" (native_direct_10 runs raw).
+        if (mc.case_id != "ADV-11D" && mc.case_id != "ADV-11F") {
+            size_t rs_pos = json.find("\"ruleset\"");
+            if (rs_pos != std::string::npos && json.find("\"defender_hand_mode\"", rs_pos) == std::string::npos) {
+                size_t brace = json.find('{', rs_pos);
+                if (brace != std::string::npos) {
+                    json.insert(brace + 1, "\"defender_hand_mode\":\"remaining\",");
+                }
+            }
+        }
         std::atomic<bool> ext_stop{mc.has_ext_stop};
         VerifyBudget b = mc.budget;
         if (mc.has_ext_stop) b.external_stop = &ext_stop;
@@ -129,7 +140,7 @@ static void test_json_strictness_and_4step() {
             "format_version": "kagero.cert.v1",
             "extra_unknown": 123,
             "certificate_kind": "mate",
-            "ruleset": {"king_mode": "single_king", "history_contract": "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden"},
+            "ruleset": {"king_mode": "single_king", "defender_hand_mode": "remaining", "history_contract": "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden"},
             "initial_sfen": "4k4/9/4P4/9/9/9/9/9/9 b G 1",
             "initial_history_moves": [],
             "attacker": "black",
@@ -160,7 +171,7 @@ static void test_json_strictness_and_4step() {
         std::string j = R"({
             "format_version": "kagero.cert.v1",
             "certificate_kind": "mate",
-            "ruleset": {"king_mode": "single_king", "history_contract": "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden"},
+            "ruleset": {"king_mode": "single_king", "defender_hand_mode": "remaining", "history_contract": "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden"},
             "initial_sfen": "4k4/9/4P4/9/9/9/9/9/9 b G 1",
             "initial_history_moves": [],
             "attacker": "black",
@@ -184,7 +195,7 @@ static void test_json_strictness_and_4step() {
         std::string j = R"({
             "format_version": "kagero.cert.v1",
             "certificate_kind": "mate",
-            "ruleset": {"king_mode": "dual_king", "history_contract": "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden"},
+            "ruleset": {"king_mode": "dual_king", "defender_hand_mode": "remaining", "history_contract": "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden"},
             "initial_sfen": "4k4/9/4P4/9/9/9/9/9/4K4 b G 1",
             "initial_history_moves": [],
             "attacker": "black",
@@ -390,9 +401,83 @@ static void test_oracle_differential_moves() {
     std::cout << "oracle_differential_moves: 10/10 PASSED\n";
 }
 
+static void test_native_direct_10() {
+    const std::string base = "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/native_direct/";
+    auto cases = load_manifest(base + "native_manifest.json");
+    assert(cases.size() == 10);
+    int passed = 0;
+    for (const auto& mc : cases) {
+        std::string json = read_file_str(base + mc.file);
+        auto res = verify_certificate_json(json, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
+        std::string got_status = to_string(res.status);
+        std::string got_kind = to_string(res.failure_kind);
+        if (got_status != mc.expected_status || got_kind != mc.expected_failure_kind) {
+            std::cerr << "FAIL " << mc.case_id
+                      << " expected=" << mc.expected_status << "/" << mc.expected_failure_kind
+                      << " got=" << got_status << "/" << got_kind
+                      << " msg=" << res.message << "\n";
+            assert(false);
+        }
+        ++passed;
+    }
+    std::cout << "native_direct_10: " << passed << "/10 PASSED\n";
+}
+
+static void test_json_resource_limits() {
+    const std::string base_json = read_file_str("docs/phase2_adversarial_dataset/cases/BASE-01_mate_1ply.json");
+    // 1. Raw input bytes > max_verify_bytes at JSON entry -> UNKNOWN(VERIFY_MEMORY_LIMIT)
+    {
+        VerifyBudget b;
+        b.max_verify_bytes = 64;
+        auto r = verify_certificate_json(base_json, b);
+        assert(r.status == VerificationStatus::UNKNOWN);
+        assert(r.failure_kind == VerificationFailureKind::VERIFY_MEMORY_LIMIT);
+    }
+    // 2. Huge generated JSON (> 2 MiB) with 1 MiB budget -> UNKNOWN(VERIFY_MEMORY_LIMIT)
+    {
+        VerifyBudget b;
+        b.max_verify_bytes = 1024ULL * 1024ULL;
+        std::string huge = "{\"format_version\":\"kagero.cert.v1\",\"pad\":\"";
+        huge.append(2ULL * 1024ULL * 1024ULL, 'a');
+        huge += "\"}";
+        auto r = verify_certificate_json(huge, b);
+        assert(r.status == VerificationStatus::UNKNOWN);
+        assert(r.failure_kind == VerificationFailureKind::VERIFY_MEMORY_LIMIT);
+    }
+    // 3. Deep nesting (> MAX_DEPTH=64) -> INVALID(MALFORMED_HEADER_OR_SFEN)
+    {
+        std::string deep;
+        for (int i = 0; i < 80; ++i) deep.push_back('[');
+        for (int i = 0; i < 80; ++i) deep.push_back(']');
+        auto r = verify_certificate_json(deep);
+        assert(r.status == VerificationStatus::INVALID);
+        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+    }
+    // 4. external_stop at JSON entry -> UNKNOWN(VERIFY_EXTERNAL_STOP)
+    {
+        std::atomic<bool> stop{true};
+        VerifyBudget b;
+        b.external_stop = &stop;
+        auto r = verify_certificate_json(base_json, b);
+        assert(r.status == VerificationStatus::UNKNOWN);
+        assert(r.failure_kind == VerificationFailureKind::VERIFY_EXTERNAL_STOP);
+    }
+    // 5. force_deadline_expired at JSON entry -> UNKNOWN(VERIFY_TIME_LIMIT)
+    {
+        VerifyBudget b;
+        b.force_deadline_expired = true;
+        auto r = verify_certificate_json(base_json, b);
+        assert(r.status == VerificationStatus::UNKNOWN);
+        assert(r.failure_kind == VerificationFailureKind::VERIFY_TIME_LIMIT);
+    }
+    std::cout << "json_resource_limits: 5/5 PASSED\n";
+}
+
 int main() {
     test_adversarial_dataset_47();
+    test_native_direct_10();
     test_json_strictness_and_4step();
+    test_json_resource_limits();
     test_contract_a_vs_b_and_thm_dag_01();
     test_thm_dag_01_and_contract_a();
     test_normalization_and_mutants();

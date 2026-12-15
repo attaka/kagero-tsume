@@ -63,7 +63,7 @@ static void test_sat_bound() {
     assert(max_f.has_value());
     assert(*max_f == SatBound::max_finite());
     assert(!max_f->is_infinite());
-    assert(max_f->value == UMAX - 1u);
+    assert(max_f->value() == UMAX - 1u);
 
     // MAX_FINITE - 1 + 1 == MAX_FINITE without overflow
     auto near_max = SatBound::finite(SatBound::MAX_FINITE - 1u);
@@ -340,12 +340,26 @@ static void test_parse_sfen_pre03a_and_adversarial() {
     // Out-of-order valid hand string (white pawn, black rook)
     assert(parse_sfen_checked("4k4/9/9/9/9/9/9/9/9 b pR 1", core, Color::BLACK).status.status == VerificationStatus::VALID);
 
-    // 9. Extra tokens, bad ply, turn mismatch
+    // 9. Extra tokens, bad ply, explicit turn mismatch, uppercase turn (P3-02), odd-history turn (P2-02)
     expect_invalid("4k4/9/9/9/9/9/9/9/9 b - 1 extra");
     expect_invalid("4k4/9/9/9/9/9/9/9/9 b - 0");
     expect_invalid("4k4/9/9/9/9/9/9/9/9 b - abc");
     expect_invalid("4k4/9/9/9/9/9/9/9/9 b - 99999999999999999999999");
-    expect_invalid("4k4/9/9/9/9/9/9/9/9 w - 1", core, Color::BLACK);
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 B - 1", core, Color::BLACK);
+    expect_invalid("4k4/9/9/9/9/9/9/9/9 W - 1", core, Color::BLACK);
+    {
+        // Explicit expected_turn_override mismatch must be rejected
+        auto r = parse_sfen_checked("4k4/9/9/9/9/9/9/9/9 w - 1", core, Color::BLACK,
+                                    ProfileScope::KAGERO_INTERNAL, Color::BLACK);
+        assert(r.status.status == VerificationStatus::INVALID);
+        assert(r.status.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+    }
+    {
+        // Odd-length history P_start (w to move with BLACK attacker) must be accepted when override is omitted
+        auto r = parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/9 w G 1", core, Color::BLACK);
+        assert(r.status.status == VerificationStatus::VALID);
+        assert(r.key.turn == Color::WHITE);
+    }
 }
 
 int main() {

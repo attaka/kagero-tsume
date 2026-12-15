@@ -8,17 +8,15 @@ namespace kagero::proof {
 
 // SatBound := Infinite | Finite(uint32_t value), where Finite range is 0 ..= UINT32_MAX - 1.
 // Prevents saturating arithmetic from ever silently promoting Finite(UINT32_MAX - 1) to Infinite.
-// Constructors/finite_unchecked are private so invalid SatBound (value > MAX_FINITE) cannot be constructed externally.
-struct SatBound {
+// Fields are private so invalid SatBound (value > MAX_FINITE) cannot be constructed or mutated externally.
+class SatBound {
+public:
     static constexpr uint32_t MAX_FINITE = std::numeric_limits<uint32_t>::max() - 1u;
 
     enum class Kind : uint8_t {
         FINITE = 0,
         INFINITE = 1
     };
-
-    Kind kind = Kind::FINITE;
-    uint32_t value = 0;
 
     constexpr SatBound() = default;
 
@@ -39,27 +37,32 @@ struct SatBound {
         return SatBound{Kind::FINITE, v};
     }
 
-    constexpr bool is_infinite() const { return kind == Kind::INFINITE; }
-    constexpr bool is_finite() const { return kind == Kind::FINITE; }
-    constexpr bool is_valid() const { return is_infinite() || value <= MAX_FINITE; }
+    constexpr Kind kind() const { return kind_; }
+    constexpr uint32_t value() const { return value_; }
+    constexpr bool is_infinite() const { return kind_ == Kind::INFINITE; }
+    constexpr bool is_finite() const { return kind_ == Kind::FINITE; }
+    constexpr bool is_valid() const { return is_infinite() || value_ <= MAX_FINITE; }
 
     constexpr bool operator==(const SatBound& o) const {
-        if (kind != o.kind) return false;
-        return is_infinite() || value == o.value;
+        if (kind_ != o.kind_) return false;
+        return is_infinite() || value_ == o.value_;
     }
     constexpr bool operator!=(const SatBound& o) const { return !(*this == o); }
 
     constexpr bool operator<(const SatBound& o) const {
         if (is_infinite()) return false;
         if (o.is_infinite()) return true;
-        return value < o.value;
+        return value_ < o.value_;
     }
     constexpr bool operator<=(const SatBound& o) const { return (*this < o) || (*this == o); }
     constexpr bool operator>(const SatBound& o) const { return o < *this; }
     constexpr bool operator>=(const SatBound& o) const { return !(*this < o); }
 
 private:
-    constexpr SatBound(Kind k, uint32_t v) : kind(k), value(v) {}
+    Kind kind_ = Kind::FINITE;
+    uint32_t value_ = 0;
+
+    constexpr SatBound(Kind k, uint32_t v) : kind_(k), value_(v) {}
 
     static constexpr SatBound finite_unchecked(uint32_t v) {
         return SatBound{Kind::FINITE, v};
@@ -84,10 +87,10 @@ inline constexpr SatAddResult sat_add1(SatBound b) {
     if (b.is_infinite()) {
         return SatAddResult{false, SatBound::infinite()};
     }
-    if (b.value >= SatBound::MAX_FINITE) {
+    if (b.value_ >= SatBound::MAX_FINITE) {
         return SatAddResult{true, b};
     }
-    return SatAddResult{false, SatBound::finite_unchecked(b.value + 1u)};
+    return SatAddResult{false, SatBound::finite_unchecked(b.value_ + 1u)};
 }
 
 inline constexpr SatBound sat_min(SatBound a, SatBound b) {

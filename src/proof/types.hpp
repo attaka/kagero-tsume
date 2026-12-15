@@ -311,6 +311,11 @@ inline VerificationResult validate_header_metadata(
             "claim does not match certificate_kind");
     }
     const bool has_hist = !h.initial_history_moves.empty();
+    if (scope == ProfileScope::CORE_V1 && has_hist) {
+        return VerificationResult::make_failure(
+            VerificationFailureKind::UNSUPPORTED_PROFILE,
+            "core.v1 forbids non-empty initial_history_moves");
+    }
     if (!has_hist && h.claim_scope != ClaimScope::POSITIONAL_AND_HISTORY) {
         return VerificationResult::make_failure(
             VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
@@ -559,12 +564,11 @@ inline SfenParseResult parse_sfen_checked(
         }
     }
 
-    if (side_str == "b" || side_str == "B") key.turn = Color::BLACK;
-    else if (side_str == "w" || side_str == "W") key.turn = Color::WHITE;
+    if (side_str == "b") key.turn = Color::BLACK;
+    else if (side_str == "w") key.turn = Color::WHITE;
     else return malformed("invalid turn in SFEN");
 
-    const Color required_turn = expected_turn_override.value_or(expected_attacker);
-    if (key.turn != required_turn) {
+    if (expected_turn_override.has_value() && key.turn != *expected_turn_override) {
         return malformed("SFEN turn mismatch");
     }
 

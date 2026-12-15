@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -43,9 +44,16 @@ struct JsonValue {
 
 class JsonParser {
 public:
-    explicit JsonParser(const std::string& src) : s_(src) {}
+    JsonParser(const std::string& src, const VerifyBudget& budget)
+        : s_(src),
+          budget_(budget),
+          start_tp_(std::chrono::steady_clock::now()),
+          est_bytes_(src.size()) {}
+
+    VerificationFailureKind failure_kind() const { return fail_kind_; }
 
     bool parse(JsonValue& out, std::string& err) {
+        if (!check_budget(0, err)) return false;
         skip_ws();
         if (!parse_value(out, 0, err)) return false;
         skip_ws();
@@ -59,7 +67,41 @@ public:
 private:
     static constexpr int MAX_DEPTH = 64;
     const std::string& s_;
+    const VerifyBudget& budget_;
+    std::chrono::steady_clock::time_point start_tp_;
+    uint64_t est_bytes_ = 0;
+    uint64_t value_count_ = 0;
+    VerificationFailureKind fail_kind_ = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
     size_t pos_ = 0;
+
+    bool check_budget(uint64_t add_bytes, std::string& err) {
+        est_bytes_ += add_bytes;
+        if (est_bytes_ > budget_.max_verify_bytes) {
+            fail_kind_ = VerificationFailureKind::VERIFY_MEMORY_LIMIT;
+            err = "JSON input/AST exceeds max_verify_bytes";
+            return false;
+        }
+        if (budget_.external_stop && budget_.external_stop->load(std::memory_order_relaxed)) {
+            fail_kind_ = VerificationFailureKind::VERIFY_EXTERNAL_STOP;
+            err = "external_stop triggered during JSON parsing";
+            return false;
+        }
+        if (budget_.force_deadline_expired) {
+            fail_kind_ = VerificationFailureKind::VERIFY_TIME_LIMIT;
+            err = "verification deadline expired during JSON parsing";
+            return false;
+        }
+        if (budget_.max_time_ms > 0.0 && (value_count_ & 1023u) == 0u) {
+            auto now = std::chrono::steady_clock::now();
+            double elapsed_ms = std::chrono::duration<double, std::milli>(now - start_tp_).count();
+            if (elapsed_ms > budget_.max_time_ms) {
+                fail_kind_ = VerificationFailureKind::VERIFY_TIME_LIMIT;
+                err = "max_time_ms exceeded during JSON parsing";
+                return false;
+            }
+        }
+        return true;
+    }
 
     void skip_ws() {
         while (pos_ < s_.size()) {
@@ -70,6 +112,8 @@ private:
     }
 
     bool parse_value(JsonValue& out, int depth, std::string& err) {
+        ++value_count_;
+        if (!check_budget(sizeof(JsonValue), err)) return false;
         if (depth > MAX_DEPTH) {
             err = "JSON nesting depth exceeded";
             return false;
@@ -342,15 +386,32 @@ const JsonValue* find_field(const JsonObject& obj, const char* key) {
 VerificationResult parse_certificate_json(
     const std::string& json_text,
     ProofCertificate& out_cert,
-    ProfileScope scope) {
+    ProfileScope scope,
+    const VerifyBudget& budget) {
     auto malformed = [](const std::string& msg) {
         return VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, msg);
     };
 
+    if (budget.external_stop && budget.external_stop->load(std::memory_order_relaxed)) {
+        return VerificationResult::make_failure(
+            VerificationFailureKind::VERIFY_EXTERNAL_STOP, "external_stop triggered at JSON entry");
+    }
+    if (budget.force_deadline_expired) {
+        return VerificationResult::make_failure(
+            VerificationFailureKind::VERIFY_TIME_LIMIT, "verification deadline expired at JSON entry");
+    }
+    if (json_text.size() > budget.max_verify_bytes) {
+        return VerificationResult::make_failure(
+            VerificationFailureKind::VERIFY_MEMORY_LIMIT, "raw JSON exceeds max_verify_bytes");
+    }
+
     JsonValue root_val;
     std::string parse_err;
-    JsonParser parser(json_text);
+    JsonParser parser(json_text, budget);
     if (!parser.parse(root_val, parse_err)) {
+        if (parser.failure_kind() != VerificationFailureKind::MALFORMED_HEADER_OR_SFEN) {
+            return VerificationResult::make_failure(parser.failure_kind(), parse_err);
+        }
         return malformed("JSON syntax error: " + parse_err);
     }
     if (!root_val.is_obj()) {
@@ -401,16 +462,13 @@ VerificationResult parse_certificate_json(
         return true;
     };
 
-    std::string km_str, dhm_str = "remaining", hc_str, mm_str, uf_str;
+    std::string km_str, dhm_str, hc_str, mm_str, uf_str;
     if (!get_req_str(rs_obj, "king_mode", km_str) ||
+        !get_req_str(rs_obj, "defender_hand_mode", dhm_str) ||
         !get_req_str(rs_obj, "history_contract", hc_str) ||
         !get_req_str(rs_obj, "mudaai_mode", mm_str) ||
         !get_req_str(rs_obj, "uchifuzume", uf_str)) {
         return malformed("missing required ruleset field");
-    }
-    if (const JsonValue* dhm_val = find_field(rs_obj, "defender_hand_mode")) {
-        if (!dhm_val->is_str()) return malformed("defender_hand_mode must be string");
-        dhm_str = std::get<std::string>(dhm_val->data);
     }
 
     Ruleset rs;
@@ -533,15 +591,27 @@ VerificationResult parse_certificate_json(
         const JsonValue* kind_v = find_field(n_obj, "kind");
         const JsonValue* pd_v = find_field(n_obj, "path_dependent");
         const JsonValue* edges_v = find_field(n_obj, "edges");
-        if (!id_v || !kind_v || !kind_v->is_str() || !pd_v || !pd_v->is_bool() || !edges_v || !edges_v->is_arr()) {
+        if (!id_v || !kind_v || !kind_v->is_str() || !edges_v || !edges_v->is_arr()) {
             return malformed("missing or invalid node field");
+        }
+        bool path_dep = false;
+        if (out_cert.header.certificate_kind == CertificateKind::VALUE_LOWER_BOUND) {
+            if (!pd_v || !pd_v->is_bool()) {
+                return malformed("value_lower_bound node requires boolean path_dependent");
+            }
+            path_dep = std::get<bool>(pd_v->data);
+        } else if (pd_v != nullptr) {
+            if (!pd_v->is_bool()) {
+                return malformed("node.path_dependent must be boolean");
+            }
+            path_dep = std::get<bool>(pd_v->data);
         }
         auto id_u32 = id_v->as_u32();
         if (!id_u32.has_value()) return malformed("node.id must be uint32");
 
         DagNode node;
         node.id = *id_u32;
-        node.path_dependent = std::get<bool>(pd_v->data);
+        node.path_dependent = path_dep;
         const std::string& ks = std::get<std::string>(kind_v->data);
         if (ks == "mated") node.kind = DagNodeKind::MATED;
         else if (ks == "attack_or") node.kind = DagNodeKind::ATTACK_OR;

@@ -78,7 +78,8 @@ public:
 VerificationResult parse_certificate_json(
     const std::string& json_text,
     ProofCertificate& out_cert,
-    ProfileScope scope = ProfileScope::KAGERO_INTERNAL);
+    ProfileScope scope = ProfileScope::KAGERO_INTERNAL,
+    const VerifyBudget& budget = VerifyBudget{});
 
 VerificationResult verify_certificate_json(
     const std::string& json_text,

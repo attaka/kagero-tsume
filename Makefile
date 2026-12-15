@@ -11,7 +11,11 @@ ADV_DIR     ?= tests/data/adversarial_47
 SAN_FLAGS   ?= -O1 -g -std=c++20 -Wall -Wextra -Werror -pthread \
                -fsanitize=address,undefined -fno-omit-frame-pointer
 
-.PHONY: all pgo test test-phase2 test-asan test-all bench clean
+PHASE2A_TEST := build/test_phase2a
+ADV_DRIVER   := build/adversarial_driver
+V1_MANIFEST  ?= reference/docs/phase2_adversarial_dataset/manifest.json
+
+.PHONY: all pgo test test-phase2 phase2a-test adversarial-driver test-asan test-all bench clean
 
 all: $(TARGET)
 
@@ -35,6 +39,20 @@ $(PHASE2_TEST): tests/phase2_test.cpp $(PROOF_SRC) $(PROOF_HDR)
 test-phase2: $(PHASE2_TEST)
 	./$(PHASE2_TEST) $(ADV_DIR)
 
+$(PHASE2A_TEST): tests/test_phase2a.cpp $(PROOF_SRC) $(PROOF_HDR)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -Isrc -Isrc/proof -o $@ tests/test_phase2a.cpp $(PROOF_SRC)
+
+phase2a-test: $(PHASE2A_TEST)
+	./$(PHASE2A_TEST)
+
+$(ADV_DRIVER): tests/adversarial_driver.cpp $(PROOF_SRC) $(PROOF_HDR)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -Isrc -Isrc/proof -o $@ tests/adversarial_driver.cpp $(PROOF_SRC)
+
+adversarial-driver: $(ADV_DRIVER)
+	./$(ADV_DRIVER) $(V1_MANIFEST)
+
 build/kagero_tsume_asan: $(SRC)
 	@mkdir -p build
 	$(CXX) $(SAN_FLAGS) -o $@ $<
@@ -54,4 +72,5 @@ bench: $(TARGET)
 
 clean:
 	rm -f $(TARGET) $(TARGET).profgen kagero_*.profraw $(PROFDATA) \
-	      $(PHASE2_TEST) build/kagero_tsume_asan build/phase2_test_asan
+	      $(PHASE2_TEST) $(PHASE2A_TEST) $(ADV_DRIVER) \
+	      build/kagero_tsume_asan build/phase2_test_asan

@@ -7334,6 +7334,60 @@ inline int run_self_test(bool verbose_stats = false) {
                       << " plies=0  ver=" << (ok ? "OK" : "NG") << "\n";
             if (ok) extra_passed++;
         }
+        // Regression: instant futile-interposition collapse + staged interposition under --shortest
+        // across all 4 paths (mid/mid_worker/mid_bounded/mid_bounded_worker) in 1T and 4T.
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver reg_solver(1u << 14);
+            DfPnSolver::Config rcfg;
+            rcfg.max_nodes = 200000;
+            rcfg.find_shortest = true;
+            rcfg.verify_proof = true;
+            rcfg.num_threads = nthreads;
+            rcfg.staged_interpositions = true;
+            Position p_io;
+            bool ok = p_io.parse_sfen(sfen_inter_only_mate);
+            if (ok) {
+                auto r_on = reg_solver.solve(p_io, rcfg);
+                DfPnSolver reg_solver_off(1u << 14);
+                rcfg.staged_interpositions = false;
+                auto r_off = reg_solver_off.solve(p_io, rcfg);
+                ok = (r_on.verdict == Verdict::MATE && r_on.verified && r_on.shortest_proven &&
+                      r_on.verified_max_plies == 3 && r_on.stats.mudaai_skips > 0 &&
+                      r_off.verdict == Verdict::MATE && r_off.verified && r_off.shortest_proven &&
+                      r_off.verified_max_plies == 3 && r_off.stats.mudaai_skips > 0);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T27_instant_mudaai_sh_1T" : "T28_instant_mudaai_sh_4T")
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " plies=3  ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
+        // Regression: split TranspositionTable (dom_clusters_ / work_clusters_) under tight TT budget
+        // with --shortest in 1T and 4T.
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver reg_solver(1u << 10);
+            DfPnSolver::Config rcfg;
+            rcfg.max_nodes = 300000;
+            rcfg.find_shortest = true;
+            rcfg.verify_proof = true;
+            rcfg.num_threads = nthreads;
+            Position p_tt;
+            bool ok = p_tt.parse_sfen(suite[10].sfen); // T11_9ply_rook_gold
+            if (ok) {
+                auto r_tt = reg_solver.solve(p_tt, rcfg);
+                ok = (r_tt.verdict == Verdict::MATE && r_tt.verified &&
+                      r_tt.shortest_proven && r_tt.verified_max_plies == 9);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T29_split_tt_pressure_1T" : "T30_split_tt_pressure_4T")
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " plies=9  ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
     }
 
     const int total_cases = static_cast<int>(suite.size()) + extra_total;

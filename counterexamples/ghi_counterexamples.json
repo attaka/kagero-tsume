@@ -1,0 +1,103 @@
+{
+  "schema_version": "1.0",
+  "description": "Kagero Phase 2 GHI & Hand-Dominance Counterexample Dataset (TASK-03 / TASK-07)",
+  "model": "M0 (no muda-ai exclusion, 1 legal move = 1 ply)",
+  "cases": [
+    {
+      "id": "CE-ABS-01",
+      "kind": "abstract_reachability_game",
+      "target_theorem": "THM-01",
+      "status": "PROVEN",
+      "or_nodes": ["p0", "p", "z"],
+      "and_nodes": ["b", "c", "d", "t"],
+      "mated_terminals": ["t"],
+      "edges": {
+        "p0": ["b", "c"],
+        "b": ["p"],
+        "c": ["z"],
+        "z": ["t", "d"],
+        "d": ["p"],
+        "p": ["c"],
+        "t": []
+      },
+      "rho_1": ["p0", "b", "p"],
+      "rho_2": ["p0", "c", "z", "d", "p"],
+      "expected_pos_plies": 3,
+      "expected_rho1_contractA": "MATE(3)",
+      "expected_rho1_contractB": "MATE(3)",
+      "expected_rho2_contractA": "NO_MATE",
+      "expected_rho2_contractB": "NO_MATE"
+    },
+    {
+      "id": "CE-DAG-01",
+      "kind": "non_injective_acyclic_dag",
+      "target_theorem": "THM-DAG-01",
+      "status": "PROVEN",
+      "initial_ancestors_A0": [],
+      "nodes": {
+        "v0": {"pos": "p0", "kind": "ATTACK_CHOICE"},
+        "v1": {"pos": "q",  "kind": "DEFEND_ALL"},
+        "v2": {"pos": "q_prime", "kind": "ATTACK_CHOICE"},
+        "v3": {"pos": "q",  "kind": "DEFEND_ALL"},
+        "v4": {"pos": "t",  "kind": "MATED"}
+      },
+      "edges": [["v0", "v1"], ["v1", "v2"], ["v2", "v3"], ["v3", "v4"]],
+      "expected_ext_disjoint": true,
+      "expected_node_acyclic": true,
+      "expected_pos_injective": false,
+      "expected_internal_path_simple": false
+    },
+    {
+      "id": "CE-SHOGI-01",
+      "kind": "real_shogi_9x9_two_start_core",
+      "target_theorem": "THM-01 / OPEN-01",
+      "status": "PROVEN_TWO_START_CORE",
+      "single_common_root_status": "UNPROVEN",
+      "merge_position": {
+        "name": "p",
+        "sfen": "9/9/9/7+R1/6gPP/6p1k/6lR1/6GBB/9 b - 1",
+        "expected_pos_mate_plies": 3,
+        "expected_unique_winning_move": "2g1g",
+        "expected_pv": ["2g1g", "1f2f", "3h2g"]
+      },
+      "cycle_positions": {
+        "c": "9/9/9/7+R1/6gPP/6p1k/6l1R/6GBB/9 w - 1",
+        "z": "9/9/9/7+R1/6gPP/6pk1/6l1R/6GBB/9 b - 1",
+        "d": "9/9/9/7+R1/6gPP/6pk1/6lR1/6GBB/9 w - 1"
+      },
+      "histories": [
+        {
+          "name": "rho_1",
+          "start_sfen": "9/9/9/7+R1/6gPP/6pk1/6l2/6GBB/9 b R 1",
+          "moves": ["R*2g", "2f1f"],
+          "expected_contractA_value": "MATE(3)",
+          "expected_contractB_value": "MATE(3)"
+        },
+        {
+          "name": "rho_2",
+          "start_sfen": "9/9/9/7+R1/6gPP/6p1k/6l2/6GBB/9 b R 1",
+          "moves": ["R*1g", "1f2f", "1g2g", "2f1f"],
+          "expected_contractA_value": "NO_MATE",
+          "expected_contractB_value": "NO_MATE"
+        }
+      ]
+    },
+    {
+      "id": "CE-SHOGI-02",
+      "kind": "real_shogi_9x9_hand_dominance_pair",
+      "target_theorem": "THM-06",
+      "status": "PROVEN_CORE_PAIR",
+      "single_common_prefix_status": "UNPROVEN",
+      "p_weak": {
+        "sfen": "9/9/9/7+R1/6gPP/6p1k/6lR1/6GBB/9 b - 1",
+        "expected_pos_mate_plies": 3,
+        "expected_unique_winning_move": "2g1g"
+      },
+      "p_strong": {
+        "sfen": "9/9/9/7+R1/6gPP/6p1k/6lR1/6GBB/9 b N 1",
+        "expected_pos_mate_plies": 3,
+        "expected_unique_winning_move": "2g1g"
+      }
+    }
+  ]
+}

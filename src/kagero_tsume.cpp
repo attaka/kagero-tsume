@@ -128,6 +128,10 @@ inline constexpr uint32_t HAND_BORROW_MASK =
 inline constexpr int hand_count(Hand h, PieceType pt) {
     return static_cast<int>((h >> HAND_SHIFT[pt]) & HAND_MASK[pt]);
 }
+inline constexpr int hand_total(Hand h) {
+    return hand_count(h, PAWN) + hand_count(h, LANCE) + hand_count(h, KNIGHT) +
+           hand_count(h, SILVER) + hand_count(h, GOLD) + hand_count(h, BISHOP) + hand_count(h, ROOK);
+}
 inline constexpr Hand hand_add(Hand h, PieceType pt, int n = 1) {
     return h + static_cast<uint32_t>(n) * HAND_INC[pt];
 }
@@ -1733,8 +1737,9 @@ public:
 
     VerifyResult verify_from_tt(Position root_pos) const {
         std::unordered_map<uint64_t, VerifyMemoEntry> memo;
+        std::unordered_map<uint64_t, int> fail_memo;
         std::vector<uint64_t> active;
-        auto vr = verify_rec(root_pos, 0, 200, memo, active);
+        auto vr = verify_rec(root_pos, 0, 200, memo, fail_memo, active);
         if (!vr.ok) return vr;
         Position cur = root_pos;
         vr.pv.reserve(static_cast<size_t>(vr.plies));
@@ -2697,15 +2702,22 @@ private:
 
     VerifyResult verify_rec(Position& pos, int depth, int max_plies,
                             std::unordered_map<uint64_t, VerifyMemoEntry>& memo,
+                            std::unordered_map<uint64_t, int>& fail_memo,
                             std::vector<uint64_t>& active) const {
-        if (depth > max_plies) return {false, 0, {}};
+        if (depth > max_plies) return {false, 0, {}, false};
         uint64_t key = full_state_key(pos);
         for (uint64_t a : active) {
-            if (a == key) return {false, 0, {}};
+            if (a == key) return {false, 0, {}, false};
         }
         auto it = memo.find(key);
         if (it != memo.end()) {
-            return {true, it->second.plies, {}};
+            if (depth + it->second.plies > max_plies) return {false, 0, {}, false};
+            return {true, it->second.plies, {}, it->second.surplus};
+        }
+        int rem = max_plies - depth;
+        auto fit = fail_memo.find(key);
+        if (fit != fail_memo.end() && fit->second >= rem) {
+            return {false, 0, {}, false};
         }
 
         active.push_back(key);
@@ -2715,9 +2727,11 @@ private:
             pos.generate_checks(checks);
             if (checks.empty()) {
                 active.pop_back();
+                fail_memo[key] = std::max(fail_memo[key], rem);
                 return {false, 0, {}, false};
             }
 
+            const int cur_hand_n = hand_total(pos.hand[BLACK]);
             bool best_ok = false;
             int best_plies = 0;
             bool best_surplus = true;
@@ -2730,14 +2744,14 @@ private:
                     if (m == lr.best_move) {
                         hinted = m;
                         pos.do_move(m);
-                        VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, active);
+                        VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, fail_memo, active);
                         pos.undo_move(m);
                         if (ch.ok) {
                             int plies = ch.plies + 1;
-                            if (!ch.surplus) {
+                            if (!ch.surplus || cur_hand_n > (plies + 1) / 2) {
                                 active.pop_back();
-                                memo[key] = {plies, m, false};
-                                return {true, plies, {}, false};
+                                memo[key] = {plies, m, ch.surplus};
+                                return {true, plies, {}, ch.surplus};
                             }
                             best_ok = true;
                             best_plies = plies;
@@ -2750,6 +2764,15 @@ private:
             }
             for (Move m : checks) {
                 if (m == hinted) continue;
+                int child_max = max_plies;
+                if (best_ok) {
+                    if (!best_surplus || cur_hand_n > (best_plies + 1) / 2) {
+                        child_max = std::min(max_plies, depth + best_plies - 2);
+                    } else {
+                        child_max = std::min(max_plies, depth + best_plies);
+                    }
+                    if (child_max < depth + 1) break;
+                }
                 uint64_t chash = pos.child_board_hash(m);
                 Hand chand = pos.child_black_hand(m);
                 auto clr = tt_.probe_proven(chash, chand);
@@ -2757,7 +2780,7 @@ private:
                 pos.do_move(m);
                 if (!try_m) try_m = !pos.has_any_evasion(WHITE);
                 if (try_m) {
-                    VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, active);
+                    VerifyResult ch = verify_rec(pos, depth + 1, child_max, memo, fail_memo, active);
                     if (ch.ok) {
                         pos.undo_move(m);
                         int plies = ch.plies + 1;
@@ -2767,7 +2790,7 @@ private:
                             best_surplus = ch.surplus;
                             best_move = m;
                         }
-                        if (!best_surplus) break;
+                        if (!best_surplus || cur_hand_n > (best_plies + 1) / 2) break;
                         continue;
                     }
                 }
@@ -2778,6 +2801,8 @@ private:
                 memo[key] = {best_plies, best_move, best_surplus};
                 return {true, best_plies, {}, best_surplus};
             }
+            auto& fm = fail_memo[key];
+            if (rem > fm) fm = rem;
             return {false, 0, {}, false};
         } else {
             if (!pos.in_check(WHITE)) {
@@ -2798,10 +2823,12 @@ private:
             Move worst_move = Move::none();
             for (Move m : evasions) {
                 pos.do_move(m);
-                VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, active);
+                VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, fail_memo, active);
                 pos.undo_move(m);
                 if (!ch.ok) {
                     active.pop_back();
+                    auto& fm = fail_memo[key];
+                    if (rem > fm) fm = rem;
                     return {false, 0, {}, false};
                 }
                 int cand_plies = ch.plies + 1;
@@ -3086,17 +3113,27 @@ private:
                     }
                 }
             }
+            const int cur_hand_n = hand_total(pos.hand[BLACK]);
             VerifyResult best{false, 0, {}, false};
             for (size_t idx = 0; idx < checks.size(); ++idx) {
+                int child_limit = plies_left - 1;
+                if (best.ok) {
+                    if (!best.surplus || cur_hand_n > (best.plies + 1) / 2) {
+                        child_limit = std::min(child_limit, best.plies - 3);
+                    } else {
+                        child_limit = std::min(child_limit, best.plies - 1);
+                    }
+                    if (child_limit < 0) break;
+                }
                 Move m = checks[idx];
                 bool is_best = (idx == 0 && has_best && m == co.best_move);
                 pos.do_move(m);
                 BoundedOutcome cco;
                 bool hinted = is_best ||
-                              bproof_probe(pos.board_hash, WHITE, pos.hand[BLACK], static_cast<uint16_t>(plies_left - 1), cco) ||
-                              (btt_probe(bounded_key(pos), static_cast<uint16_t>(plies_left - 1), cco) && cco.pn == 0);
-                if (hinted || checks.size() <= 4 || plies_left <= 17) {
-                    auto sub = verify_bounded_rec(pos, plies_left - 1, memo);
+                              bproof_probe(pos.board_hash, WHITE, pos.hand[BLACK], static_cast<uint16_t>(child_limit), cco) ||
+                              (btt_probe(bounded_key(pos), static_cast<uint16_t>(child_limit), cco) && cco.pn == 0);
+                if (hinted || (!best.ok && (checks.size() <= 4 || child_limit <= 10))) {
+                    auto sub = verify_bounded_rec(pos, child_limit, memo);
                     if (sub.ok && sub.plies + 1 <= plies_left) {
                         int cp = sub.plies + 1;
                         if (!best.ok || cp < best.plies || (cp == best.plies && !sub.surplus && best.surplus)) {
@@ -3106,7 +3143,7 @@ private:
                             best.pv.clear();
                             best.pv.push_back(m);
                             best.pv.insert(best.pv.end(), sub.pv.begin(), sub.pv.end());
-                            if (!best.surplus && best.plies <= 3) {
+                            if (best.plies <= 3 && (!best.surplus || cur_hand_n > (best.plies + 1) / 2)) {
                                 pos.undo_move(m);
                                 break;
                             }
@@ -3119,7 +3156,9 @@ private:
                 memo[mkey] = best;
                 return best;
             }
-            return {false, 0, {}, false};
+            VerifyResult fail{false, 0, {}, false};
+            memo[mkey] = fail;
+            return fail;
         } else {
             MoveList evasions;
             pos.generate_evasions(evasions);
@@ -3137,7 +3176,11 @@ private:
                 pos.do_move(m);
                 auto sub = verify_bounded_rec(pos, plies_left - 1, memo);
                 pos.undo_move(m);
-                if (!sub.ok || sub.plies + 1 > plies_left) return {false, 0, {}, false};
+                if (!sub.ok || sub.plies + 1 > plies_left) {
+                    VerifyResult fail{false, 0, {}, false};
+                    memo[mkey] = fail;
+                    return fail;
+                }
                 int cand = sub.plies + 1;
                 if (cand > worst || (cand == worst && sub.surplus && !worst_surplus)) {
                     worst = cand;

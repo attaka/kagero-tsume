@@ -2004,58 +2004,49 @@ public:
                 } else {
                     init_bounded_tt();
                     int lb = 1; // mate-in-1 already checked above
-                    int improvements = 0;
                     int last_proven_target = 0;
-                    for (;;) {
-                        while (best_plies > 1 && best_plies - 2 > lb && !aborted_) {
-                            int target = best_plies - 2;
-                            // Always test best_plies - 2 first so already-shortest Stage 1 mates prove in 1 call.
-                            // Only jump down if Stage 1 was non-minimal (improvements >= 1) and gap is still wide.
-                            if (improvements >= 1 && best_plies - lb > 8) {
-                                target = lb + ((best_plies - lb) / 2);
-                                if ((target & 1) == 0) --target;
-                                if (target < lb + 2) target = lb + 2;
-                                if (target > best_plies - 2) target = best_plies - 2;
-                            }
-                            BoundedOutcome bo = (cfg.num_threads > 1)
-                                ? solve_bounded_parallel(pos, target, cfg.num_threads)
-                                : mid_bounded(pos, INF_PN - 1, INF_PN - 1, target);
-                            if (bo.pn == 0) {
-                                last_proven_target = target;
-                                best_plies = target;
-                                ++improvements;
-                            } else if (bo.dn == 0 && !aborted_) {
-                                lb = std::max(lb, target);
-                            } else {
-                                break;
-                            }
-                        }
-                        if (last_proven_target > 0) {
-                            auto vr = verify_from_bounded_tt(pos, last_proven_target);
-                            if (vr.ok && vr.plies <= last_proven_target) {
+                    // Step down by -2 from best_plies instead of midpoint jumps:
+                    // overshooting below strict_shortest wastes bounded disproof nodes that
+                    // cannot be reused for larger limits, whereas proofs at best_plies - 2
+                    // reuse bproof_ and fast early-verify (deep_tiebreak_nodes=0) tightens
+                    // best_plies immediately whenever a shorter proof tree was found.
+                    while (best_plies > 1 && best_plies - 2 > lb && !aborted_) {
+                        int target = best_plies - 2;
+                        BoundedOutcome bo = (cfg.num_threads > 1)
+                            ? solve_bounded_parallel(pos, target, cfg.num_threads)
+                            : mid_bounded(pos, INF_PN - 1, INF_PN - 1, target);
+                        if (bo.pn == 0) {
+                            auto vr = verify_from_bounded_tt(pos, target, /*deep_tiebreak_nodes=*/0, /*allow_surplus_tiebreak=*/false);
+                            if (vr.ok && vr.plies <= target) {
                                 res.pv = std::move(vr.pv);
                                 res.verified_max_plies = vr.plies;
                                 res.surplus_count = vr.surplus_count;
                                 res.surplus = (vr.surplus_count > 0);
                                 best_plies = vr.plies;
-                                last_proven_target = 0;
-                                if (best_plies <= 1 || best_plies - 2 <= lb) {
-                                    res.shortest_proven = true;
-                                    break;
-                                }
-                                if (aborted_) break;
-                                // Verified proof was strictly shorter than target; continue refining below best_plies
-                                continue;
+                                last_proven_target = vr.plies;
+                            } else {
+                                // Verification failed for bounded target; keep prior verified mate conservatively
+                                res.shortest_proven = false;
+                                break;
                             }
-                            // Verification failed for bounded target; keep Stage 1 verified mate conservatively
-                            res.shortest_proven = false;
-                            break;
+                        } else if (bo.dn == 0 && !aborted_) {
+                            lb = std::max(lb, target);
                         } else {
-                            if (best_plies <= 1 || best_plies - 2 <= lb) {
-                                res.shortest_proven = true;
-                            }
                             break;
                         }
+                    }
+                    if (last_proven_target > 0) {
+                        auto vr = verify_from_bounded_tt(pos, last_proven_target);
+                        if (vr.ok && vr.plies <= last_proven_target) {
+                            res.pv = std::move(vr.pv);
+                            res.verified_max_plies = vr.plies;
+                            res.surplus_count = vr.surplus_count;
+                            res.surplus = (vr.surplus_count > 0);
+                            best_plies = vr.plies;
+                        }
+                    }
+                    if (!aborted_ && (best_plies <= 1 || best_plies - 2 <= lb)) {
+                        res.shortest_proven = true;
                     }
                 }
             }
@@ -4184,23 +4175,25 @@ private:
         }
 
         const size_t n = moves.size();
+        size_t awake = (!is_or && has_interpose_sq)
+            ? partition_staged_evasions(pos, moves, staged_interpositions_, stats_)
+            : n;
+        size_t rem_unproven = n - awake;
+
         uint32_t c_pn[MoveList::CAP];
         uint32_t c_dn[MoveList::CAP];
         Hand c_ph[MoveList::CAP];
         Hand c_dh[MoveList::CAP];
+        uint8_t c_skipped[MoveList::CAP] = {};
         const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
-        for (size_t i = 0; i < n; ++i) {
-            c_hash[i] = pos.child_board_hash(moves[i]);
-            c_hand[i] = pos.child_black_hand(moves[i]);
-            __builtin_prefetch(&bdom_[c_hash[i] & BDOM_MASK], 0, 1);
-            __builtin_prefetch(&btt_[bwork_idx(c_hash[i], c_hand[i], child_pl)], 0, 1);
-            tt_.prefetch(c_hash[i]);
-        }
-
-        for (size_t i = 0; i < n; ++i) {
+        auto init_child = [&](size_t i, bool prehashed) {
+            if (!prehashed) {
+                c_hash[i] = pos.child_board_hash(moves[i]);
+                c_hand[i] = pos.child_black_hand(moves[i]);
+            }
             c_ph[i] = HAND_EMPTY;
             c_dh[i] = c_hand[i];
             BoundedOutcome co;
@@ -4226,28 +4219,49 @@ private:
                     }
                 }
             }
+        };
+        for (size_t i = 0; i < awake; ++i) {
+            c_hash[i] = pos.child_board_hash(moves[i]);
+            c_hand[i] = pos.child_black_hand(moves[i]);
+            __builtin_prefetch(&bdom_[c_hash[i] & BDOM_MASK], 0, 1);
+            __builtin_prefetch(&btt_[bwork_idx(c_hash[i], c_hand[i], child_pl)], 0, 1);
+            tt_.prefetch(c_hash[i]);
+        }
+        for (size_t i = 0; i < awake; ++i) {
+            init_child(i, true);
         }
 
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
         if (!is_or && has_interpose_sq && single_king && child_pl >= 1) {
             const Square wksq = pos.king_sq[WHITE];
             const int wkx = sq_x(wksq), wky = sq_y(wksq);
-            for (size_t i = 0; i < n; ++i) {
+            for (size_t i = 0; i < awake; ++i) {
                 if (c_pn[i] == 0 || !moves[i].is_drop()) continue;
                 Square sq = moves[i].to();
                 if (std::max(std::abs(sq_x(sq) - wkx), std::abs(sq_y(sq) - wky)) != 1) continue;
                 Move win = find_instant_mudaai_cap(pos, moves[i]);
                 if (!win.is_none()) {
                     for (size_t j = 0; j < n; ++j) {
-                        if (c_pn[j] == 0 || !moves[j].is_drop() || moves[j].to() != sq) continue;
+                        if (j < awake) {
+                            if (c_pn[j] == 0) continue;
+                        } else {
+                            if (c_skipped[j]) continue;
+                        }
+                        if (!moves[j].is_drop() || moves[j].to() != sq) continue;
+                        uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
                         c_pn[j] = 0;
                         c_dn[j] = INF_PN;
                         c_ph[j] = HAND_EMPTY;
+                        if (j >= awake) {
+                            c_hash[j] = j_hash;
+                            c_skipped[j] = 1;
+                            --rem_unproven;
+                        }
                         stats_.mudaai_skips++;
                         Move adapted_cap = Move::make_move(
                             win.from(), win.to(), win.moved_pt(), moves[j].drop_pt(), win.is_promo());
-                        if (btt_store(c_hash[j], HAND_EMPTY, 1, 0, INF_PN, adapted_cap, ST_PROVEN))
-                            bproof_store(c_hash[j], BLACK, HAND_EMPTY, 1, adapted_cap);
+                        if (btt_store(j_hash, HAND_EMPTY, 1, 0, INF_PN, adapted_cap, ST_PROVEN))
+                            bproof_store(j_hash, BLACK, HAND_EMPTY, 1, adapted_cap);
                     }
                 }
                 break;
@@ -4264,9 +4278,11 @@ private:
                 min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
                 cur_pn = min1; cur_dn = sc.sum;
             } else {
-                auto sc = scan_min2_and_sum(c_dn, c_pn, n);
+                auto sc = scan_min2_and_sum(c_dn, c_pn, awake);
+                uint32_t defer_pen = (rem_unproven > 0) ? static_cast<uint32_t>((rem_unproven + 7) / 8) : 0;
                 min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
-                cur_dn = min1; cur_pn = sc.sum;
+                cur_dn = (rem_unproven > 0 && min1 >= INF_PN) ? 1u : min1;
+                cur_pn = sat_add(sc.sum, defer_pen);
             }
 
             best_move = moves[best_idx];
@@ -4296,6 +4312,17 @@ private:
                 return {cur_pn, cur_dn, best_move, bhand};
             }
 
+            if (!is_or && rem_unproven > 0 && (c_pn[best_idx] == 0 || c_dn[best_idx] >= INF_PN)) {
+                while (awake < n && c_skipped[awake]) ++awake;
+                if (awake < n) {
+                    init_child(awake, false);
+                    ++awake;
+                    --rem_unproven;
+                    stats_.staged_inter_opened++;
+                    continue;
+                }
+            }
+
             uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 / 8u));
             uint32_t child_th_pn, child_th_dn;
             if (is_or) {
@@ -4322,7 +4349,7 @@ private:
                 Square drop_sq = moves[best_idx].to();
                 pos.do_move(moves[best_idx]);
                 pos.do_move(ch.best_move);
-                bool immediate_mate = !pos.has_any_evasion(WHITE);
+                bool immediate_mate = !pos.has_any_evasion(WHITE) && !has_interpose_square(pos);
                 bool dom_proven = immediate_mate;
                 Hand dom_ph = HAND_EMPTY;
                 if (!dom_proven && plies_left >= 3) {
@@ -4337,18 +4364,28 @@ private:
                 pos.undo_move(moves[best_idx]);
                 if (dom_proven) {
                     for (size_t j = 0; j < n; ++j) {
-                        if (j == best_idx || c_pn[j] == 0) continue;
+                        if (j < awake) {
+                            if (j == best_idx || c_pn[j] == 0) continue;
+                        } else {
+                            if (c_skipped[j]) continue;
+                        }
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
+                            uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
                             c_ph[j] = dom_ph;
+                            if (j >= awake) {
+                                c_hash[j] = j_hash;
+                                c_skipped[j] = 1;
+                                --rem_unproven;
+                            }
                             stats_.mudaai_skips++;
                             Move adapted_cap = Move::make_move(
                                 ch.best_move.from(), ch.best_move.to(),
                                 ch.best_move.moved_pt(), moves[j].drop_pt(),
                                 ch.best_move.is_promo());
-                            if (btt_store(c_hash[j], dom_ph, child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
-                                bproof_store(c_hash[j], BLACK, dom_ph, child_pl, adapted_cap);
+                            if (btt_store(j_hash, dom_ph, child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
+                                bproof_store(j_hash, BLACK, dom_ph, child_pl, adapted_cap);
                         }
                     }
                 }
@@ -4526,23 +4563,25 @@ private:
         }
 
         const size_t n = moves.size();
+        size_t awake = (!is_or && has_interpose_sq)
+            ? partition_staged_evasions(pos, moves, staged_interpositions_, lst)
+            : n;
+        size_t rem_unproven = n - awake;
+
         uint32_t c_pn[MoveList::CAP];
         uint32_t c_dn[MoveList::CAP];
         Hand c_ph[MoveList::CAP];
         Hand c_dh[MoveList::CAP];
+        uint8_t c_skipped[MoveList::CAP] = {};
         const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
-        for (size_t i = 0; i < n; ++i) {
-            c_hash[i] = pos.child_board_hash(moves[i]);
-            c_hand[i] = pos.child_black_hand(moves[i]);
-            __builtin_prefetch(&bdom_[c_hash[i] & BDOM_MASK], 0, 1);
-            __builtin_prefetch(&btt_[bwork_idx(c_hash[i], c_hand[i], child_pl)], 0, 1);
-            tt_.prefetch(c_hash[i]);
-        }
-
-        for (size_t i = 0; i < n; ++i) {
+        auto init_child = [&](size_t i, bool prehashed) {
+            if (!prehashed) {
+                c_hash[i] = pos.child_board_hash(moves[i]);
+                c_hand[i] = pos.child_black_hand(moves[i]);
+            }
             c_ph[i] = HAND_EMPTY;
             c_dh[i] = c_hand[i];
             BoundedOutcome co;
@@ -4568,28 +4607,49 @@ private:
                     }
                 }
             }
+        };
+        for (size_t i = 0; i < awake; ++i) {
+            c_hash[i] = pos.child_board_hash(moves[i]);
+            c_hand[i] = pos.child_black_hand(moves[i]);
+            __builtin_prefetch(&bdom_[c_hash[i] & BDOM_MASK], 0, 1);
+            __builtin_prefetch(&btt_[bwork_idx(c_hash[i], c_hand[i], child_pl)], 0, 1);
+            tt_.prefetch(c_hash[i]);
+        }
+        for (size_t i = 0; i < awake; ++i) {
+            init_child(i, true);
         }
 
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
         if (!is_or && has_interpose_sq && single_king && child_pl >= 1) {
             const Square wksq = pos.king_sq[WHITE];
             const int wkx = sq_x(wksq), wky = sq_y(wksq);
-            for (size_t i = 0; i < n; ++i) {
+            for (size_t i = 0; i < awake; ++i) {
                 if (c_pn[i] == 0 || !moves[i].is_drop()) continue;
                 Square sq = moves[i].to();
                 if (std::max(std::abs(sq_x(sq) - wkx), std::abs(sq_y(sq) - wky)) != 1) continue;
                 Move win = find_instant_mudaai_cap(pos, moves[i]);
                 if (!win.is_none()) {
                     for (size_t j = 0; j < n; ++j) {
-                        if (c_pn[j] == 0 || !moves[j].is_drop() || moves[j].to() != sq) continue;
+                        if (j < awake) {
+                            if (c_pn[j] == 0) continue;
+                        } else {
+                            if (c_skipped[j]) continue;
+                        }
+                        if (!moves[j].is_drop() || moves[j].to() != sq) continue;
+                        uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
                         c_pn[j] = 0;
                         c_dn[j] = INF_PN;
                         c_ph[j] = HAND_EMPTY;
+                        if (j >= awake) {
+                            c_hash[j] = j_hash;
+                            c_skipped[j] = 1;
+                            --rem_unproven;
+                        }
                         lst.mudaai_skips++;
                         Move adapted_cap = Move::make_move(
                             win.from(), win.to(), win.moved_pt(), moves[j].drop_pt(), win.is_promo());
-                        if (btt_store(c_hash[j], HAND_EMPTY, 1, 0, INF_PN, adapted_cap, ST_PROVEN))
-                            bproof_store(c_hash[j], BLACK, HAND_EMPTY, 1, adapted_cap);
+                        if (btt_store(j_hash, HAND_EMPTY, 1, 0, INF_PN, adapted_cap, ST_PROVEN))
+                            bproof_store(j_hash, BLACK, HAND_EMPTY, 1, adapted_cap);
                     }
                 }
                 break;
@@ -4610,7 +4670,7 @@ private:
                         return self_co;
                     }
                 }
-                for (size_t i = 0; i < n; ++i) {
+                for (size_t i = 0; i < awake; ++i) {
                     if (c_pn[i] == 0 || c_dn[i] == 0) continue;
                     BoundedOutcome co;
                     if (btt_probe(c_hash[i], c_hand[i], child_pl, co)) {
@@ -4631,9 +4691,11 @@ private:
                 min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx; second_idx = sc.second_idx;
                 cur_pn = min1; cur_dn = sc.sum;
             } else {
-                auto sc = scan_min2_and_sum(c_dn, c_pn, n);
+                auto sc = scan_min2_and_sum(c_dn, c_pn, awake);
+                uint32_t defer_pen = (rem_unproven > 0) ? static_cast<uint32_t>((rem_unproven + 7) / 8) : 0;
                 min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx; second_idx = sc.second_idx;
-                cur_dn = min1; cur_pn = sc.sum;
+                cur_dn = (rem_unproven > 0 && min1 >= INF_PN) ? 1u : min1;
+                cur_pn = sat_add(sc.sum, defer_pen);
             }
 
             best_move = moves[best_idx];
@@ -4663,15 +4725,26 @@ private:
                 return {cur_pn, cur_dn, best_move, bhand};
             }
 
+            if (!is_or && rem_unproven > 0 && (c_pn[best_idx] == 0 || c_dn[best_idx] >= INF_PN)) {
+                while (awake < n && c_skipped[awake]) ++awake;
+                if (awake < n) {
+                    init_child(awake, false);
+                    ++awake;
+                    --rem_unproven;
+                    lst.staged_inter_opened++;
+                    continue;
+                }
+            }
+
             // Bounded shallow-depth portfolio diversification for non-zero workers
             size_t pick = best_idx;
-            if (tid > 0 && depth <= 6 && n > 1 && min2 < INF_PN) {
+            if (tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
                 const uint32_t bound = sat_add(min1, std::max<uint32_t>(4u, min1));
-                if (tid >= 2 && n > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
+                if (tid >= 2 && awake > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
                     const uint32_t* arr = is_or ? c_pn : c_dn;
                     uint32_t min3 = INF_PN;
                     size_t third_idx = best_idx;
-                    for (size_t i = 0; i < n; ++i) {
+                    for (size_t i = 0; i < awake; ++i) {
                         if (i == best_idx || i == second_idx) continue;
                         if (arr[i] < min3) { min3 = arr[i]; third_idx = i; }
                     }
@@ -4709,7 +4782,7 @@ private:
                 Square drop_sq = moves[pick].to();
                 pos.do_move(moves[pick]);
                 pos.do_move(ch.best_move);
-                bool immediate_mate = !pos.has_any_evasion(WHITE);
+                bool immediate_mate = !pos.has_any_evasion(WHITE) && !has_interpose_square(pos);
                 bool dom_proven = immediate_mate;
                 Hand dom_ph = HAND_EMPTY;
                 if (!dom_proven && plies_left >= 3) {
@@ -4724,18 +4797,28 @@ private:
                 pos.undo_move(moves[pick]);
                 if (dom_proven) {
                     for (size_t j = 0; j < n; ++j) {
-                        if (j == pick || c_pn[j] == 0) continue;
+                        if (j < awake) {
+                            if (j == pick || c_pn[j] == 0) continue;
+                        } else {
+                            if (c_skipped[j]) continue;
+                        }
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
+                            uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
                             c_ph[j] = dom_ph;
+                            if (j >= awake) {
+                                c_hash[j] = j_hash;
+                                c_skipped[j] = 1;
+                                --rem_unproven;
+                            }
                             lst.mudaai_skips++;
                             Move adapted_cap = Move::make_move(
                                 ch.best_move.from(), ch.best_move.to(),
                                 ch.best_move.moved_pt(), moves[j].drop_pt(),
                                 ch.best_move.is_promo());
-                            if (btt_store(c_hash[j], dom_ph, child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
-                                bproof_store(c_hash[j], BLACK, dom_ph, child_pl, adapted_cap);
+                            if (btt_store(j_hash, dom_ph, child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
+                                bproof_store(j_hash, BLACK, dom_ph, child_pl, adapted_cap);
                         }
                     }
                 }
@@ -4744,16 +4827,18 @@ private:
         return {1, 1, Move::none(), HAND_EMPTY};
     }
 
-    VerifyResult verify_from_bounded_tt(Position pos, int max_plies) {
+    VerifyResult verify_from_bounded_tt(Position pos, int max_plies,
+                                        size_t deep_tiebreak_nodes = 1500,
+                                        bool allow_surplus_tiebreak = true) {
         std::unordered_map<uint64_t, VerifyResult> memo;
-        size_t deep_tiebreak_nodes = 1500;
-        return verify_bounded_rec(pos, max_plies, memo, deep_tiebreak_nodes, false);
+        return verify_bounded_rec(pos, max_plies, memo, deep_tiebreak_nodes, false, allow_surplus_tiebreak);
     }
 
     VerifyResult verify_bounded_rec(Position& pos, int plies_left,
                                     std::unordered_map<uint64_t, VerifyResult>& memo,
                                     size_t& deep_tiebreak_nodes,
-                                    bool in_deep_tiebreak) {
+                                    bool in_deep_tiebreak,
+                                    bool allow_surplus_tiebreak) {
         if (plies_left < 0) return {false, 0, {}, 0};
         if (in_deep_tiebreak) {
             if (deep_tiebreak_nodes == 0) return {false, 0, {}, 0};
@@ -4805,6 +4890,7 @@ private:
             const int cur_hand_n = hand_total(pos.hand[BLACK]);
             VerifyResult best{false, 0, {}, 999};
             for (size_t idx = 0; idx < checks.size(); ++idx) {
+                if (best.ok && !allow_surplus_tiebreak) break;
                 int child_limit = plies_left - 1;
                 int min_possible_r = 0;
                 if (best.ok) {
@@ -4833,16 +4919,17 @@ private:
                         allow_hinted = false;
                     }
                 }
-                if (best.ok && best.surplus_count > min_possible_r) {
-                    if (child_limit <= 8) {
+                if (allow_surplus_tiebreak && best.ok && best.surplus_count > min_possible_r) {
+                    if (child_limit <= 8 && deep_tiebreak_nodes > 0) {
                         try_surplus_tiebreak = true;
+                        child_deep_tb = true;
                     } else if (!hinted && child_limit <= 12 && deep_tiebreak_nodes > 0) {
                         try_surplus_tiebreak = true;
                         child_deep_tb = true;
                     }
                 }
                 if (allow_hinted || (!best.ok && (checks.size() <= 4 || child_limit <= 10)) || try_surplus_tiebreak) {
-                    auto sub = verify_bounded_rec(pos, child_limit, memo, deep_tiebreak_nodes, child_deep_tb);
+                    auto sub = verify_bounded_rec(pos, child_limit, memo, deep_tiebreak_nodes, child_deep_tb, allow_surplus_tiebreak);
                     if (sub.ok && sub.plies + 1 <= plies_left) {
                         int cp = sub.plies + 1;
                         if (!best.ok || cp < best.plies || (cp == best.plies && sub.surplus_count < best.surplus_count)) {
@@ -4884,7 +4971,7 @@ private:
             std::vector<Move> worst_pv;
             for (Move m : evasions) {
                 pos.do_move(m);
-                auto sub = verify_bounded_rec(pos, plies_left - 1, memo, deep_tiebreak_nodes, in_deep_tiebreak);
+                auto sub = verify_bounded_rec(pos, plies_left - 1, memo, deep_tiebreak_nodes, in_deep_tiebreak, allow_surplus_tiebreak);
                 pos.undo_move(m);
                 if (!sub.ok || sub.plies + 1 > plies_left) {
                     VerifyResult fail{false, 0, {}, 0};
@@ -7892,6 +7979,42 @@ inline int run_self_test(bool verbose_stats = false) {
                       << (nthreads == 1 ? "T31_sakui_hendo_1T" : "T32_sakui_hendo_4T")
                       << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
                       << " plies=3  ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
+        // T33/T34: Stage 2 (mid_bounded / mid_bounded_worker) staged interposition symmetry & shortest equivalence (1T/4T)
+        const std::string sfen_bounded_staged = "7nk/6pg1/5PPPP/9/9/9/9/9/9 b R2G 1";
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver s_on(1u << 15);
+            DfPnSolver s_off(1u << 15);
+            DfPnSolver::Config rcfg;
+            rcfg.max_nodes = 400000;
+            rcfg.find_shortest = true;
+            rcfg.verify_proof = true;
+            rcfg.find_nominal = false;
+            rcfg.num_threads = nthreads;
+            Position p_bs, p_io;
+            bool ok = p_bs.parse_sfen(sfen_bounded_staged) && p_io.parse_sfen(sfen_inter_only_mate);
+            if (ok) {
+                rcfg.staged_interpositions = true;
+                auto r_on = s_on.solve(p_bs, rcfg);
+                auto r_io_on = s_on.solve(p_io, rcfg);
+                rcfg.staged_interpositions = false;
+                auto r_off = s_off.solve(p_bs, rcfg);
+                auto r_io_off = s_off.solve(p_io, rcfg);
+                ok = (r_on.verdict == Verdict::MATE && r_on.verified && r_on.shortest_proven &&
+                      r_off.verdict == Verdict::MATE && r_off.verified && r_off.shortest_proven &&
+                      r_on.verified_max_plies == 11 && r_off.verified_max_plies == 11 &&
+                      r_on.stats.staged_inter_nodes > 0 &&
+                      r_io_on.verdict == Verdict::MATE && r_io_on.verified && r_io_on.shortest_proven &&
+                      r_io_off.verdict == Verdict::MATE && r_io_off.verified && r_io_off.shortest_proven &&
+                      r_io_on.verified_max_plies == 3 && r_io_off.verified_max_plies == 3);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T33_bounded_staged_1T" : "T34_bounded_staged_4T")
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " plies=11 ver=" << (ok ? "OK" : "NG") << "\n";
             if (ok) extra_passed++;
         }
     }

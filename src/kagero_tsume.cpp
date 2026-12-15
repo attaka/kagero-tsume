@@ -1834,8 +1834,32 @@ struct SakuiCandidate {
     int surplus_count = 0;
 };
 
+enum class AbortReason : uint8_t {
+    NONE = 0,
+    NODE_LIMIT,
+    TIME_LIMIT,
+    DEPTH_LIMIT,
+    EXTERNAL_STOP,
+    VERIFICATION_FAILED,
+    MOVELIST_OVERFLOW
+};
+
+inline const char* abort_reason_str(AbortReason r) {
+    switch (r) {
+        case AbortReason::NONE: return "none";
+        case AbortReason::NODE_LIMIT: return "node_limit";
+        case AbortReason::TIME_LIMIT: return "time_limit";
+        case AbortReason::DEPTH_LIMIT: return "depth_limit";
+        case AbortReason::EXTERNAL_STOP: return "external_stop";
+        case AbortReason::VERIFICATION_FAILED: return "verification_failed";
+        case AbortReason::MOVELIST_OVERFLOW: return "movelist_overflow";
+    }
+    return "unknown";
+}
+
 struct SolveResult {
     Verdict verdict = Verdict::UNKNOWN;
+    AbortReason abort_reason = AbortReason::NONE;
     std::vector<Move> pv;
     std::vector<Move> mudaai_excluded_pv;
     bool verified = false;
@@ -1861,6 +1885,8 @@ struct SolverConfig {
     uint64_t max_nodes = 5000000;
     int max_depth = 200;
     int num_threads = 1;
+    double max_time_ms = 0.0; // <= 0 means unlimited
+    std::atomic<bool>* external_stop = nullptr;
     bool find_shortest = false;
     bool verify_proof = true;
     bool find_nominal = false;
@@ -1958,6 +1984,13 @@ public:
         max_depth_ = cfg.max_depth;
         staged_interpositions_ = cfg.staged_interpositions;
         aborted_ = false;
+        abort_reason_ = AbortReason::NONE;
+        external_stop_ = cfg.external_stop;
+        has_deadline_ = (cfg.max_time_ms > 0.0);
+        if (has_deadline_) {
+            deadline_ = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(cfg.max_time_ms));
+        }
         path_.clear();
         tt_.new_search();
 
@@ -2006,6 +2039,12 @@ public:
                     if (cfg.find_shortest) res.shortest_proven = true;
                     res.strict_claim = res.shortest_proven ? "strict_mate_exact" : "strict_mate_upper_bound";
                     res.mudaai_claim = "operational_mudaai_length";
+                } else {
+                    res.verdict = Verdict::UNKNOWN;
+                    res.abort_reason = (abort_reason_ != AbortReason::NONE)
+                        ? abort_reason_ : AbortReason::VERIFICATION_FAILED;
+                    res.strict_claim = "unknown";
+                    res.pv.clear();
                 }
             }
             res.stats = stats_;
@@ -2024,16 +2063,25 @@ public:
         stats_.search_ms = elapsed_ms(t_search);
 
         if (root.pn == 0) {
-            res.verdict = Verdict::MATE;
             if (cfg.verify_proof) {
                 auto t_ver = std::chrono::steady_clock::now();
                 auto vr = verify_from_tt(pos);
                 stats_.verify_ms = elapsed_ms(t_ver);
                 res.verified = vr.ok;
-                res.pv = vr.pv;
-                res.verified_max_plies = vr.plies;
-                res.surplus_count = vr.surplus_count;
-                res.surplus = (vr.surplus_count > 0);
+                if (vr.ok) {
+                    res.verdict = Verdict::MATE;
+                    res.pv = vr.pv;
+                    res.verified_max_plies = vr.plies;
+                    res.surplus_count = vr.surplus_count;
+                    res.surplus = (vr.surplus_count > 0);
+                } else {
+                    res.verdict = Verdict::UNKNOWN;
+                    res.abort_reason = (abort_reason_ != AbortReason::NONE)
+                        ? abort_reason_ : AbortReason::VERIFICATION_FAILED;
+                    res.strict_claim = "unknown";
+                }
+            } else {
+                res.verdict = Verdict::MATE;
             }
             if (cfg.find_shortest && res.verified) {
                 int best_plies = res.verified_max_plies;
@@ -2111,10 +2159,25 @@ public:
                     res.mudaai_removed_pairs = mf.removed_pairs;
                     res.mudaai_cut_plies = mf.cut_plies;
                     res.mudaai_method = (res.mudaai_excluded_pv != res.pv) ? "post_filter" : "same_as_strict";
-                    if (cfg.find_nominal || cfg.sakui_mode) {
+                    double eff_nom_ms = cfg.nominal_time_ms;
+                    bool skip_nom = false;
+                    if (external_stop_ && external_stop_->load(std::memory_order_relaxed)) {
+                        skip_nom = true;
+                        record_abort(AbortReason::EXTERNAL_STOP);
+                    } else if (has_deadline_) {
+                        double rem_ms = std::chrono::duration<double, std::milli>(
+                            deadline_ - std::chrono::steady_clock::now()).count();
+                        if (rem_ms <= 0.0) {
+                            skip_nom = true;
+                            record_abort(AbortReason::TIME_LIMIT);
+                        } else {
+                            eff_nom_ms = std::min(eff_nom_ms, rem_ms);
+                        }
+                    }
+                    if (!skip_nom && (cfg.find_nominal || cfg.sakui_mode)) {
                         auto nom = NominalExclusionSolver::select_nominal_pv(
                             pos, res.mudaai_excluded_pv, res.verified_max_plies,
-                            cfg.nominal_max_nodes, cfg.nominal_time_ms, this,
+                            cfg.nominal_max_nodes, eff_nom_ms, this,
                             cfg.sakui_mode, cfg.sakui_max_pvs);
                         res.nominal_nodes = nom.nodes;
                         if (nom.found && !nom.pv.empty()) {
@@ -2151,10 +2214,18 @@ public:
                     }
                 }
             }
-        } else if (root.dn == 0 && !aborted_) {
+            if (res.verdict == Verdict::MATE && abort_reason_ != AbortReason::NONE) {
+                res.abort_reason = abort_reason_;
+            }
+        } else if (root.dn == 0 && !aborted_ && !root.depth_truncated) {
             res.verdict = Verdict::NO_MATE;
         } else {
             res.verdict = Verdict::UNKNOWN;
+            if (abort_reason_ != AbortReason::NONE) {
+                res.abort_reason = abort_reason_;
+            } else if (root.depth_truncated) {
+                res.abort_reason = AbortReason::DEPTH_LIMIT;
+            }
         }
 
         res.stats = stats_;
@@ -2164,13 +2235,27 @@ public:
 
     bool minimize_strict_pv(const Position& root, std::vector<Move>& pv) {
         if (pv.size() < 3) return false;
+        if (aborted_) return false;
+        {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) { record_abort(r); return false; }
+        }
+        if (stats_.nodes >= max_nodes_) {
+            record_abort(AbortReason::NODE_LIMIT);
+            return false;
+        }
         if (!btt_) init_bounded_tt();
         const uint64_t saved_max = max_nodes_;
-        const bool saved_aborted = aborted_;
         bool changed = false;
         int restarts = 0;
         int k = static_cast<int>(pv.size()) - 3;
         while (k >= 2 && restarts < 16) {
+            if (aborted_) break;
+            {
+                AbortReason r = AbortReason::NONE;
+                if (check_time_or_stop(r)) { record_abort(r); break; }
+            }
+            if (stats_.nodes >= saved_max) break;
             Position cur = root;
             for (int i = 0; i < k; ++i) cur.do_move(pv[static_cast<size_t>(i)]);
             int rem = static_cast<int>(pv.size()) - k;
@@ -2178,16 +2263,29 @@ public:
             bool updated_btt = false;
             while (rem >= 3) {
                 int d = rem - 2;
+                const uint64_t step_cap = std::min(saved_max, stats_.nodes + 100000ULL);
+                if (stats_.nodes >= step_cap) break;
                 aborted_ = false;
-                max_nodes_ = stats_.nodes + 100000;
+                AbortReason saved_step_reason = abort_reason_;
+                max_nodes_ = step_cap;
                 BoundedOutcome bo = mid_bounded(cur, INF_PN - 1, INF_PN - 1, d);
-                if (aborted_ || bo.pn != 0) break;
+                bool hit_hard_stop = (abort_reason_ == AbortReason::TIME_LIMIT ||
+                                      abort_reason_ == AbortReason::EXTERNAL_STOP ||
+                                      stats_.nodes >= saved_max);
+                if (hit_hard_stop) break;
+                if (aborted_) {
+                    // Only the local 100k per-step cap fired; global budget remains intact
+                    aborted_ = false;
+                    abort_reason_ = saved_step_reason;
+                    break;
+                }
+                if (bo.pn != 0) break;
                 auto vr = verify_from_bounded_tt(cur, d);
                 if (!vr.ok || vr.pv.empty() || static_cast<int>(vr.pv.size()) >= rem) break;
                 rem = static_cast<int>(vr.pv.size());
                 updated_btt = true;
             }
-            if (updated_btt) {
+            if (updated_btt && !aborted_) {
                 auto root_vr = verify_from_bounded_tt(root, static_cast<int>(pv.size()));
                 if (root_vr.ok && !root_vr.pv.empty() && root_vr.pv != pv) {
                     pv = std::move(root_vr.pv);
@@ -2200,7 +2298,6 @@ public:
             k -= 2;
         }
         max_nodes_ = saved_max;
-        aborted_ = saved_aborted;
         return changed;
     }
 
@@ -2524,8 +2621,31 @@ private:
     uint64_t max_nodes_ = 5000000;
     int max_depth_ = 200;
     bool aborted_ = false;
+    AbortReason abort_reason_ = AbortReason::NONE;
+    bool has_deadline_ = false;
+    std::chrono::steady_clock::time_point deadline_{};
+    std::atomic<bool>* external_stop_ = nullptr;
     bool staged_interpositions_ = true;
     int worker_id_ = 0;
+
+    inline bool check_time_or_stop(AbortReason& out_reason) const {
+        if (external_stop_ && external_stop_->load(std::memory_order_relaxed)) {
+            out_reason = AbortReason::EXTERNAL_STOP;
+            return true;
+        }
+        if (has_deadline_ && std::chrono::steady_clock::now() >= deadline_) {
+            out_reason = AbortReason::TIME_LIMIT;
+            return true;
+        }
+        return false;
+    }
+
+    inline void record_abort(AbortReason r) {
+        aborted_ = true;
+        if (abort_reason_ == AbortReason::NONE && r != AbortReason::NONE) {
+            abort_reason_ = r;
+        }
+    }
 
 
     struct PathNode {
@@ -2922,6 +3042,7 @@ private:
         Hand dom_hand = HAND_EMPTY;
         Move winning_move = Move::none();
         bool path_dependent = false;
+        bool depth_truncated = false;
     };
 
     NodeOutcome solve_parallel(const Position& root_pos, int num_threads) {
@@ -2929,13 +3050,15 @@ private:
         struct SharedControl {
             alignas(128) std::atomic<bool> stop_flag{false};
             alignas(128) std::atomic<uint64_t> total_nodes{0};
+            alignas(128) std::atomic<uint8_t> abort_reason{0};
         } ctrl;
         struct alignas(128) AlignedStats {
             SolveStats s{};
         };
         std::mutex res_mtx;
-        NodeOutcome final_out{1, 1, HAND_EMPTY, Move::none(), false};
+        NodeOutcome final_out{1, 1, HAND_EMPTY, Move::none(), false, false};
         bool solved = false;
+        bool any_depth_truncated = false;
 
         struct WorkerArg {
             DfPnSolver* self;
@@ -2945,8 +3068,10 @@ private:
             std::mutex* res_mtx;
             NodeOutcome* final_out;
             bool* solved;
+            bool* any_depth_truncated;
             std::atomic<bool>* stop_flag;
             std::atomic<uint64_t>* total_nodes;
+            std::atomic<uint8_t>* abort_reason;
         };
 
         auto worker_entry = [](void* raw) -> void* {
@@ -2961,15 +3086,18 @@ private:
             bool labort = false;
             NodeOutcome out = a->self->mid_worker(
                 lpos, INF_PN - 1, INF_PN - 1, 0,
-                a->tid, lpath, lst, labort, *(a->stop_flag), *(a->total_nodes));
+                a->tid, lpath, lst, labort, *(a->stop_flag), *(a->total_nodes), *(a->abort_reason));
             *(a->out_stats) = lst;
-            if (out.pn == 0 || (out.dn == 0 && !labort)) {
+            if (out.pn == 0 || (out.dn == 0 && !labort && !out.depth_truncated)) {
                 std::lock_guard<std::mutex> lk(*(a->res_mtx));
                 if (!*(a->solved)) {
                     *(a->solved) = true;
                     *(a->final_out) = out;
                     a->stop_flag->store(true, std::memory_order_relaxed);
                 }
+            } else if (out.dn == 0 && !labort && out.depth_truncated) {
+                std::lock_guard<std::mutex> lk(*(a->res_mtx));
+                *(a->any_depth_truncated) = true;
             }
             return nullptr;
         };
@@ -2987,7 +3115,8 @@ private:
         for (int t = 0; t < num_threads; ++t) {
             args[static_cast<size_t>(t)] = WorkerArg{
                 this, &root_pos, t, &worker_stats[static_cast<size_t>(t)].s,
-                &res_mtx, &final_out, &solved, &ctrl.stop_flag, &ctrl.total_nodes
+                &res_mtx, &final_out, &solved, &any_depth_truncated,
+                &ctrl.stop_flag, &ctrl.total_nodes, &ctrl.abort_reason
             };
             pthread_create(&pthreads[static_cast<size_t>(t)], &attr, worker_entry, &args[static_cast<size_t>(t)]);
         }
@@ -3008,8 +3137,17 @@ private:
             stats_.staged_inter_opened += ws.s.staged_inter_opened;
             stats_.staged_inter_total += ws.s.staged_inter_total;
         }
-        if (!solved && ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
-            aborted_ = true;
+        if (!solved) {
+            AbortReason sr = static_cast<AbortReason>(ctrl.abort_reason.load(std::memory_order_relaxed));
+            if (sr != AbortReason::NONE) {
+                record_abort(sr);
+            } else if (any_depth_truncated) {
+                final_out = {INF_PN, 0, HAND_EMPTY, Move::none(), true, true};
+            } else if (ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
+                record_abort(AbortReason::NODE_LIMIT);
+            } else {
+                aborted_ = true;
+            }
         }
         return final_out;
     }
@@ -3079,21 +3217,34 @@ private:
     // Thread-local df-pn+ worker sharing `tt_` with staggered hysteresis + light branch diversification
     NodeOutcome mid_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth,
                            int tid, std::vector<PathNode>& lpath, SolveStats& lst, bool& labort,
-                           std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes) {
+                           std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes,
+                           std::atomic<uint8_t>& shared_abort_reason) {
         if (labort || stop_flag.load(std::memory_order_relaxed)) {
             labort = true;
-            return {1, 1, HAND_EMPTY, Move::none(), false};
+            return {1, 1, HAND_EMPTY, Move::none(), false, false};
         }
         lst.nodes++;
         if ((lst.nodes & 1023u) == 0) {
             if (total_nodes.fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
+                uint8_t expected = 0;
+                shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::NODE_LIMIT), std::memory_order_relaxed);
                 labort = true;
                 stop_flag.store(true, std::memory_order_relaxed);
-                return {1, 1, HAND_EMPTY, Move::none(), false};
+                return {1, 1, HAND_EMPTY, Move::none(), false, false};
+            }
+            if ((lst.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+                AbortReason r = AbortReason::NONE;
+                if (check_time_or_stop(r)) {
+                    uint8_t expected = 0;
+                    shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(r), std::memory_order_relaxed);
+                    labort = true;
+                    stop_flag.store(true, std::memory_order_relaxed);
+                    return {1, 1, HAND_EMPTY, Move::none(), false, false};
+                }
             }
         }
         if (depth >= max_depth_) {
-            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
+            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true, true};
         }
 
         const bool is_or = (pos.side == BLACK);
@@ -3171,8 +3322,11 @@ private:
         Hand c_ph[MoveList::CAP];
         Hand c_dh[MoveList::CAP];
         uint8_t c_path_dep[MoveList::CAP] = {};
+        uint8_t c_trunc[MoveList::CAP] = {};
         uint8_t c_skipped[MoveList::CAP] = {};
         bool has_old_child = false;
+        bool any_path_dep = false;
+        bool any_trunc = false;
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
@@ -3185,6 +3339,7 @@ private:
             c_ph[i] = HAND_EMPTY;
             c_dh[i] = c_hand[i];
             c_path_dep[i] = 0;
+            c_trunc[i] = 0;
             bool looped = false;
             for (const auto& anc : lpath) {
                 if (anc.board_hash == c_hash[i] && anc.side == child_side &&
@@ -3197,6 +3352,7 @@ private:
                 c_pn[i] = INF_PN;
                 c_dn[i] = 0;
                 c_path_dep[i] = 1;
+                any_path_dep = true;
                 lst.loop_cuts++;
             } else {
                 auto lr = tt_.probe(c_hash[i], c_hand[i]);
@@ -3224,7 +3380,6 @@ private:
         }
 
         Move best_move = moves[0];
-        bool any_path_dep = false;
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
         if (!is_or && has_interpose_sq && single_king) {
             const Square wksq = pos.king_sq[WHITE];
@@ -3337,22 +3492,33 @@ private:
             }
             if (cur_dn == 0) {
                 bool disproof_pdep = false;
+                bool disproof_trunc = false;
                 if (is_or) {
                     for (size_t i = 0; i < n; ++i) {
-                        if (c_path_dep[i]) { disproof_pdep = true; break; }
+                        if (c_path_dep[i]) disproof_pdep = true;
+                        if (c_trunc[i]) disproof_trunc = true;
                     }
                 } else {
-                    disproof_pdep = (c_path_dep[best_idx] != 0);
+                    size_t pick_dn = best_idx;
+                    if (c_trunc[pick_dn]) {
+                        for (size_t i = 0; i < awake; ++i) {
+                            if (c_dn[i] == 0 && !c_trunc[i]) { pick_dn = i; break; }
+                        }
+                    }
+                    best_idx = pick_dn;
+                    disproof_pdep = (c_path_dep[pick_dn] != 0);
+                    disproof_trunc = (c_trunc[pick_dn] != 0);
                 }
-                Hand dh = disproof_pdep
+                const bool impure = disproof_pdep || disproof_trunc;
+                Hand dh = impure
                     ? pos.hand[BLACK]
                     : (is_or ? backprop_disproof_or(pos, moves, c_dh, n)
                              : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]));
                 lpath.pop_back();
-                if (!disproof_pdep) {
+                if (!impure) {
                     tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 }
-                return {INF_PN, 0, dh, Move::none(), disproof_pdep};
+                return {INF_PN, 0, dh, Move::none(), impure, disproof_trunc};
             }
             if (cur_pn >= th_pn || cur_dn >= th_dn) {
                 if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
@@ -3362,8 +3528,10 @@ private:
                     if (cur_dn >= th_dn) th_dn = sat_add(cur_dn, 1);
                 } else {
                     lpath.pop_back();
-                    tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
-                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep};
+                    if (!any_path_dep && !any_trunc) {
+                        tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
+                    }
+                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep, any_trunc};
                 }
             }
 
@@ -3409,7 +3577,7 @@ private:
 
             pos.do_move(moves[pick]);
             NodeOutcome ch = mid_worker(pos, child_th_pn, child_th_dn, depth + 1,
-                                        tid, lpath, lst, labort, stop_flag, total_nodes);
+                                        tid, lpath, lst, labort, stop_flag, total_nodes, shared_abort_reason);
             pos.undo_move(moves[pick]);
 
             c_pn[pick] = ch.pn;
@@ -3417,7 +3585,9 @@ private:
             if (ch.pn == 0) c_ph[pick] = ch.dom_hand;
             if (ch.dn == 0) c_dh[pick] = ch.dom_hand;
             c_path_dep[pick] = ch.path_dependent ? 1 : 0;
+            c_trunc[pick] = ch.depth_truncated ? 1 : 0;
             if (ch.path_dependent) any_path_dep = true;
+            if (ch.depth_truncated) any_trunc = true;
 
             if (!is_or && single_king && ch.pn == 0 && moves[pick].is_drop() &&
                 !ch.winning_move.is_none() && !ch.winning_move.is_drop() &&
@@ -3676,13 +3846,21 @@ private:
     }
 
     NodeOutcome mid(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth) {
+        if (aborted_) return {1, 1, HAND_EMPTY, Move::none(), true, false};
         stats_.nodes++;
         if (stats_.nodes >= max_nodes_) {
-            aborted_ = true;
-            return {1, 1, HAND_EMPTY, Move::none(), true};
+            record_abort(AbortReason::NODE_LIMIT);
+            return {1, 1, HAND_EMPTY, Move::none(), true, false};
+        }
+        if ((stats_.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) {
+                record_abort(r);
+                return {1, 1, HAND_EMPTY, Move::none(), true, false};
+            }
         }
         if (depth >= max_depth_) {
-            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
+            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true, true};
         }
 
         // 1. TT Probe
@@ -3765,8 +3943,11 @@ private:
         Hand c_ph[MoveList::CAP];
         Hand c_dh[MoveList::CAP];
         uint8_t c_path_dep[MoveList::CAP] = {};
+        uint8_t c_trunc[MoveList::CAP] = {};
         uint8_t c_skipped[MoveList::CAP] = {};
         bool has_old_child = false;
+        bool any_path_dep = false;
+        bool any_trunc = false;
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
@@ -3781,6 +3962,7 @@ private:
             c_ph[i] = HAND_EMPTY;
             c_dh[i] = c_hand[i];
             c_path_dep[i] = 0;
+            c_trunc[i] = 0;
             bool looped = false;
             for (const auto& anc : path_) {
                 if (anc.board_hash == c_hash[i] && anc.side == child_side &&
@@ -3792,7 +3974,8 @@ private:
             if (looped) {
                 c_pn[i] = INF_PN;
                 c_dn[i] = 0;
-                c_path_dep[i] = true;
+                c_path_dep[i] = 1;
+                any_path_dep = true;
             } else {
                 auto lr = tt_.probe(c_hash[i], c_hand[i]);
                 if (lr.found) {
@@ -3821,7 +4004,6 @@ private:
         }
 
         Move best_move = moves[0];
-        bool any_path_dep = false;
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
         if (!is_or && has_interpose_sq && single_king) {
             const Square wksq = pos.king_sq[WHITE];
@@ -3896,22 +4078,33 @@ private:
             }
             if (cur_dn == 0) {
                 bool disproof_pdep = false;
+                bool disproof_trunc = false;
                 if (is_or) {
                     for (size_t i = 0; i < n; ++i) {
-                        if (c_path_dep[i]) { disproof_pdep = true; break; }
+                        if (c_path_dep[i]) disproof_pdep = true;
+                        if (c_trunc[i]) disproof_trunc = true;
                     }
                 } else {
-                    disproof_pdep = (c_path_dep[best_idx] != 0);
+                    size_t pick_dn = best_idx;
+                    if (c_trunc[pick_dn]) {
+                        for (size_t i = 0; i < awake; ++i) {
+                            if (c_dn[i] == 0 && !c_trunc[i]) { pick_dn = i; break; }
+                        }
+                    }
+                    best_idx = pick_dn;
+                    disproof_pdep = (c_path_dep[pick_dn] != 0);
+                    disproof_trunc = (c_trunc[pick_dn] != 0);
                 }
-                Hand dh = disproof_pdep
+                const bool impure = disproof_pdep || disproof_trunc;
+                Hand dh = impure
                     ? pos.hand[BLACK]
                     : (is_or ? backprop_disproof_or(pos, moves, c_dh, n)
                              : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]));
                 path_.pop_back();
-                if (!disproof_pdep) {
+                if (!impure) {
                     tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
                 }
-                return {INF_PN, 0, dh, Move::none(), disproof_pdep};
+                return {INF_PN, 0, dh, Move::none(), impure, disproof_trunc};
             }
             if (cur_pn >= th_pn || cur_dn >= th_dn) {
                 if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
@@ -3922,8 +4115,10 @@ private:
                     if (cur_dn >= th_dn) th_dn = sat_add(cur_dn, 1);
                 } else {
                     path_.pop_back();
-                    tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
-                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep};
+                    if (!any_path_dep && !any_trunc) {
+                        tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
+                    }
+                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep, any_trunc};
                 }
             }
 
@@ -3956,8 +4151,10 @@ private:
             c_dn[best_idx] = ch.dn;
             if (ch.pn == 0) c_ph[best_idx] = ch.dom_hand;
             if (ch.dn == 0) c_dh[best_idx] = ch.dom_hand;
-            c_path_dep[best_idx] = ch.path_dependent;
+            c_path_dep[best_idx] = ch.path_dependent ? 1 : 0;
+            c_trunc[best_idx] = ch.depth_truncated ? 1 : 0;
             if (ch.path_dependent) any_path_dep = true;
+            if (ch.depth_truncated) any_trunc = true;
 
             if (!is_or && single_king && ch.pn == 0 && moves[best_idx].is_drop() &&
                 !ch.winning_move.is_none() && !ch.winning_move.is_drop() &&
@@ -4193,8 +4390,15 @@ private:
         if (aborted_) return {1, 1, Move::none(), HAND_EMPTY};
         stats_.nodes++;
         if (stats_.nodes >= max_nodes_) {
-            aborted_ = true;
+            record_abort(AbortReason::NODE_LIMIT);
             return {1, 1, Move::none(), HAND_EMPTY};
+        }
+        if ((stats_.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) {
+                record_abort(r);
+                return {1, 1, Move::none(), HAND_EMPTY};
+            }
         }
 
         const bool is_or = (pos.side == BLACK);
@@ -4490,6 +4694,7 @@ private:
         struct SharedControl {
             alignas(128) std::atomic<bool> stop_flag{false};
             alignas(128) std::atomic<uint64_t> total_nodes{0};
+            alignas(128) std::atomic<uint8_t> abort_reason{0};
         } ctrl;
         ctrl.total_nodes.store(stats_.nodes, std::memory_order_relaxed);
         struct alignas(128) AlignedStats {
@@ -4510,6 +4715,7 @@ private:
             bool* solved;
             std::atomic<bool>* stop_flag;
             std::atomic<uint64_t>* total_nodes;
+            std::atomic<uint8_t>* abort_reason;
         };
 
         auto worker_entry = [](void* raw) -> void* {
@@ -4522,7 +4728,7 @@ private:
             bool labort = false;
             BoundedOutcome out = a->self->mid_bounded_worker(
                 lpos, INF_PN - 1, INF_PN - 1, a->target_plies, 0,
-                a->tid, lst, labort, *(a->stop_flag), *(a->total_nodes));
+                a->tid, lst, labort, *(a->stop_flag), *(a->total_nodes), *(a->abort_reason));
             *(a->out_stats) = lst;
             if (out.pn == 0 || (out.dn == 0 && !labort)) {
                 std::lock_guard<std::mutex> lk(*(a->res_mtx));
@@ -4548,7 +4754,7 @@ private:
         for (int t = 0; t < num_threads; ++t) {
             args[static_cast<size_t>(t)] = WorkerArg{
                 this, &root_pos, target_plies, t, &worker_stats[static_cast<size_t>(t)].s,
-                &res_mtx, &final_out, &solved, &ctrl.stop_flag, &ctrl.total_nodes
+                &res_mtx, &final_out, &solved, &ctrl.stop_flag, &ctrl.total_nodes, &ctrl.abort_reason
             };
             pthread_create(&pthreads[static_cast<size_t>(t)], &attr, worker_entry, &args[static_cast<size_t>(t)]);
         }
@@ -4564,15 +4770,23 @@ private:
             stats_.mate1_hits += ws.s.mate1_hits;
             stats_.mudaai_skips += ws.s.mudaai_skips;
         }
-        if (!solved && ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
-            aborted_ = true;
+        if (!solved) {
+            AbortReason sr = static_cast<AbortReason>(ctrl.abort_reason.load(std::memory_order_relaxed));
+            if (sr != AbortReason::NONE) {
+                record_abort(sr);
+            } else if (ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
+                record_abort(AbortReason::NODE_LIMIT);
+            } else {
+                aborted_ = true;
+            }
         }
         return final_out;
     }
 
     BoundedOutcome mid_bounded_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left, int depth,
                                       int tid, SolveStats& lst, bool& labort,
-                                      std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes) {
+                                      std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes,
+                                      std::atomic<uint8_t>& shared_abort_reason) {
         if (labort || stop_flag.load(std::memory_order_relaxed)) {
             labort = true;
             return {1, 1, Move::none(), HAND_EMPTY};
@@ -4580,9 +4794,21 @@ private:
         lst.nodes++;
         if ((lst.nodes & 1023u) == 0) {
             if (total_nodes.fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
+                uint8_t expected = 0;
+                shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::NODE_LIMIT), std::memory_order_relaxed);
                 labort = true;
                 stop_flag.store(true, std::memory_order_relaxed);
                 return {1, 1, Move::none(), HAND_EMPTY};
+            }
+            if ((lst.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+                AbortReason r = AbortReason::NONE;
+                if (check_time_or_stop(r)) {
+                    uint8_t expected = 0;
+                    shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(r), std::memory_order_relaxed);
+                    labort = true;
+                    stop_flag.store(true, std::memory_order_relaxed);
+                    return {1, 1, Move::none(), HAND_EMPTY};
+                }
             }
         }
 
@@ -4858,7 +5084,7 @@ private:
 
             pos.do_move(moves[pick]);
             BoundedOutcome ch = mid_bounded_worker(pos, child_th_pn, child_th_dn, plies_left - 1, depth + 1,
-                                                   tid, lst, labort, stop_flag, total_nodes);
+                                                   tid, lst, labort, stop_flag, total_nodes, shared_abort_reason);
             pos.undo_move(moves[pick]);
 
             c_pn[pick] = ch.pn;
@@ -4931,6 +5157,10 @@ private:
                                     bool in_deep_tiebreak,
                                     bool allow_surplus_tiebreak) {
         if (plies_left < 0) return {false, 0, {}, 0};
+        {
+            AbortReason r = AbortReason::NONE;
+            if (check_time_or_stop(r)) { record_abort(r); return {false, 0, {}, 0}; }
+        }
         if (in_deep_tiebreak) {
             if (deep_tiebreak_nodes == 0) return {false, 0, {}, 0};
             --deep_tiebreak_nodes;
@@ -8580,6 +8810,8 @@ int main(int argc, char** argv) {
         bool sakui_mode = false;
         size_t sakui_max_pvs = 32;
         uint64_t max_nodes = 10000000;
+        int max_depth = 200;
+        double max_time_ms = 0.0;
         uint64_t nominal_nodes = 3000000;
         uint64_t eval_nodes = 200000;
         double nominal_ms = 3000.0;
@@ -8609,6 +8841,8 @@ int main(int argc, char** argv) {
             else if (arg == "--nominal-nodes" && i + 1 < argc) nominal_nodes = std::stoull(argv[++i]);
             else if (arg == "--nominal-ms" && i + 1 < argc) nominal_ms = std::stod(argv[++i]);
             else if (arg == "--nodes" && i + 1 < argc) max_nodes = std::stoull(argv[++i]);
+            else if (arg == "--max-depth" && i + 1 < argc) max_depth = std::max(1, std::stoi(argv[++i]));
+            else if (arg == "--time-ms" && i + 1 < argc) max_time_ms = std::stod(argv[++i]);
             else if (arg == "--threads" && i + 1 < argc) threads = std::max(1, std::stoi(argv[++i]));
             else if (arg == "--tt-mb" && i + 1 < argc) tt_mb = std::max<size_t>(4, std::stoull(argv[++i]));
         }
@@ -8624,6 +8858,8 @@ int main(int argc, char** argv) {
         DfPnSolver solver(tt_clusters);
         DfPnSolver::Config cfg;
         cfg.max_nodes = max_nodes;
+        cfg.max_depth = max_depth;
+        cfg.max_time_ms = max_time_ms;
         cfg.num_threads = threads;
         cfg.find_shortest = shortest;
         cfg.verify_proof = true;
@@ -8710,7 +8946,7 @@ int main(int argc, char** argv) {
         } else if (res.verdict == Verdict::NO_MATE) {
             std::cout << "Verdict : NO_MATE\n";
         } else {
-            std::cout << "Verdict : UNKNOWN (limit reached)\n";
+            std::cout << "Verdict : UNKNOWN (reason=" << abort_reason_str(res.abort_reason) << ")\n";
         }
         std::cout << "Stats   : nodes=" << res.stats.nodes
                   << " tt_hits=" << res.stats.tt_hits

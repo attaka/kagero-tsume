@@ -1698,6 +1698,11 @@ struct SolveStats {
     uint64_t loop_cuts = 0;
     uint64_t mudaai_skips = 0;
     uint64_t tca_bumps = 0;
+    uint64_t staged_inter_nodes = 0;
+    uint64_t staged_inter_opened = 0;
+    uint64_t staged_inter_total = 0;
+    double search_ms = 0.0;
+    double verify_ms = 0.0;
     double elapsed_ms = 0.0;
 };
 
@@ -1729,6 +1734,7 @@ struct SolverConfig {
     bool find_shortest = false;
     bool verify_proof = true;
     bool find_nominal = false;
+    bool staged_interpositions = true;
     uint64_t nominal_max_nodes = 3000000;
     double nominal_time_ms = 3000.0;
 };
@@ -1780,6 +1786,7 @@ public:
         stats_ = SolveStats{};
         max_nodes_ = cfg.max_nodes;
         max_depth_ = cfg.max_depth;
+        staged_interpositions_ = cfg.staged_interpositions;
         aborted_ = false;
         path_.clear();
         tt_.new_search();
@@ -1836,6 +1843,7 @@ public:
             return res;
         }
 
+        auto t_search = std::chrono::steady_clock::now();
         NodeOutcome root;
         if (cfg.num_threads > 1) {
             root = solve_parallel(pos, cfg.num_threads);
@@ -1843,11 +1851,14 @@ public:
             worker_id_ = 0;
             root = mid(pos, INF_PN - 1, INF_PN - 1, 0);
         }
+        stats_.search_ms = elapsed_ms(t_search);
 
         if (root.pn == 0) {
             res.verdict = Verdict::MATE;
             if (cfg.verify_proof) {
+                auto t_ver = std::chrono::steady_clock::now();
                 auto vr = verify_from_tt(pos);
+                stats_.verify_ms = elapsed_ms(t_ver);
                 res.verified = vr.ok;
                 res.pv = vr.pv;
                 res.verified_max_plies = vr.plies;
@@ -2283,6 +2294,7 @@ private:
     uint64_t max_nodes_ = 5000000;
     int max_depth_ = 200;
     bool aborted_ = false;
+    bool staged_interpositions_ = true;
     int worker_id_ = 0;
 
 
@@ -2762,11 +2774,76 @@ private:
             stats_.loop_cuts += ws.s.loop_cuts;
             stats_.mudaai_skips += ws.s.mudaai_skips;
             stats_.tca_bumps += ws.s.tca_bumps;
+            stats_.staged_inter_nodes += ws.s.staged_inter_nodes;
+            stats_.staged_inter_opened += ws.s.staged_inter_opened;
+            stats_.staged_inter_total += ws.s.staged_inter_total;
         }
         if (!solved && ctrl.total_nodes.load(std::memory_order_relaxed) >= max_nodes_) {
             aborted_ = true;
         }
         return final_out;
+    }
+
+    // Partition AND-node evasions into eager moves (king/capture + moving interpositions +
+    // one cheapest drop per blocking square) and deferred redundant drops.
+    // Returns `awake` (number of initially active children in `moves[0..awake)`).
+    static size_t partition_staged_evasions(const Position& pos, MoveList& moves,
+                                            bool enable_staged, SolveStats& st) {
+        const size_t n = moves.size();
+        Move real_buf[MoveList::CAP];
+        Move inter_buf[MoveList::CAP];
+        size_t real_cnt = 0, inter_cnt = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (is_interposition(pos, moves[i])) inter_buf[inter_cnt++] = moves[i];
+            else real_buf[real_cnt++] = moves[i];
+        }
+        if (inter_cnt == 0) return n;
+        st.staged_inter_nodes++;
+        st.staged_inter_total += inter_cnt;
+        if (!enable_staged || inter_cnt <= 1) {
+            st.staged_inter_opened += inter_cnt;
+            return n;
+        }
+        Square ksq = pos.king_sq[WHITE];
+        int kx = sq_x(ksq), ky = sq_y(ksq);
+        auto inter_key = [&](Move m) -> uint32_t {
+            uint32_t is_dr = m.is_drop() ? 1u : 0u;
+            Square to = m.to();
+            uint32_t dist = static_cast<uint32_t>(std::max(std::abs(sq_x(to) - kx), std::abs(sq_y(to) - ky)));
+            uint32_t pr = m.is_drop() ? static_cast<uint32_t>(m.drop_pt()) : 7u;
+            uint32_t np = m.is_promo() ? 0u : 1u;
+            return (is_dr << 20) | (dist << 16) | (static_cast<uint32_t>(to) << 8) | (pr << 1) | np;
+        };
+        std::sort(inter_buf, inter_buf + inter_cnt, [&](Move a, Move b) {
+            return inter_key(a) < inter_key(b);
+        });
+        Move rep_buf[MoveList::CAP];
+        Move def_buf[MoveList::CAP];
+        size_t rep_cnt = 0, def_cnt = 0;
+        bool seen_drop_sq[81] = {};
+        for (size_t i = 0; i < inter_cnt; ++i) {
+            Move m = inter_buf[i];
+            if (!m.is_drop()) {
+                bool dup = false;
+                for (size_t r = 0; r < rep_cnt; ++r) {
+                    if (!rep_buf[r].is_drop() && rep_buf[r].from() == m.from() && rep_buf[r].to() == m.to()) {
+                        dup = true; break;
+                    }
+                }
+                if (dup) def_buf[def_cnt++] = m;
+                else rep_buf[rep_cnt++] = m;
+            } else if (!seen_drop_sq[m.to()]) {
+                seen_drop_sq[m.to()] = true;
+                rep_buf[rep_cnt++] = m;
+            } else {
+                def_buf[def_cnt++] = m;
+            }
+        }
+        for (size_t i = 0; i < real_cnt; ++i) moves[i] = real_buf[i];
+        for (size_t i = 0; i < rep_cnt; ++i) moves[real_cnt + i] = rep_buf[i];
+        for (size_t i = 0; i < def_cnt; ++i) moves[real_cnt + rep_cnt + i] = def_buf[i];
+        st.staged_inter_opened += rep_cnt;
+        return real_cnt + rep_cnt;
     }
 
     // Thread-local df-pn+ worker sharing `tt_` with staggered hysteresis + light branch diversification
@@ -2854,22 +2931,27 @@ private:
         lpath.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
 
         const size_t n = moves.size();
+        size_t awake = (!is_or && has_interpose_sq)
+            ? partition_staged_evasions(pos, moves, staged_interpositions_, lst)
+            : n;
+        size_t rem_unproven = n - awake;
+
         uint32_t c_pn[MoveList::CAP];
         uint32_t c_dn[MoveList::CAP];
         Hand c_ph[MoveList::CAP];
         Hand c_dh[MoveList::CAP];
-        uint8_t c_path_dep[MoveList::CAP];
+        uint8_t c_path_dep[MoveList::CAP] = {};
+        uint8_t c_skipped[MoveList::CAP] = {};
         bool has_old_child = false;
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
-        for (size_t i = 0; i < n; ++i) {
-            c_hash[i] = pos.child_board_hash(moves[i]);
-            c_hand[i] = pos.child_black_hand(moves[i]);
-            tt_.prefetch(c_hash[i]);
-        }
         const Color child_side = opp(pos.side);
-        for (size_t i = 0; i < n; ++i) {
+        auto init_child = [&](size_t i, bool prehashed) {
+            if (!prehashed) {
+                c_hash[i] = pos.child_board_hash(moves[i]);
+                c_hand[i] = pos.child_black_hand(moves[i]);
+            }
             c_ph[i] = HAND_EMPTY;
             c_dh[i] = c_hand[i];
             c_path_dep[i] = 0;
@@ -2901,6 +2983,14 @@ private:
                     c_dn[i] = init.second;
                 }
             }
+        };
+        for (size_t i = 0; i < awake; ++i) {
+            c_hash[i] = pos.child_board_hash(moves[i]);
+            c_hand[i] = pos.child_black_hand(moves[i]);
+            tt_.prefetch(c_hash[i]);
+        }
+        for (size_t i = 0; i < awake; ++i) {
+            init_child(i, true);
         }
 
         Move best_move = moves[0];
@@ -2927,7 +3017,7 @@ private:
                         return {INF_PN, 0, self_lr.dom_hand, Move::none(), false};
                     }
                 }
-                for (size_t i = 0; i < n; ++i) {
+                for (size_t i = 0; i < awake; ++i) {
                     if (c_path_dep[i] || c_pn[i] == 0 || c_dn[i] == 0) continue;
                     auto lr = tt_.probe(c_hash[i], c_hand[i]);
                     if (!lr.found) continue;
@@ -2958,9 +3048,11 @@ private:
                 min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx; second_idx = sc.second_idx;
                 cur_pn = min1; cur_dn = sc.sum;
             } else {
-                auto sc = scan_min2_and_sum(c_dn, c_pn, n);
+                auto sc = scan_min2_and_sum(c_dn, c_pn, awake);
+                uint32_t defer_pen = (rem_unproven > 0) ? static_cast<uint32_t>((rem_unproven + 7) / 8) : 0;
                 min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx; second_idx = sc.second_idx;
-                cur_dn = min1; cur_pn = sc.sum;
+                cur_dn = (rem_unproven > 0 && min1 >= INF_PN) ? 1u : min1;
+                cur_pn = sat_add(sc.sum, defer_pen);
             }
 
             best_move = moves[best_idx];
@@ -3010,15 +3102,26 @@ private:
                 }
             }
 
+            if (!is_or && rem_unproven > 0 && (c_pn[best_idx] == 0 || c_dn[best_idx] >= INF_PN)) {
+                while (awake < n && c_skipped[awake]) ++awake;
+                if (awake < n) {
+                    init_child(awake, false);
+                    ++awake;
+                    --rem_unproven;
+                    lst.staged_inter_opened++;
+                    continue;
+                }
+            }
+
             // Bounded shallow-depth portfolio diversification for non-zero workers
             size_t pick = best_idx;
-            if (tid > 0 && depth <= 6 && n > 1 && min2 < INF_PN) {
+            if (tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
                 const uint32_t bound = sat_add(min1, std::max<uint32_t>(4u, min1));
-                if (tid >= 2 && n > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
+                if (tid >= 2 && awake > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
                     const uint32_t* arr = is_or ? c_pn : c_dn;
                     uint32_t min3 = INF_PN;
                     size_t third_idx = best_idx;
-                    for (size_t i = 0; i < n; ++i) {
+                    for (size_t i = 0; i < awake; ++i) {
                         if (i == best_idx || i == second_idx) continue;
                         if (arr[i] < min3) { min3 = arr[i]; third_idx = i; }
                     }
@@ -3055,10 +3158,6 @@ private:
                 !ch.winning_move.is_none() && !ch.winning_move.is_drop() &&
                 ch.winning_move.to() == moves[pick].to()) {
                 Square drop_sq = moves[pick].to();
-                // Verify that the post-capture proof hand doesn't depend on the dropped piece type:
-                // Since `ch.winning_move` captures `moves[pick].drop_pt()`, if the winning child's
-                // proof hand `ch.dom_hand` is already <= `pos.hand[BLACK]` AND after capture the
-                // sub-proof did not need the extra captured piece, check via child TT:
                 pos.do_move(moves[pick]);
                 pos.do_move(ch.winning_move);
                 auto after_cap = tt_.probe(pos.board_hash, pos.hand[BLACK]);
@@ -3067,21 +3166,28 @@ private:
 
                 if (after_cap.found && after_cap.status == ST_PROVEN &&
                     hand_ge(pos.hand[BLACK], after_cap.dom_hand)) {
-                    // The proof after capturing at `drop_sq` did NOT use the dropped piece at all!
-                    // Therefore every other drop on `drop_sq` is strictly dominated (futile interposition).
                     for (size_t j = 0; j < n; ++j) {
-                        if (j == pick || c_pn[j] == 0) continue;
+                        if (j < awake) {
+                            if (j == pick || c_pn[j] == 0) continue;
+                        } else {
+                            if (c_skipped[j]) continue;
+                        }
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
+                            uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
                             c_ph[j] = after_cap.dom_hand;
+                            if (j >= awake) {
+                                c_hash[j] = j_hash;
+                                c_skipped[j] = 1;
+                                --rem_unproven;
+                            }
                             lst.mudaai_skips++;
-                            // Zero-do_move proven store using precomputed c_hash[j]
                             Move adapted_cap = Move::make_move(
                                 ch.winning_move.from(), ch.winning_move.to(),
                                 ch.winning_move.moved_pt(), moves[j].drop_pt(),
                                 ch.winning_move.is_promo());
-                            tt_.store(c_hash[j], after_cap.dom_hand, 0, INF_PN,
+                            tt_.store(j_hash, after_cap.dom_hand, 0, INF_PN,
                                       adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
                         }
                     }
@@ -3351,22 +3457,27 @@ private:
         path_.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
 
         const size_t n = moves.size();
+        size_t awake = (!is_or && has_interpose_sq)
+            ? partition_staged_evasions(pos, moves, staged_interpositions_, stats_)
+            : n;
+        size_t rem_unproven = n - awake;
+
         uint32_t c_pn[MoveList::CAP];
         uint32_t c_dn[MoveList::CAP];
         Hand c_ph[MoveList::CAP];
         Hand c_dh[MoveList::CAP];
-        uint8_t c_path_dep[MoveList::CAP];
+        uint8_t c_path_dep[MoveList::CAP] = {};
+        uint8_t c_skipped[MoveList::CAP] = {};
         bool has_old_child = false;
 
         uint64_t c_hash[MoveList::CAP];
         Hand c_hand[MoveList::CAP];
-        for (size_t i = 0; i < n; ++i) {
-            c_hash[i] = pos.child_board_hash(moves[i]);
-            c_hand[i] = pos.child_black_hand(moves[i]);
-            tt_.prefetch(c_hash[i]);
-        }
         const Color child_side = opp(pos.side);
-        for (size_t i = 0; i < n; ++i) {
+        auto init_child = [&](size_t i, bool prehashed) {
+            if (!prehashed) {
+                c_hash[i] = pos.child_board_hash(moves[i]);
+                c_hand[i] = pos.child_black_hand(moves[i]);
+            }
             c_pn[i] = 1;
             c_dn[i] = 1;
             c_ph[i] = HAND_EMPTY;
@@ -3401,6 +3512,14 @@ private:
                     c_dn[i] = init.second;
                 }
             }
+        };
+        for (size_t i = 0; i < awake; ++i) {
+            c_hash[i] = pos.child_board_hash(moves[i]);
+            c_hand[i] = pos.child_black_hand(moves[i]);
+            tt_.prefetch(c_hash[i]);
+        }
+        for (size_t i = 0; i < awake; ++i) {
+            init_child(i, true);
         }
 
         Move best_move = moves[0];
@@ -3420,9 +3539,11 @@ private:
                 min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
                 cur_pn = min1; cur_dn = sc.sum;
             } else {
-                auto sc = scan_min2_and_sum(c_dn, c_pn, n);
+                auto sc = scan_min2_and_sum(c_dn, c_pn, awake);
+                uint32_t defer_pen = (rem_unproven > 0) ? static_cast<uint32_t>((rem_unproven + 7) / 8) : 0;
                 min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
-                cur_dn = min1; cur_pn = sc.sum;
+                cur_dn = (rem_unproven > 0 && min1 >= INF_PN) ? 1u : min1;
+                cur_pn = sat_add(sc.sum, defer_pen);
             }
 
             best_move = moves[best_idx];
@@ -3473,6 +3594,17 @@ private:
                 }
             }
 
+            if (!is_or && rem_unproven > 0 && (c_pn[best_idx] == 0 || c_dn[best_idx] >= INF_PN)) {
+                while (awake < n && c_skipped[awake]) ++awake;
+                if (awake < n) {
+                    init_child(awake, false);
+                    ++awake;
+                    --rem_unproven;
+                    stats_.staged_inter_opened++;
+                    continue;
+                }
+            }
+
             uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 / 8u));
             uint32_t child_th_pn, child_th_dn;
             if (is_or) {
@@ -3494,21 +3626,10 @@ private:
             c_path_dep[best_idx] = ch.path_dependent;
             if (ch.path_dependent) any_path_dep = true;
 
-            // Sound Proof-Hand-Based Muda-ai (Futile Interposition) Dominance Skip:
-            // At an AND (WHITE) node in single-king Tsume-Shogi:
-            // If a drop interposition `m` at square `sq` was PROVEN (ch.pn == 0) by an immediate
-            // capture on `sq` (ch.winning_move.to() == sq) whose proof hand does NOT require
-            // the captured piece type (ch.dom_hand has <= current black hand without using m.drop_pt()),
-            // then ANY OTHER drop interposition `m2` on the exact same square `sq` is ALSO mathematically
-            // guaranteed to be mated by the exact same capture move!
             if (!is_or && single_king && ch.pn == 0 && moves[best_idx].is_drop() &&
                 !ch.winning_move.is_none() && !ch.winning_move.is_drop() &&
                 ch.winning_move.to() == moves[best_idx].to()) {
                 Square drop_sq = moves[best_idx].to();
-                // Verify that the post-capture proof hand doesn't depend on the dropped piece type:
-                // Since `ch.winning_move` captures `moves[best_idx].drop_pt()`, if the winning child's
-                // proof hand `ch.dom_hand` is already <= `pos.hand[BLACK]` AND after capture the
-                // sub-proof did not need the extra captured piece, check via child TT:
                 pos.do_move(moves[best_idx]);
                 pos.do_move(ch.winning_move);
                 auto after_cap = tt_.probe(pos.board_hash, pos.hand[BLACK]);
@@ -3517,21 +3638,28 @@ private:
 
                 if (after_cap.found && after_cap.status == ST_PROVEN &&
                     hand_ge(pos.hand[BLACK], after_cap.dom_hand)) {
-                    // The proof after capturing at `drop_sq` did NOT use the dropped piece at all!
-                    // Therefore every other drop on `drop_sq` is strictly dominated (futile interposition).
                     for (size_t j = 0; j < n; ++j) {
-                        if (j == best_idx || c_pn[j] == 0) continue;
+                        if (j < awake) {
+                            if (j == best_idx || c_pn[j] == 0) continue;
+                        } else {
+                            if (c_skipped[j]) continue;
+                        }
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
+                            uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
                             c_ph[j] = after_cap.dom_hand;
+                            if (j >= awake) {
+                                c_hash[j] = j_hash;
+                                c_skipped[j] = 1;
+                                --rem_unproven;
+                            }
                             stats_.mudaai_skips++;
-                            // Zero-do_move proven store using precomputed c_hash[j]
                             Move adapted_cap = Move::make_move(
                                 ch.winning_move.from(), ch.winning_move.to(),
                                 ch.winning_move.moved_pt(), moves[j].drop_pt(),
                                 ch.winning_move.is_promo());
-                            tt_.store(c_hash[j], after_cap.dom_hand, 0, INF_PN,
+                            tt_.store(j_hash, after_cap.dom_hand, 0, INF_PN,
                                       adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
                         }
                     }
@@ -6864,6 +6992,62 @@ inline int run_self_test(bool verbose_stats = false) {
                       << " plies=1  ver=" << (ok ? "OK" : "NG") << "\n";
             if (ok) extra_passed++;
         }
+        // Regression: staged interposition expansion on interposition-only evasion (MATE)
+        // and interposition-refutes-mate (NO_MATE), verified in both 1T and 4T.
+        const char* sfen_inter_only_mate = "7lk/7n1/7R1/6B2/9/9/9/9/9 b - 1";
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver reg_solver(1u << 14);
+            DfPnSolver::Config rcfg;
+            rcfg.max_nodes = 200000;
+            rcfg.find_shortest = false;
+            rcfg.verify_proof = true;
+            rcfg.num_threads = nthreads;
+            rcfg.staged_interpositions = true;
+            Position p_io;
+            SolveResult r_on, r_off;
+            bool ok = p_io.parse_sfen(sfen_inter_only_mate);
+            if (ok) {
+                r_on = reg_solver.solve(p_io, rcfg);
+                DfPnSolver reg_solver_off(1u << 14);
+                rcfg.staged_interpositions = false;
+                r_off = reg_solver_off.solve(p_io, rcfg);
+                ok = (r_on.verdict == Verdict::MATE && r_on.verified &&
+                      r_off.verdict == Verdict::MATE && r_off.verified &&
+                      r_on.verified_max_plies == 3 && r_off.verified_max_plies == 3);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T23_staged_inter_only_1T" : "T24_staged_inter_only_4T")
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " plies=3  ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver reg_solver(1u << 14);
+            DfPnSolver::Config rcfg;
+            rcfg.max_nodes = 200000;
+            rcfg.find_shortest = false;
+            rcfg.verify_proof = true;
+            rcfg.num_threads = nthreads;
+            rcfg.staged_interpositions = true;
+            Position p_ref;
+            bool ok = p_ref.parse_sfen(sfen_white_has_pawn_nomate);
+            if (ok) {
+                auto r_on = reg_solver.solve(p_ref, rcfg);
+                DfPnSolver reg_solver_off(1u << 14);
+                rcfg.staged_interpositions = false;
+                auto r_off = reg_solver_off.solve(p_ref, rcfg);
+                ok = (r_on.verdict == Verdict::NO_MATE && r_off.verdict == Verdict::NO_MATE);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T25_staged_inter_refute_1T" : "T26_staged_inter_refute_4T")
+                      << " " << std::setw(7) << (ok ? "NO_MATE" : "FAIL")
+                      << " plies=0  ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
     }
 
     const int total_cases = static_cast<int>(suite.size()) + extra_total;
@@ -6938,6 +7122,7 @@ int main(int argc, char** argv) {
         bool unique = false;
         bool run_eval = false;
         bool find_nominal = true;
+        bool staged_inter = true;
         uint64_t max_nodes = 10000000;
         uint64_t nominal_nodes = 3000000;
         uint64_t eval_nodes = 200000;
@@ -6960,6 +7145,7 @@ int main(int argc, char** argv) {
             }
             else if (arg == "--eval-nodes" && i + 1 < argc) eval_nodes = std::stoull(argv[++i]);
             else if (arg == "--no-nominal") find_nominal = false;
+            else if (arg == "--no-staged-inter") staged_inter = false;
             else if (arg == "--nominal-nodes" && i + 1 < argc) nominal_nodes = std::stoull(argv[++i]);
             else if (arg == "--nominal-ms" && i + 1 < argc) nominal_ms = std::stod(argv[++i]);
             else if (arg == "--nodes" && i + 1 < argc) max_nodes = std::stoull(argv[++i]);
@@ -6982,6 +7168,7 @@ int main(int argc, char** argv) {
         cfg.find_shortest = shortest;
         cfg.verify_proof = true;
         cfg.find_nominal = find_nominal;
+        cfg.staged_interpositions = staged_inter;
         cfg.nominal_max_nodes = nominal_nodes;
         cfg.nominal_time_ms = nominal_ms;
         if (unique) {
@@ -7053,7 +7240,12 @@ int main(int argc, char** argv) {
                   << " mudaai_skips=" << res.stats.mudaai_skips
                   << " tca_bumps=" << res.stats.tca_bumps
                   << " loop_cuts=" << res.stats.loop_cuts
-                  << " time=" << std::fixed << std::setprecision(2) << res.stats.elapsed_ms << "ms\n";
+                  << " inter_nodes=" << res.stats.staged_inter_nodes
+                  << " inter_opened=" << res.stats.staged_inter_opened
+                  << "/" << res.stats.staged_inter_total
+                  << " search_ms=" << std::fixed << std::setprecision(2) << res.stats.search_ms
+                  << " verify_ms=" << res.stats.verify_ms
+                  << " time=" << res.stats.elapsed_ms << "ms\n";
         return 0;
     }
     if (argc >= 2 && std::string(argv[1]) == "--usi") {
@@ -7065,7 +7257,7 @@ int main(int argc, char** argv) {
               << "Usage:\n"
               << "  kagero_tsume --self-test\n"
               << "  kagero_tsume --bench\n"
-              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--surplus-policy defect|note] [--eval-nodes N] [--no-nominal] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]\n"
+              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--surplus-policy defect|note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]\n"
               << "  kagero_tsume --usi\n";
     return 0;
 }

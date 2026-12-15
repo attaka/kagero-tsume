@@ -39,6 +39,8 @@
 #include <arm_neon.h>
 #endif
 
+#include "proof/extractor_mate.hpp"
+
 namespace kagero {
 
 // ============================================================================
@@ -2022,6 +2024,18 @@ struct SolveResult {
     std::vector<SakuiCandidate> sakui_candidates;
     bool sakui_truncated = false;
     SolveStats stats;
+
+    // Stage 2C: Independent proof certificate generation & ProofStore status
+    proof::VerificationStatus proof_status = proof::VerificationStatus::UNKNOWN;
+    proof::VerificationFailureKind proof_failure_kind = proof::VerificationFailureKind::NONE;
+    std::string proof_message;
+    std::optional<proof::ProofCertificate> proof_cert;
+    std::string proof_cert_json;
+    double cert_build_ms = 0.0;
+    double cert_verify_ms = 0.0;
+    bool proof_saved = false;
+    size_t proof_dag_nodes = 0;
+    size_t proof_dag_edges = 0;
 };
 
 struct SolverConfig {
@@ -2039,6 +2053,17 @@ struct SolverConfig {
     size_t sakui_max_pvs = 32;
     uint64_t nominal_max_nodes = 3000000;
     double nominal_time_ms = 3000.0;
+
+    // Stage 2C: Proof certificate extraction & ProofStore boundary
+    bool generate_proof_cert = false;
+    proof::CertificateKind proof_cert_kind = proof::CertificateKind::MATE;
+    std::optional<uint32_t> proof_bound_plies;
+    bool export_proof_json = false;
+    std::string proof_store_path;
+    bool simulate_proof_save_failure = false;
+    bool strict_proof_hint_only = false;
+    proof::ExtractionBudget proof_extract_budget{};
+    proof::VerifyBudget proof_verify_budget{};
 };
 
 class DfPnSolver {
@@ -2240,6 +2265,9 @@ public:
                     res.pv.clear();
                 }
             }
+            if (cfg.generate_proof_cert) {
+                extract_and_verify_proof_cert(pos, cfg, res);
+            }
             res.stats = stats_;
             res.stats.elapsed_ms = elapsed_ms(t0);
             return res;
@@ -2421,9 +2449,165 @@ public:
             }
         }
 
+        if (cfg.generate_proof_cert) {
+            extract_and_verify_proof_cert(pos, cfg, res);
+        }
+
         res.stats = stats_;
         res.stats.elapsed_ms = elapsed_ms(t0);
         return res;
+    }
+
+    static proof::ExactBoardKey exact_key_from_pos(const Position& pos) {
+        proof::ExactBoardKey k{};
+        k.normalize_unused_slots();
+        for (int sq = 0; sq < 81; ++sq) {
+            k.board[static_cast<size_t>(sq)] = static_cast<proof::Piece>(pos.board[sq]);
+        }
+        for (int pt = PAWN; pt <= ROOK; ++pt) {
+            k.black_hand[static_cast<size_t>(pt)] = static_cast<uint8_t>(hand_count(pos.hand[BLACK], static_cast<PieceType>(pt)));
+            k.white_hand[static_cast<size_t>(pt)] = static_cast<uint8_t>(hand_count(pos.hand[WHITE], static_cast<PieceType>(pt)));
+        }
+        k.turn = (pos.side == BLACK) ? proof::Color::BLACK : proof::Color::WHITE;
+        return k;
+    }
+
+    static void bhash_and_hand_from_exact_key(const proof::ExactBoardKey& k, uint64_t& bhash, Hand& bhand) {
+        const auto& z = zobrist();
+        uint64_t h = 0;
+        for (int sq = 0; sq < 81; ++sq) {
+            Piece p = static_cast<Piece>(k.board[static_cast<size_t>(sq)]);
+            if (p != EMPTY) h ^= z.psq[p][sq];
+        }
+        if (k.turn == proof::Color::WHITE) h ^= z.side;
+        bhash = h;
+        Hand bh = HAND_EMPTY;
+        for (int pt = PAWN; pt <= ROOK; ++pt) {
+            int cnt = k.black_hand[static_cast<size_t>(pt)];
+            if (cnt > 0) bh = hand_add(bh, static_cast<PieceType>(pt), cnt);
+        }
+        bhand = bh;
+    }
+
+    void extract_and_verify_proof_cert(const Position& root_pos, const SolverConfig& cfg, SolveResult& res) const {
+        res.proof_cert.reset();
+        res.proof_cert_json.clear();
+        res.proof_saved = false;
+        res.proof_dag_nodes = 0;
+        res.proof_dag_edges = 0;
+
+        if (res.verdict != Verdict::MATE) {
+            res.proof_status = proof::VerificationStatus::UNKNOWN;
+            if (res.verdict == Verdict::NO_MATE) {
+                res.proof_failure_kind = proof::VerificationFailureKind::UNSUPPORTED_PROOF_RULE;
+                res.proof_message = "Stage 2E NO_MATE extractor not implemented";
+            } else if (res.abort_reason == AbortReason::EXTERNAL_STOP) {
+                res.proof_failure_kind = proof::VerificationFailureKind::VERIFY_EXTERNAL_STOP;
+                res.proof_message = "search aborted by external_stop";
+            } else if (res.abort_reason == AbortReason::TIME_LIMIT) {
+                res.proof_failure_kind = proof::VerificationFailureKind::VERIFY_TIME_LIMIT;
+                res.proof_message = "search aborted by time_limit";
+            } else {
+                res.proof_failure_kind = proof::VerificationFailureKind::VERIFY_NODE_LIMIT;
+                res.proof_message = "search did not prove mate";
+            }
+            return;
+        }
+        if (!res.verified && cfg.verify_proof) {
+            res.proof_status = proof::VerificationStatus::UNKNOWN;
+            res.proof_failure_kind = proof::VerificationFailureKind::VERIFY_NODE_LIMIT;
+            res.proof_message = "internal proof verification did not succeed";
+            return;
+        }
+
+        proof::MateExtractionRequest req;
+        req.kind = cfg.proof_cert_kind;
+        req.ruleset = proof::Ruleset::core_v1();
+        req.initial_sfen = proof::MateDagExtractor::exact_key_to_sfen(exact_key_from_pos(root_pos));
+        req.attacker = proof::Color::BLACK;
+        if (req.kind == proof::CertificateKind::VALUE_UPPER_BOUND) {
+            if (cfg.proof_bound_plies.has_value()) {
+                req.bound_plies = cfg.proof_bound_plies;
+            } else if (res.verified_max_plies > 0) {
+                req.bound_plies = static_cast<uint32_t>(res.verified_max_plies);
+            }
+        }
+        req.budget = cfg.proof_extract_budget;
+        if (!req.budget.external_stop) req.budget.external_stop = cfg.external_stop;
+        if (cfg.force_deadline_expired) req.budget.force_deadline_expired = true;
+        req.strict_hint_only = cfg.strict_proof_hint_only;
+
+        const bool use_btt = (btt_ != nullptr);
+        req.hint_fn = [this, use_btt](const proof::ExactBoardKey& k, int rem_plies) -> std::vector<std::string> {
+            std::vector<std::string> hints;
+            uint64_t bh = 0;
+            Hand bhand = HAND_EMPTY;
+            bhash_and_hand_from_exact_key(k, bh, bhand);
+            if (use_btt && rem_plies > 0) {
+                BoundedOutcome bo;
+                uint16_t pl = static_cast<uint16_t>(std::min<int>(rem_plies, BTT_INF_PLIES));
+                if (bproof_probe(bh, BLACK, bhand, pl, bo) && !bo.best_move.is_none()) {
+                    hints.push_back(bo.best_move.to_usi());
+                } else if (btt_probe(bh, bhand, pl, bo) && bo.pn == 0 && !bo.best_move.is_none()) {
+                    hints.push_back(bo.best_move.to_usi());
+                }
+            }
+            auto lr = tt_.probe_proven(bh, bhand);
+            if (lr.found && !lr.best_move.is_none()) {
+                std::string u = lr.best_move.to_usi();
+                if (std::find(hints.begin(), hints.end(), u) == hints.end()) {
+                    hints.push_back(std::move(u));
+                }
+            }
+            return hints;
+        };
+
+        auto tb0 = std::chrono::steady_clock::now();
+        auto ext = proof::MateDagExtractor::extract(req);
+        res.cert_build_ms = elapsed_ms(tb0);
+
+        if (ext.status != proof::VerificationStatus::VALID || !ext.cert.has_value()) {
+            res.proof_status = proof::VerificationStatus::UNKNOWN;
+            res.proof_failure_kind = ext.failure_kind;
+            res.proof_message = ext.message;
+            return;
+        }
+
+        proof::VerifyBudget vbudget = cfg.proof_verify_budget;
+        if (!vbudget.external_stop) vbudget.external_stop = cfg.external_stop;
+        if (cfg.force_deadline_expired) vbudget.force_deadline_expired = true;
+
+        auto tv0 = std::chrono::steady_clock::now();
+        auto vr = proof::IndependentVerifier::verify(*ext.cert, vbudget, proof::ProfileScope::KAGERO_INTERNAL);
+        res.cert_verify_ms = elapsed_ms(tv0);
+
+        if (vr.status != proof::VerificationStatus::VALID) {
+            res.proof_status = vr.status;
+            res.proof_failure_kind = vr.failure_kind;
+            res.proof_message = vr.message;
+            return;
+        }
+
+        if (cfg.export_proof_json || !cfg.proof_store_path.empty()) {
+            std::string json = proof::ProofStore::certificate_to_json(*ext.cert);
+            if (!cfg.proof_store_path.empty()) {
+                auto sr = proof::ProofStore::save_json_atomic(cfg.proof_store_path, json, cfg.simulate_proof_save_failure);
+                if (!sr.ok) {
+                    res.proof_status = proof::VerificationStatus::UNKNOWN;
+                    res.proof_failure_kind = proof::VerificationFailureKind::VERIFY_EXTERNAL_STOP;
+                    res.proof_message = "proof_store_save_failed: " + sr.error;
+                    return;
+                }
+                res.proof_saved = true;
+            }
+            res.proof_cert_json = std::move(json);
+        }
+
+        res.proof_status = proof::VerificationStatus::VALID;
+        res.proof_failure_kind = proof::VerificationFailureKind::NONE;
+        res.proof_dag_nodes = ext.cert->dag.nodes.size();
+        res.proof_dag_edges = static_cast<size_t>(ext.edges_built);
+        res.proof_cert = std::move(ext.cert);
     }
 
     bool minimize_strict_pv(const Position& root, std::vector<Move>& pv) {

@@ -1828,6 +1828,12 @@ struct SolveStats {
     double elapsed_ms = 0.0;
 };
 
+struct SakuiCandidate {
+    std::vector<Move> pv;
+    int plies = 0;
+    int surplus_count = 0;
+};
+
 struct SolveResult {
     Verdict verdict = Verdict::UNKNOWN;
     std::vector<Move> pv;
@@ -1846,6 +1852,8 @@ struct SolveResult {
     int mudaai_excluded_plies = 0;
     int mudaai_removed_pairs = 0;
     int mudaai_cut_plies = 0;
+    std::vector<SakuiCandidate> sakui_candidates;
+    bool sakui_truncated = false;
     SolveStats stats;
 };
 
@@ -1857,6 +1865,8 @@ struct SolverConfig {
     bool verify_proof = true;
     bool find_nominal = false;
     bool staged_interpositions = true;
+    bool sakui_mode = false;
+    size_t sakui_max_pvs = 32;
     uint64_t nominal_max_nodes = 3000000;
     double nominal_time_ms = 3000.0;
 };
@@ -2058,16 +2068,20 @@ public:
                     res.mudaai_excluded_surplus_count = res.surplus_count;
                     res.mudaai_excluded_surplus = res.surplus;
                     res.mudaai_method = "same_as_strict";
+                    if (cfg.sakui_mode && !res.pv.empty()) {
+                        res.sakui_candidates.push_back({res.pv, res.verified_max_plies, res.surplus_count});
+                    }
                 } else {
                     auto mf = filter_and_truncate_pv(pos, res.pv);
                     res.mudaai_excluded_pv = mf.pv;
                     res.mudaai_removed_pairs = mf.removed_pairs;
                     res.mudaai_cut_plies = mf.cut_plies;
                     res.mudaai_method = (res.mudaai_excluded_pv != res.pv) ? "post_filter" : "same_as_strict";
-                    if (cfg.find_nominal) {
+                    if (cfg.find_nominal || cfg.sakui_mode) {
                         auto nom = NominalExclusionSolver::select_nominal_pv(
                             pos, res.mudaai_excluded_pv, res.verified_max_plies,
-                            cfg.nominal_max_nodes, cfg.nominal_time_ms, this);
+                            cfg.nominal_max_nodes, cfg.nominal_time_ms, this,
+                            cfg.sakui_mode, cfg.sakui_max_pvs);
                         res.nominal_nodes = nom.nodes;
                         if (nom.found && !nom.pv.empty()) {
                             if (nom.pv != res.mudaai_excluded_pv) {
@@ -2079,10 +2093,22 @@ public:
                                 res.mudaai_method = "nominal_search";
                             }
                         }
+                        if (cfg.sakui_mode) {
+                            res.sakui_candidates = std::move(nom.sakui_candidates);
+                            res.sakui_truncated = nom.sakui_truncated;
+                        }
                     }
                     res.mudaai_excluded_plies = static_cast<int>(res.mudaai_excluded_pv.size());
                     res.mudaai_excluded_surplus_count = compute_pv_surplus_count(pos, res.mudaai_excluded_pv);
                     res.mudaai_excluded_surplus = (res.mudaai_excluded_surplus_count > 0);
+                    if (cfg.sakui_mode && res.sakui_candidates.empty()) {
+                        res.sakui_candidates = enumerate_sakui_from_bounded_tt(
+                            pos, res.verified_max_plies, cfg.sakui_max_pvs, res.sakui_truncated);
+                        if (res.sakui_candidates.empty() && !res.mudaai_excluded_pv.empty()) {
+                            res.sakui_candidates.push_back({
+                                res.mudaai_excluded_pv, res.mudaai_excluded_plies, res.mudaai_excluded_surplus_count});
+                        }
+                    }
                 }
             }
         } else if (root.dn == 0 && !aborted_) {
@@ -4880,6 +4906,170 @@ private:
         }
     }
 
+    struct BoundedSakuiNode {
+        bool ok = false;
+        int plies = 0;
+        int min_surplus = 999;
+        std::vector<SakuiCandidate> cands;
+    };
+
+    BoundedSakuiNode enumerate_sakui_bounded_rec(Position& pos, int plies_left, size_t max_cands,
+                                                 bool& truncated, size_t& budget,
+                                                 std::unordered_map<uint64_t, BoundedSakuiNode>& memo) {
+        if (plies_left < 0 || budget == 0) return {};
+        --budget;
+        uint64_t mkey = bounded_key(pos) ^ (static_cast<uint64_t>(plies_left) * 0x94D049BB133111EBULL);
+        auto mit = memo.find(mkey);
+        if (mit != memo.end()) return mit->second;
+
+        if (pos.side == BLACK) {
+            if (plies_left <= 0) return {};
+            MoveList checks;
+            pos.generate_checks(checks);
+            Move best_m1 = Move::none();
+            int best_m1_r = 999;
+            for (Move m : checks) {
+                pos.do_move(m);
+                bool mated = !pos.has_any_evasion(WHITE);
+                int sur_r = hand_total(pos.hand[BLACK]);
+                pos.undo_move(m);
+                if (mated && sur_r < best_m1_r) {
+                    best_m1 = m;
+                    best_m1_r = sur_r;
+                    if (best_m1_r == 0) break;
+                }
+            }
+            if (!best_m1.is_none()) {
+                BoundedSakuiNode r{true, 1, best_m1_r, {{{best_m1}, 1, best_m1_r}}};
+                memo[mkey] = r;
+                return r;
+            }
+            if (plies_left == 1) return {};
+
+            Move hinted = Move::none();
+            BoundedOutcome co;
+            if (bproof_probe(pos.board_hash, BLACK, pos.hand[BLACK], static_cast<uint16_t>(plies_left), co) && !co.best_move.is_none()) {
+                hinted = co.best_move;
+            } else if (btt_probe(pos.board_hash, pos.hand[BLACK], static_cast<uint16_t>(plies_left), co) && co.pn == 0 && !co.best_move.is_none()) {
+                hinted = co.best_move;
+            } else {
+                auto lr = tt_.probe_proven(pos.board_hash, pos.hand[BLACK]);
+                if (lr.found && !lr.best_move.is_none()) hinted = lr.best_move;
+            }
+            if (!hinted.is_none()) {
+                for (size_t i = 1; i < checks.size(); ++i) {
+                    if (checks[i] == hinted) { std::swap(checks[0], checks[i]); break; }
+                }
+            }
+            for (Move m : checks) {
+                if (budget == 0) break;
+                pos.do_move(m);
+                BoundedOutcome cco;
+                bool proved = (m == hinted) ||
+                              bproof_probe(pos.board_hash, WHITE, pos.hand[BLACK], static_cast<uint16_t>(plies_left - 1), cco) ||
+                              (btt_probe(pos.board_hash, pos.hand[BLACK], static_cast<uint16_t>(plies_left - 1), cco) && cco.pn == 0) ||
+                              tt_.probe_proven(pos.board_hash, pos.hand[BLACK]).found;
+                if (!proved) { pos.undo_move(m); continue; }
+                bool sub_trunc = false;
+                auto sub = enumerate_sakui_bounded_rec(pos, plies_left - 1, max_cands, sub_trunc, budget, memo);
+                pos.undo_move(m);
+                if (sub.ok && sub.plies + 1 <= plies_left) {
+                    if (sub_trunc) truncated = true;
+                    BoundedSakuiNode r;
+                    r.ok = true;
+                    r.plies = sub.plies + 1;
+                    r.min_surplus = sub.min_surplus;
+                    r.cands.reserve(sub.cands.size());
+                    for (const auto& sc : sub.cands) {
+                        SakuiCandidate nc;
+                        nc.plies = sc.plies + 1;
+                        nc.surplus_count = sc.surplus_count;
+                        nc.pv.reserve(sc.pv.size() + 1);
+                        nc.pv.push_back(m);
+                        nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
+                        r.cands.push_back(std::move(nc));
+                    }
+                    if (!sub_trunc && memo.size() < 65536) memo[mkey] = r;
+                    return r;
+                }
+            }
+            return {};
+        } else {
+            MoveList evasions;
+            pos.generate_evasions(evasions);
+            if (evasions.empty()) {
+                int sur_r = hand_total(pos.hand[BLACK]);
+                BoundedSakuiNode r{true, 0, sur_r, {{{}, 0, sur_r}}};
+                memo[mkey] = r;
+                return r;
+            }
+            if (plies_left <= 0) return {};
+            struct DefBr { Move d; int plies; int min_surplus; std::vector<SakuiCandidate> cands; };
+            std::vector<DefBr> brs;
+            brs.reserve(evasions.size());
+            int max_pl = -1;
+            for (Move m : evasions) {
+                pos.do_move(m);
+                auto sub = enumerate_sakui_bounded_rec(pos, plies_left - 1, max_cands, truncated, budget, memo);
+                pos.undo_move(m);
+                if (!sub.ok || sub.plies + 1 > plies_left) return {};
+                int cand_pl = sub.plies + 1;
+                if (cand_pl > max_pl) max_pl = cand_pl;
+                brs.push_back({m, cand_pl, sub.min_surplus, std::move(sub.cands)});
+            }
+            std::vector<DefBr> tied;
+            for (auto& b : brs) if (b.plies == max_pl) tied.push_back(std::move(b));
+            if (tied.empty()) return {};
+            std::stable_sort(tied.begin(), tied.end(), [](const DefBr& a, const DefBr& b) {
+                return a.min_surplus < b.min_surplus;
+            });
+            BoundedSakuiNode r;
+            r.ok = true;
+            r.plies = max_pl;
+            r.min_surplus = tied.front().min_surplus;
+            for (const auto& b : tied) {
+                for (const auto& sc : b.cands) {
+                    if (r.cands.size() >= max_cands) { truncated = true; break; }
+                    SakuiCandidate nc;
+                    nc.plies = sc.plies + 1;
+                    nc.surplus_count = sc.surplus_count;
+                    nc.pv.reserve(sc.pv.size() + 1);
+                    nc.pv.push_back(b.d);
+                    nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
+                    r.cands.push_back(std::move(nc));
+                }
+                if (r.cands.size() >= max_cands) break;
+            }
+            std::stable_sort(r.cands.begin(), r.cands.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
+                return a.surplus_count < b.surplus_count;
+            });
+            if (!truncated && memo.size() < 65536) memo[mkey] = r;
+            return r;
+        }
+    }
+
+    std::vector<SakuiCandidate> enumerate_sakui_from_bounded_tt(Position pos, int max_plies,
+                                                                size_t max_cands, bool& truncated) {
+        size_t cap = std::max<size_t>(1, std::min<size_t>(256, max_cands));
+        size_t budget = 50000;
+        std::unordered_map<uint64_t, BoundedSakuiNode> memo;
+        truncated = false;
+        auto r = enumerate_sakui_bounded_rec(pos, max_plies, cap, truncated, budget, memo);
+        if (!r.ok || r.cands.empty()) return {};
+        std::vector<SakuiCandidate> uniq;
+        for (auto& c : r.cands) {
+            bool dup = false;
+            for (const auto& u : uniq) if (u.pv == c.pv) { dup = true; break; }
+            if (!dup) uniq.push_back(std::move(c));
+        }
+        std::stable_sort(uniq.begin(), uniq.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
+            if (a.surplus_count != b.surplus_count) return a.surplus_count < b.surplus_count;
+            return a.plies < b.plies;
+        });
+        if (uniq.size() > cap) { uniq.resize(cap); truncated = true; }
+        return uniq;
+    }
+
     // ------------------------------------------------------------------------
     // Post-Verification MudaaiExcluded (rust-tsume #222) PV Filter & Truncation
     // ------------------------------------------------------------------------
@@ -5099,6 +5289,8 @@ private:
             std::vector<Move> pv;
             bool found = false;
             uint64_t nodes = 0;
+            std::vector<SakuiCandidate> sakui_candidates;
+            bool sakui_truncated = false;
         };
 
         enum class EvalStatus { MATED, NO_MATE_IN_BOUND, UNKNOWN };
@@ -5211,7 +5403,9 @@ private:
                                         int strict_plies,
                                         uint64_t max_nodes,
                                         double max_ms,
-                                        const DfPnSolver* hint_solver = nullptr) {
+                                        const DfPnSolver* hint_solver = nullptr,
+                                        bool sakui_mode = false,
+                                        size_t sakui_max_pvs = 32) {
             int max_depth = (strict_plies > 0)
                 ? strict_plies
                 : std::max(1, static_cast<int>(incumbent.size()) + SELECT_NOMINAL_EXTRA_PLIES);
@@ -5324,17 +5518,53 @@ private:
             }
 
             if (!have_best) {
-                return {{}, false, s1.nodes_};
+                return {{}, false, s1.nodes_, {}, false};
             }
 
+            auto build_sakui_cands = [&](NominalExclusionSolver& src, int target_len, Result& out_res) {
+                if (!sakui_mode) return;
+                size_t cap = std::max<size_t>(1, std::min<size_t>(256, sakui_max_pvs));
+                double used_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - src.t0_).count();
+                src.aborted_ = false;
+                src.max_nodes_ = src.nodes_ + 200000;
+                src.max_ms_ = used_ms + 500.0;
+                Position ep = root;
+                std::vector<uint64_t> epath;
+                epath.reserve(static_cast<size_t>(target_len + 4));
+                std::unordered_map<uint64_t, SakuiEnumRes> memo;
+                bool trunc = false;
+                auto er = src.enumerate_sakui_or(ep, target_len, epath, cap, trunc, memo);
+                if (er.mated && !er.cands.empty()) {
+                    std::vector<SakuiCandidate> uniq;
+                    uniq.reserve(er.cands.size());
+                    for (auto& c : er.cands) {
+                        bool dup = false;
+                        for (const auto& u : uniq) {
+                            if (u.pv == c.pv) { dup = true; break; }
+                        }
+                        if (!dup) uniq.push_back(std::move(c));
+                    }
+                    std::stable_sort(uniq.begin(), uniq.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
+                        if (a.surplus_count != b.surplus_count) return a.surplus_count < b.surplus_count;
+                        return a.plies < b.plies;
+                    });
+                    if (uniq.size() > cap) { uniq.resize(cap); trunc = true; }
+                    out_res.sakui_candidates = std::move(uniq);
+                    out_res.sakui_truncated = trunc;
+                }
+            };
+
             int sur1 = compute_pv_surplus_count(root, best_ev.pv);
+            int target_len = static_cast<int>(best_ev.pv.size());
             if (sur1 == 0) {
-                return {std::move(best_ev.pv), true, s1.nodes_};
+                Result res{std::move(best_ev.pv), true, s1.nodes_, {}, false};
+                build_sakui_cands(s1, target_len, res);
+                return res;
             }
 
             // Phase 2: targeted lexicographic surplus minimization (r = 0, 1, ..., sur1 - 1) at fixed depth = L
             uint64_t total_nodes = s1.nodes_;
-            int target_len = static_cast<int>(best_ev.pv.size());
             for (int target_r = 0; target_r < sur1; ++target_r) {
                 double used_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - s1.t0_).count();
@@ -5355,14 +5585,18 @@ private:
                     if (!s2.aborted_ && ev2.mated && !ev2.pv.empty() &&
                         verify_line_modulo(root, ev2.pv) &&
                         compute_pv_surplus_count(root, ev2.pv) <= target_r) {
-                        return {std::move(ev2.pv), true, total_nodes};
+                        Result res{std::move(ev2.pv), true, total_nodes, {}, false};
+                        build_sakui_cands(s2, target_len, res);
+                        return res;
                     }
                 } else {
                     total_nodes += s2.nodes_;
                 }
                 if (s2.aborted_) break;
             }
-            return {std::move(best_ev.pv), true, total_nodes};
+            Result res{std::move(best_ev.pv), true, total_nodes, {}, false};
+            build_sakui_cands(s1, target_len, res);
+            return res;
         }
 
     private:
@@ -6352,6 +6586,241 @@ private:
             path.pop_back();
             if (!has_best) return {};
             return best;
+        }
+
+        struct SakuiEnumRes {
+            bool mated = false;
+            int plies = 0;
+            int min_surplus = 999;
+            std::vector<SakuiCandidate> cands;
+        };
+
+        SakuiEnumRes enumerate_sakui_or(Position& pos, int plies_left, std::vector<uint64_t>& path,
+                                        size_t max_cands, bool& truncated,
+                                        std::unordered_map<uint64_t, SakuiEnumRes>& memo) {
+            if (check_abort() || plies_left <= 0) return {};
+            uint64_t key0 = nominal_key(pos);
+            uint64_t mkey = key0 ^ (static_cast<uint64_t>(plies_left) * 0x9e3779b97f4a7c15ULL);
+            auto mit = memo.find(mkey);
+            if (mit != memo.end()) return mit->second;
+            path.push_back(key0);
+
+            MoveList checks;
+            pos.generate_checks(checks);
+            NominalOutcome no;
+            Move pmove = Move::none();
+            if (nproof_probe(key0, static_cast<uint16_t>(plies_left), no) && !no.best_move.is_none()) {
+                pmove = no.best_move;
+            }
+            if (!pmove.is_none()) {
+                for (size_t i = 0; i < checks.size(); ++i) {
+                    if (checks[i] == pmove) { if (i != 0) std::swap(checks[0], checks[i]); break; }
+                }
+            }
+
+            for (Move m : checks) {
+                pos.do_move(m);
+                if (!pos.has_any_evasion(WHITE)) {
+                    int sur_r = hand_total(pos.hand[BLACK]);
+                    pos.undo_move(m);
+                    if (max_surplus_ >= 0 && static_cast<int>(path.size()) >= target_len_ && sur_r > max_surplus_) {
+                        continue;
+                    }
+                    path.pop_back();
+                    SakuiEnumRes res;
+                    res.mated = true;
+                    res.plies = 1;
+                    res.min_surplus = sur_r;
+                    res.cands.push_back({{m}, 1, sur_r});
+                    memo[mkey] = res;
+                    return res;
+                }
+                uint64_t ck = nominal_key(pos);
+                if (path_contains(path, ck)) {
+                    pos.undo_move(m);
+                    continue;
+                }
+                NominalOutcome co;
+                bool child_ok = (m == pmove) ||
+                                nproof_probe(ck, static_cast<uint16_t>(plies_left - 1), co) ||
+                                (plies_left == 1 && has_distant_slider_check(pos));
+                if (!child_ok) {
+                    pos.undo_move(m);
+                    continue;
+                }
+                bool sub_trunc = false;
+                SakuiEnumRes sub = enumerate_sakui_and(pos, plies_left - 1, path, max_cands, sub_trunc, memo);
+                pos.undo_move(m);
+                if (aborted_) { path.pop_back(); return {}; }
+                if (sub.mated) {
+                    if (sub_trunc) truncated = true;
+                    SakuiEnumRes res;
+                    res.mated = true;
+                    res.plies = sub.plies + 1;
+                    res.min_surplus = sub.min_surplus;
+                    res.cands.reserve(sub.cands.size());
+                    for (const auto& sc : sub.cands) {
+                        SakuiCandidate nc;
+                        nc.plies = sc.plies + 1;
+                        nc.surplus_count = sc.surplus_count;
+                        nc.pv.reserve(sc.pv.size() + 1);
+                        nc.pv.push_back(m);
+                        nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
+                        res.cands.push_back(std::move(nc));
+                    }
+                    path.pop_back();
+                    if (!sub_trunc && memo.size() < 65536) memo[mkey] = res;
+                    return res;
+                }
+            }
+            path.pop_back();
+            return {};
+        }
+
+        SakuiEnumRes enumerate_sakui_and(Position& pos, int plies_left, std::vector<uint64_t>& path,
+                                         size_t max_cands, bool& truncated,
+                                         std::unordered_map<uint64_t, SakuiEnumRes>& memo) {
+            if (check_abort()) return {};
+            if (!pos.in_check(WHITE)) return {};
+            MoveList evasions;
+            pos.generate_evasions(evasions);
+            if (evasions.empty()) {
+                int sur_r = hand_total(pos.hand[BLACK]);
+                if (max_surplus_ >= 0 && static_cast<int>(path.size()) >= target_len_ && sur_r > max_surplus_) {
+                    return {};
+                }
+                SakuiEnumRes res;
+                res.mated = true; res.plies = 0; res.min_surplus = sur_r;
+                res.cands.push_back({{}, 0, sur_r});
+                return res;
+            }
+            MoveList real, inters;
+            for (Move m : evasions) {
+                if (is_interposition(pos, m)) inters.push_back(m);
+                else real.push_back(m);
+            }
+            if (real.empty() && mate_modulo_verdict(pos) == 1) {
+                int sur_r = hand_total(pos.hand[BLACK]);
+                if (max_surplus_ >= 0 && static_cast<int>(path.size()) >= target_len_ && sur_r > max_surplus_) {
+                    return {};
+                }
+                SakuiEnumRes res;
+                res.mated = true; res.plies = 0; res.min_surplus = sur_r;
+                res.cands.push_back({{}, 0, sur_r});
+                return res;
+            }
+            if (plies_left < 2) return {};
+            uint64_t key0 = nominal_key(pos);
+            path.push_back(key0);
+
+            struct DefBranch {
+                Move d;
+                int plies;
+                int min_surplus;
+                std::vector<SakuiCandidate> cands;
+            };
+            std::vector<DefBranch> branches;
+            branches.reserve(real.size() + inters.size());
+            int max_plies = -1;
+
+            for (Move d : real) {
+                pos.do_move(d);
+                uint64_t dk = nominal_key(pos);
+                if (path_contains(path, dk)) { pos.undo_move(d); path.pop_back(); return {}; }
+                SakuiEnumRes sub = enumerate_sakui_or(pos, plies_left - 1, path, max_cands, truncated, memo);
+                pos.undo_move(d);
+                if (aborted_ || !sub.mated) { path.pop_back(); return {}; }
+                int cand_plies = sub.plies + 1;
+                if (cand_plies > max_plies) max_plies = cand_plies;
+                branches.push_back({d, cand_plies, sub.min_surplus, std::move(sub.cands)});
+            }
+            int l0 = (max_plies >= 0) ? max_plies : 0;
+            int best_real_min_surplus = 999;
+            for (const auto& b : branches) {
+                if (b.plies == l0 && b.min_surplus < best_real_min_surplus) {
+                    best_real_min_surplus = b.min_surplus;
+                }
+            }
+            for (Move d : inters) {
+                NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
+                bool is_fut = fo->check_futile_dfpn(pos, key0, d, l0, path);
+                if (fo->aborted_) { aborted_ = true; path.pop_back(); return {}; }
+                if (is_fut) {
+                    // Same-length (== l0) interposition with strictly fewer surplus pieces (e.g. surplus=NO
+                    // vs real's surplus=YES) can be a genuine 変同合駒 even though its length <= l0.
+                    if (l0 < 2 || best_real_min_surplus <= 0) continue;
+                    pos.do_move(d);
+                    uint64_t dk = nominal_key(pos);
+                    if (!path_contains(path, dk)) {
+                        NominalOutcome co;
+                        bool ok_p = nproof_probe(dk, static_cast<uint16_t>(l0 - 1), co);
+                        if (!ok_p) {
+                            NominalOutcome no = mid_nominal_or(pos, INF_PN - 1, INF_PN - 1, l0 - 1, path);
+                            ok_p = (!aborted_ && no.pn == 0);
+                        }
+                        if (ok_p) {
+                            SakuiEnumRes sub = enumerate_sakui_or(pos, l0 - 1, path, max_cands, truncated, memo);
+                            if (!aborted_ && sub.mated && sub.plies + 1 == l0 &&
+                                sub.min_surplus < best_real_min_surplus) {
+                                branches.push_back({d, l0, sub.min_surplus, std::move(sub.cands)});
+                            }
+                        }
+                    }
+                    pos.undo_move(d);
+                    if (aborted_) { path.pop_back(); return {}; }
+                    continue;
+                }
+                pos.do_move(d);
+                uint64_t dk = nominal_key(pos);
+                if (path_contains(path, dk)) { pos.undo_move(d); path.pop_back(); return {}; }
+                SakuiEnumRes sub = enumerate_sakui_or(pos, plies_left - 1, path, max_cands, truncated, memo);
+                pos.undo_move(d);
+                if (aborted_ || !sub.mated) { path.pop_back(); return {}; }
+                int cand_plies = sub.plies + 1;
+                if (cand_plies < l0) continue;
+                if (cand_plies > max_plies) max_plies = cand_plies;
+                branches.push_back({d, cand_plies, sub.min_surplus, std::move(sub.cands)});
+            }
+            path.pop_back();
+            if (max_plies < 0) return {};
+
+            // Keep all same-length (変同) defender branches, ordered by minimum surplus first
+            std::vector<DefBranch> tied;
+            for (auto& b : branches) {
+                if (b.plies == max_plies) tied.push_back(std::move(b));
+            }
+            if (tied.empty()) return {};
+            std::stable_sort(tied.begin(), tied.end(), [](const DefBranch& a, const DefBranch& b) {
+                return a.min_surplus < b.min_surplus;
+            });
+
+            SakuiEnumRes res;
+            res.mated = true;
+            res.plies = max_plies;
+            res.min_surplus = tied.front().min_surplus;
+            for (const auto& b : tied) {
+                for (const auto& sc : b.cands) {
+                    if (res.cands.size() >= max_cands) {
+                        truncated = true;
+                        break;
+                    }
+                    SakuiCandidate nc;
+                    nc.plies = sc.plies + 1;
+                    nc.surplus_count = sc.surplus_count;
+                    nc.pv.reserve(sc.pv.size() + 1);
+                    nc.pv.push_back(b.d);
+                    nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
+                    res.cands.push_back(std::move(nc));
+                }
+                if (res.cands.size() >= max_cands) {
+                    if (tied.size() > 1) truncated = true;
+                    break;
+                }
+            }
+            std::stable_sort(res.cands.begin(), res.cands.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
+                return a.surplus_count < b.surplus_count;
+            });
+            return res;
         }
 
         bool fail_probe(uint64_t key, int plies_left) const {
@@ -7388,6 +7857,43 @@ inline int run_self_test(bool verbose_stats = false) {
                       << " plies=9  ver=" << (ok ? "OK" : "NG") << "\n";
             if (ok) extra_passed++;
         }
+        // Regression: --sakui-mode enumerates same-length (変同) defender branches and ranks
+        // surplus=NO before surplus=YES, while preserving REQ-003 formal minimax on NoMudaai.
+        const char* sfen_sakui_hendo = "7kl/6g2/6GP1/7RG/9/9/9/9/9 b S 1";
+        for (int nthreads : {1, 4}) {
+            extra_total++;
+            DfPnSolver reg_solver(1u << 14);
+            DfPnSolver::Config rcfg;
+            rcfg.max_nodes = 200000;
+            rcfg.find_shortest = true;
+            rcfg.verify_proof = true;
+            rcfg.find_nominal = true;
+            rcfg.sakui_mode = true;
+            rcfg.sakui_max_pvs = 16;
+            rcfg.num_threads = nthreads;
+            Position p_sh;
+            bool ok = p_sh.parse_sfen(sfen_sakui_hendo);
+            if (ok) {
+                auto r_sh = reg_solver.solve(p_sh, rcfg);
+                bool has_surp0 = false, has_surp1 = false;
+                for (const auto& c : r_sh.sakui_candidates) {
+                    if (c.plies == 3 && c.surplus_count == 0) has_surp0 = true;
+                    if (c.plies == 3 && c.surplus_count > 0) has_surp1 = true;
+                }
+                ok = (r_sh.verdict == Verdict::MATE && r_sh.verified && r_sh.shortest_proven &&
+                      r_sh.verified_max_plies == 3 && r_sh.mudaai_excluded_surplus &&
+                      r_sh.sakui_candidates.size() >= 2 &&
+                      r_sh.sakui_candidates.front().plies == 3 &&
+                      r_sh.sakui_candidates.front().surplus_count == 0 &&
+                      has_surp0 && has_surp1);
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26)
+                      << (nthreads == 1 ? "T31_sakui_hendo_1T" : "T32_sakui_hendo_4T")
+                      << " " << std::setw(7) << (ok ? "MATE" : "FAIL")
+                      << " plies=3  ver=" << (ok ? "OK" : "NG") << "\n";
+            if (ok) extra_passed++;
+        }
     }
 
     const int total_cases = static_cast<int>(suite.size()) + extra_total;
@@ -7463,6 +7969,8 @@ int main(int argc, char** argv) {
         bool run_eval = false;
         bool find_nominal = true;
         bool staged_inter = true;
+        bool sakui_mode = false;
+        size_t sakui_max_pvs = 32;
         uint64_t max_nodes = 10000000;
         uint64_t nominal_nodes = 3000000;
         uint64_t eval_nodes = 200000;
@@ -7475,6 +7983,10 @@ int main(int argc, char** argv) {
             if (arg == "--shortest") shortest = true;
             else if (arg == "--unique") unique = true;
             else if (arg == "--eval") run_eval = true;
+            else if (arg == "--sakui-mode") sakui_mode = true;
+            else if (arg == "--sakui-max-pvs" && i + 1 < argc) {
+                sakui_max_pvs = std::max<size_t>(1, std::min<size_t>(256, std::stoull(argv[++i])));
+            }
             else if (arg == "--surplus-policy" && i + 1 < argc) {
                 std::string pol = argv[++i];
                 if (pol == "note" || pol == "allowed_note") {
@@ -7509,6 +8021,8 @@ int main(int argc, char** argv) {
         cfg.verify_proof = true;
         cfg.find_nominal = find_nominal;
         cfg.staged_interpositions = staged_inter;
+        cfg.sakui_mode = sakui_mode;
+        cfg.sakui_max_pvs = sakui_max_pvs;
         cfg.nominal_max_nodes = nominal_nodes;
         cfg.nominal_time_ms = nominal_ms;
         if (unique) {
@@ -7542,6 +8056,22 @@ int main(int argc, char** argv) {
                 if (res.mudaai_excluded_pv != res.pv) {
                     std::cout << "PV (NoMudaai JP) : " << format_pv_jp(res.mudaai_excluded_pv) << "\n"
                               << "PV (NoMudaai USI): " << format_pv_usi(res.mudaai_excluded_pv) << "\n";
+                }
+            }
+            if (sakui_mode && res.verified && !res.sakui_candidates.empty()) {
+                const auto& top1 = res.sakui_candidates.front();
+                std::cout << "SakuiEst: count=" << res.sakui_candidates.size()
+                          << " truncated=" << (res.sakui_truncated ? "YES" : "NO")
+                          << " top1_plies=" << top1.plies
+                          << " top1_surplus=" << (top1.surplus_count > 0 ? "YES" : "NO")
+                          << " top1_surplus_r=" << top1.surplus_count << "\n";
+                for (size_t i = 0; i < res.sakui_candidates.size(); ++i) {
+                    const auto& c = res.sakui_candidates[i];
+                    std::cout << "  [Sakui #" << (i + 1) << "] plies=" << c.plies
+                              << " surplus=" << (c.surplus_count > 0 ? "YES" : "NO")
+                              << " surplus_r=" << c.surplus_count
+                              << " JP: " << format_pv_jp(c.pv)
+                              << " | USI: " << format_pv_usi(c.pv) << "\n";
                 }
             }
             if (run_eval && res.verified) {
@@ -7597,7 +8127,7 @@ int main(int argc, char** argv) {
               << "Usage:\n"
               << "  kagero_tsume --self-test\n"
               << "  kagero_tsume --bench\n"
-              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--surplus-policy defect|note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]\n"
+              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]\n"
               << "  kagero_tsume --usi\n";
     return 0;
 }

@@ -1,0 +1,59 @@
+{
+  "format_version": "kagero.cert.v1",
+  "certificate_kind": "value_upper_bound",
+  "ruleset": {
+    "king_mode": "single_king",
+    "history_contract": "contract_b",
+    "mudaai_mode": "none_base_model",
+    "uchifuzume": "forbidden"
+  },
+  "initial_sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
+  "initial_history_moves": [],
+  "attacker": "black",
+  "bound_plies": 3,
+  "claim": "mate_upper_bound",
+  "dag": {
+    "root": 0,
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "attack_or",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "G*1b",
+            "child": 1
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "kind": "defend_and",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2a1b",
+            "child": 2
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "kind": "attack_or",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "G*2b",
+            "child": 3
+          }
+        ]
+      },
+      {
+        "id": 3,
+        "kind": "mated",
+        "path_dependent": false,
+        "edges": []
+      }
+    ]
+  }
+}

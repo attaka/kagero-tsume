@@ -1,0 +1,143 @@
+{
+  "format_version": "kagero.cert.v1",
+  "certificate_kind": "mate",
+  "ruleset": {
+    "king_mode": "dual_king",
+    "history_contract": "contract_b",
+    "mudaai_mode": "none_base_model",
+    "uchifuzume": "forbidden"
+  },
+  "initial_sfen": "6lkl/9/9/5K3/6R2/9/9/9/9 b 18P2L4N4S4GBR 1",
+  "initial_history_moves": [],
+  "attacker": "black",
+  "bound_plies": null,
+  "claim": "forced_mate",
+  "dag": {
+    "root": 0,
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "attack_or",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "3e2e",
+            "child": 1
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "kind": "defend_and",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "B*2b",
+            "child": 2
+          },
+          {
+            "move": "2a1b",
+            "child": 4
+          },
+          {
+            "move": "2a3b",
+            "child": 6
+          },
+          {
+            "move": "B*2c",
+            "child": 8
+          },
+          {
+            "move": "B*2d",
+            "child": 10
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "kind": "attack_or",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "G*1b",
+            "child": 3
+          }
+        ]
+      },
+      {
+        "id": 3,
+        "kind": "mated",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 4,
+        "kind": "attack_or",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2e1e",
+            "child": 5
+          }
+        ]
+      },
+      {
+        "id": 5,
+        "kind": "mated",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 6,
+        "kind": "attack_or",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2e2a+",
+            "child": 7
+          }
+        ]
+      },
+      {
+        "id": 7,
+        "kind": "mated",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 8,
+        "kind": "attack_or",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2e2c",
+            "child": 9
+          }
+        ]
+      },
+      {
+        "id": 9,
+        "kind": "mated",
+        "path_dependent": false,
+        "edges": []
+      },
+      {
+        "id": 10,
+        "kind": "attack_or",
+        "path_dependent": false,
+        "edges": [
+          {
+            "move": "2e2d",
+            "child": 11
+          }
+        ]
+      },
+      {
+        "id": 11,
+        "kind": "mated",
+        "path_dependent": false,
+        "edges": []
+      }
+    ]
+  }
+}

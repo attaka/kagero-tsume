@@ -1,0 +1,749 @@
+{
+  "schema_version": "kagero.cross_oracle_comparison.v1",
+  "generated_by": "GMN-04",
+  "engines": {
+    "gmn04_python": "tests/adversarial/adversarial_harness.py (independent Python engine)",
+    "gmn02_oracle": "/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle (commit 225e241)",
+    "kagero_phase1": "/Users/ataka/kagero-tsume/kagero_tsume"
+  },
+  "sfen_comparison": [
+    {
+      "sfen": "7kl/9/7P1/9/9/9/9/9/9 b G 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 6,
+        "mate1_moves": [
+          "G*2b"
+        ]
+      },
+      "oracle_gmn02": {
+        "verdict": "MATE",
+        "plies": 1,
+        "shortest_guaranteed": true,
+        "pv": [
+          "G*2b"
+        ],
+        "nodes": 75
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+        "pv_usi": "PV (USI): G*2b"
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+        "pv_usi": "PV (USI): G*2b"
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "7sk/9/7PP/9/9/9/9/9/9 b R2G 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 6,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "MATE",
+        "plies": 3,
+        "shortest_guaranteed": true,
+        "pv": [
+          "G*1b",
+          "2a1b",
+          "G*2b"
+        ],
+        "nodes": 16276
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=3, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+        "pv_usi": "PV (USI): G*1b 2a1b G*2b"
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=3, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+        "pv_usi": "PV (USI): G*1b 2a1b G*2b"
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 4,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "UNBOUNDED_NO_MATE",
+        "plies": -1,
+        "shortest_guaranteed": false,
+        "pv": [],
+        "nodes": 25
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "7k1/9/7P1/6G1G/9/9/9/9/9 b SG 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 10,
+        "mate1_moves": [
+          "G*2b"
+        ]
+      },
+      "oracle_gmn02": {
+        "verdict": "MATE",
+        "plies": 1,
+        "shortest_guaranteed": true,
+        "pv": [
+          "G*2b"
+        ],
+        "nodes": 3538
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+        "pv_usi": "PV (USI): G*2b"
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+        "pv_usi": "PV (USI): G*2b"
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "6lkl/9/6P1P/6R2/9/llnnnnsss/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p3/rbbggggs1 b - 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 3,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "BOUNDED_NO_MATE",
+        "plies": -1,
+        "shortest_guaranteed": false,
+        "pv": [],
+        "nodes": 130
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "6lkl/9/7G1/9/9/9/9/9/9 b P 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 3,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "UNBOUNDED_NO_MATE",
+        "plies": -1,
+        "shortest_guaranteed": false,
+        "pv": [],
+        "nodes": 31
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "6lkl/9/7G1/9/9/9/9/7P1/9 b P 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 3,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "UNBOUNDED_NO_MATE",
+        "plies": -1,
+        "shortest_guaranteed": false,
+        "pv": [],
+        "nodes": 15
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "6lkl/9/7G1/9/9/9/9/9/9 b N 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 5,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "UNBOUNDED_NO_MATE",
+        "plies": -1,
+        "shortest_guaranteed": false,
+        "pv": [],
+        "nodes": 73
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "7kl/9/7P1/9/7G1/9/7r1/7K1/9 b - 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 0,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "UNBOUNDED_NO_MATE",
+        "plies": -1,
+        "shortest_guaranteed": false,
+        "pv": [],
+        "nodes": 1
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "7kl/9/6RP1/9/9/9/9/9/9 b S 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 8,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "MATE",
+        "plies": 5,
+        "shortest_guaranteed": true,
+        "pv": [
+          "S*3b",
+          "2a1b",
+          "2c2b+",
+          "1b2b",
+          "3c2c+"
+        ],
+        "nodes": 1433
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=5, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+        "pv_usi": "PV (USI): S*3b 2a1b 2c2b+ 1b2b 3c2c+"
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=5, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+        "pv_usi": "PV (USI): S*3b 2a1b 2c2b+ 1b2b 3c2c+"
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "6l1k/6lR1/6lPP/9/9/9/9/9/9 b G 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 8,
+        "mate1_moves": [
+          "1c1b",
+          "1c1b+",
+          "2b1b+",
+          "G*1b",
+          "G*2a"
+        ]
+      },
+      "oracle_gmn02": {
+        "verdict": "MATE",
+        "plies": 1,
+        "shortest_guaranteed": true,
+        "pv": [
+          "G*1b"
+        ],
+        "nodes": 124
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+        "pv_usi": "PV (USI): G*1b"
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+        "pv_usi": "PV (USI): G*1b"
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "8k/6lR1/6l2/9/9/9/9/9/9 b - 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 4,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "UNBOUNDED_NO_MATE",
+        "plies": -1,
+        "shortest_guaranteed": false,
+        "pv": [],
+        "nodes": 25
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "7k1/9/9/8R/9/9/9/9/9 b G 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 9,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "BOUNDED_NO_MATE",
+        "plies": -1,
+        "shortest_guaranteed": false,
+        "pv": [],
+        "nodes": 4830
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : NO_MATE",
+        "pv_usi": ""
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "6lkl/9/6P1P/6R2/9/llnnnnsss/+p+p+p+p+p+p+p+p+p/+p+p+p+p+p+p3/rbbggggs1 b P 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 4,
+        "mate1_moves": [
+          "3d2d"
+        ]
+      },
+      "oracle_gmn02": {
+        "verdict": "MATE",
+        "plies": 1,
+        "shortest_guaranteed": true,
+        "pv": [
+          "3d2d"
+        ],
+        "nodes": 164
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+        "pv_usi": "PV (USI): 3d2d"
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+        "pv_usi": "PV (USI): 3d2d"
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "6lkl/9/7G1/9/9/9/9/9/9 b PG 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 6,
+        "mate1_moves": [
+          "G*2b"
+        ]
+      },
+      "oracle_gmn02": {
+        "verdict": "MATE",
+        "plies": 1,
+        "shortest_guaranteed": true,
+        "pv": [
+          "G*2b"
+        ],
+        "nodes": 618
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+        "pv_usi": "PV (USI): G*2b"
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1",
+        "pv_usi": "PV (USI): G*2b"
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "7kl/9/7P1/9/9/9/9/7K1/9 b G 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 6,
+        "mate1_moves": [
+          "G*2b"
+        ]
+      },
+      "oracle_gmn02": {
+        "verdict": "MATE",
+        "plies": 1,
+        "shortest_guaranteed": true,
+        "pv": [
+          "G*2b"
+        ],
+        "nodes": 75
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+        "pv_usi": "PV (USI): G*2b"
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=1, shortest=YES) claim=strict_mate_exact surplus=NO surplus_r=0",
+        "pv_usi": "PV (USI): G*2b"
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    },
+    {
+      "sfen": "6lkl/9/9/5K3/6R2/9/9/9/9 b 18P2L4N4S4GBR 1",
+      "python_gmn04": {
+        "valid_sfen": true,
+        "legal_checks_count": 37,
+        "mate1_moves": []
+      },
+      "oracle_gmn02": {
+        "verdict": "BOUNDED_NO_MATE",
+        "plies": -1,
+        "shortest_guaranteed": false,
+        "pv": [],
+        "nodes": 450172
+      },
+      "kagero_1t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=7, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=32",
+        "pv_usi": "PV (USI): 3e3a+ 2a3a G*3b 3a3b G*3c 3b3a G*3b"
+      },
+      "kagero_4t": {
+        "exit_code": 0,
+        "verdict_line": "Verdict : MATE (verified=YES, plies=7, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=32",
+        "pv_usi": "PV (USI): 3e3a+ 2a3a G*3b 3a3b G*3c 3b3a G*3b"
+      },
+      "definite_conflict_1t_vs_4t": false,
+      "oracle_vs_solver_consistent": true
+    }
+  ],
+  "history_policy_matrix": [
+    {
+      "id": "H-01_pstart_revisit_empty_prefix",
+      "sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
+      "prefix_moves": [],
+      "max_plies": 5,
+      "oracle_results": {
+        "ca_r2_exact": {
+          "verdict": "UNBOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 36
+        },
+        "ca_r4_exact": {
+          "verdict": "UNBOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 0,
+          "nodes": 36
+        },
+        "cb_r2_exact": {
+          "verdict": "UNBOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 25
+        },
+        "cb_r4_exact": {
+          "verdict": "UNBOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 0,
+          "nodes": 36
+        }
+      }
+    },
+    {
+      "id": "H-02_prefix_1cycle_2nd_occ",
+      "sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
+      "prefix_moves": [
+        "2b2a",
+        "1a1b",
+        "2a2b",
+        "1b1a"
+      ],
+      "max_plies": 1,
+      "oracle_results": {
+        "ca_r2_exact": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 5
+        },
+        "ca_r4_exact": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 0,
+          "nodes": 5
+        },
+        "cb_r2_exact": {
+          "verdict": "UNBOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 1
+        },
+        "cb_r4_exact": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 0,
+          "nodes": 5
+        }
+      }
+    },
+    {
+      "id": "H-03_prefix_3cycles_4th_occ",
+      "sfen": "6l1k/6lR1/6l2/9/9/9/9/9/9 b - 1",
+      "prefix_moves": [
+        "2b2a",
+        "1a1b",
+        "2a2b",
+        "1b1a",
+        "2b2a",
+        "1a1b",
+        "2a2b",
+        "1b1a",
+        "2b2a",
+        "1a1b",
+        "2a2b",
+        "1b1a"
+      ],
+      "max_plies": 1,
+      "oracle_results": {
+        "ca_r2_exact": {
+          "verdict": "UNBOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 1
+        },
+        "ca_r4_exact": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 5
+        },
+        "cb_r2_exact": {
+          "verdict": "UNBOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 1
+        },
+        "cb_r4_exact": {
+          "verdict": "UNBOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 1
+        }
+      }
+    },
+    {
+      "id": "H-04_prefix_2plies_mate_duality",
+      "sfen": "6l1k/6lR1/6lPP/9/9/9/9/9/9 b G 1",
+      "prefix_moves": [
+        "2b1b",
+        "1a2a"
+      ],
+      "max_plies": 5,
+      "oracle_results": {
+        "ca_r2_exact": {
+          "verdict": "MATE",
+          "plies": 1,
+          "rep_leaves": 1,
+          "nodes": 411
+        },
+        "ca_r4_exact": {
+          "verdict": "MATE",
+          "plies": 1,
+          "rep_leaves": 0,
+          "nodes": 421
+        },
+        "cb_r2_exact": {
+          "verdict": "MATE",
+          "plies": 1,
+          "rep_leaves": 1,
+          "nodes": 389
+        },
+        "cb_r4_exact": {
+          "verdict": "MATE",
+          "plies": 1,
+          "rep_leaves": 0,
+          "nodes": 421
+        }
+      }
+    },
+    {
+      "id": "H-05_inferior_hand_8ply_prefix",
+      "sfen": "7k1/9/9/8R/9/9/9/9/9 b G 1",
+      "prefix_moves": [
+        "G*3b",
+        "2a3b",
+        "1d3d",
+        "3b2a",
+        "3d2d",
+        "2a1a",
+        "2d1d",
+        "1a2a"
+      ],
+      "max_plies": 1,
+      "oracle_results": {
+        "ca_r2_exact": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 5
+        },
+        "ca_r2_inferior_hand": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 5
+        },
+        "ca_r4_exact": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 0,
+          "nodes": 5
+        },
+        "ca_r4_inferior_hand": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 0,
+          "nodes": 5
+        },
+        "cb_r2_exact": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 5
+        },
+        "cb_r2_inferior_hand": {
+          "verdict": "UNBOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 1,
+          "nodes": 1
+        },
+        "cb_r4_exact": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 0,
+          "nodes": 5
+        },
+        "cb_r4_inferior_hand": {
+          "verdict": "BOUNDED_NO_MATE",
+          "plies": -1,
+          "rep_leaves": 0,
+          "nodes": 5
+        }
+      }
+    }
+  ],
+  "sfen_ph_nomate_all_checks_refutation": [
+    {
+      "check_move": "1c1b+",
+      "defender_evasions": [
+        "1a1b",
+        "2a1b"
+      ],
+      "chosen_refutation": "1a1b"
+    },
+    {
+      "check_move": "3c3b+",
+      "defender_evasions": [
+        "3a3b"
+      ],
+      "chosen_refutation": "3a3b"
+    },
+    {
+      "check_move": "3d2d",
+      "defender_evasions": [
+        "P*2b",
+        "P*2c"
+      ],
+      "chosen_refutation": "P*2b"
+    }
+  ]
+}

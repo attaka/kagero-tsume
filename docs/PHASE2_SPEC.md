@@ -1,6 +1,6 @@
-# Kagero-Tsume Phase 2 仕様書・段階的実装計画（PHASE2_SPEC）
+# Kagero-Tsume Phase 2 仕様書・段階的実装計画（PHASE2_SPEC — 改訂候補）
 
-本書は、Phase 2（証明基盤の整備）のアーキテクチャ境界、信頼基盤（TCB）、`rust-tsume` との整合性、および `2A`〜`2G` の段階的実装計画を定義する。
+本書は、Phase 2（証明基盤の整備）のアーキテクチャ境界、探索と証明の分離、信頼基盤（TCB）、RT（`rust-tsume`）相互運用ゲートとの分離、および `2A`〜`2G` の段階的実装計画を定義する。
 
 関連仕様書：
 - 数学的証明モデル：`docs/PROOF_MODEL.md`
@@ -9,74 +9,66 @@
 
 ---
 
-## 1. 基本原則と責務分離
+## 1. 基本原則と探索・証明の分離（`BLK-04`）
 
-Phase 2 では、探索器を信頼しない（Zero-Trust Solver）アーキテクチャへ移行し、以下の 3 コンポーネントの責務を厳格に分離する。
+Phase 2 では Zero-Trust Solver アーキテクチャを採用し、**探索結果（`SolverOutcome`）**と**証明結果（`VerificationResult`）**を独立した状態として管理する。
 
 | コンポーネント | 責務 | 参照を許可される状態 | 禁止事項 |
 | --- | --- | --- | --- |
-| **探索器 (`DfPnSolver`)** | 詰み・不詰み・有界手数の候補発見 | `TT`, `BoundedTT`, 優越判定, `pn/dn`, 段階合駒展開, ヒューリスティック | 未検証結果を確定済みとして外部公開すること |
-| **証明書生成器 (`CertificateExtractor`)** | 探索結果（TT・探索記録）から `MateCertificate` / `ValueUpperBoundCertificate` / `ValueLowerBoundCertificate` / `NoMateCertificate` を抽出・構築 | 探索器の `TT` / `BoundedTT` / 盤面遷移 | 独立検証器を通さずに証明書を有効とみなすこと |
-| **独立検証器 (`IndependentVerifier`)** | 証明書と初期局面・規則のみから数学的正当性を再検証し `VerificationResult` を返却 | `initial_sfen`, `initial_history_moves`, 規則セット, 証明書データ, `VerifyBudget`（ノード/時間/メモリ/停止フラグ） | **探索 TT、探索順序、優越関係、探索ヒューリスティック、探索時 `pn/dn` 値、および証明書内の未検証フラグ（`path_dependent` 等）を信頼してはならない** |
+| **探索器 (`DfPnSolver`)** | 詰み・不詰み・有界手数の候補発見 | `TT`, `BoundedTT`, 優越判定, `hand_ge` 劣勢持駒カット, `pn/dn`, 段階合駒展開 | 未検証の探索結果を確定済み証明結果として外部公開すること |
+| **証明書生成器 (`CertificateExtractor`)** | 探索記録から `kagero.cert.v1` 候補を構築 | 探索器の `TT` / `BoundedTT` / 盤面遷移 | **劣勢持駒ループカット（`hand_ge`）を `ExactBoardKey` 一致の `REPETITION` 葉へ変換すること（`ADV-06C` / `CNT-01`）** |
+| **独立検証器 (`IndependentVerifier`)** | 証明書と初期局面・規則のみから数学的正当性を再検証 | `initial_sfen`, `initial_history_moves`, 規則セット, 証明書, `VerifyBudget` | 探索 TT・探索順序・優越・`pn/dn`・未検証フラグ（`path_dependent` 等）を信頼すること |
 
-### 結果公開の契約
-- 公開される `MATE` は、独立検証器が `MateCertificate` または `ValueUpperBoundCertificate` に対して `VerificationStatus::VALID` を返した場合のみ確定とする。
-- 公開される最短手数確定（`shortest_proven = true` / `strict_mate_exact`、最短手数 $n$ 奇数）は、**手数上界証明書（$\text{Mate}_{\le n}$）** と **手数下界証明書（$n=1$、または `bound_plies = n - 2` の $\text{NoMate}_{\le n-2}$）** の双方が独立検証器で `VALID` となった場合のみ確定とする。
-- 公開される無制限 `NO_MATE` は、独立検証器が `NoMateCertificate` に対して `VerificationStatus::VALID` を返した場合のみ確定とする（抽出・検証失敗または予算切れの場合は `UNKNOWN` へ降格する）。
+### `hand_ge` 劣勢持駒カットへの対処契約（`BLK-04`）
+既存の `DfPnSolver` が行う `hand_ge(anc.black_hand, pos.hand[BLACK])` による探索上の閉路除去は、探索最適化として直ちに廃止する必要はない。ただし、証明の健全性を侵害しないよう、`hand_ge` カットに依存する証明候補については以下のいずれかのみを許可する：
+1. **独立した健全な証明規則による認証**: `COR-02` 等を形式化した独立規則・専用検証器を導入して検証する（Phase 2 基本モデル $\mathcal{M}_0$ 外の将来拡張）。
+2. **厳密探索による証明の再構築**: 抽出時に `hand_ge` カットを無効化した局所厳密探索（`ExactBoardKey` のみ）で該当部分木を再構築する。
+3. **`UNKNOWN` への降格**: 再構築が予算超過または不能な場合、抽出失敗として証明結果を **`UNKNOWN`** へ降格し、決して `REPETITION` 葉として誤出力しない。
+
+### 結果公開の契約（`BLK-01`, `BLK-06`）
+- 公開される `MATE` は、`MateCertificate` または `ValueUpperBoundCertificate` が `IndependentVerifier` で `VALID` となった場合のみ確定とする。
+- 公開される位置的最短手数確定（`strict_mate_exact`、$n$ 奇数）は、**`initial_history_moves == []`** の下でのみ許可し、上界（$\text{Mate}_{\le n}$）と下界（$n=1$ または `bound_plies = n - 2` の $\text{NoMate}_{\le n-2}$）の双方が `VALID` のときのみ確定とする（非空初期履歴時は `conditional_on_initial_history` として区別）。
+- 公開される無制限 `NO_MATE` は、`initial_history_moves == []` かつ `NoMateCertificate`（閉じた位置不変戦略）が `VALID` の場合のみ確定とする。
 
 ---
 
 ## 2. 独立検証器の設計と信頼基盤（TCB）
 
-### 2.1 独立検証器の保証事項
-1. **TT 非依存検証**: `DfPnSolver` インスタンスおよび置換表を一切受け取らず、純粋関数 `verify_certificate(const Certificate&, const VerifyBudget&)` として実行可能であること。
-2. **合法手の完全再生成と網羅性検査**: 証明書に記載された着手集合を信頼せず、各局面で合法手集合（`generate_checks` / `generate_evasions`）を再生成し、OR/AND ノードごとの存在性・全件網羅・重複なし・余剰なしを検査する。
-3. **ゼロトラスト構造・履歴・境界検証**:
-   - 全ノード到達可能性（孤立ノード禁止 `UNREACHABLE_NODE`）、全流入エッジの `ExactBoardKey` 一致（`STATE_MISMATCH`）。
-   - 詰み DAG ではボトムアップ $\text{Reach}(v)$ により全経路の $\text{Rec}(\pi) \cap \text{Reach}(v) = \emptyset$ を検証（`HISTORY_REVISIT`）。
-   - 有界不詰み DAG ではボトムアップ `proven_lb(v)` と `Dep(v)` を自ら算出し、`path_dependent: false` 偽装・経路依存共有（`PATH_DEPENDENT_SHARING`）・異なる $d_{\text{req}}$ からの境界不足（`BOUND_VIOLATION`）を確実に拒否する。
-   - 無制限不詰みでは `BOUND_EXHAUSTED` および `REPETITION` 葉を全面禁止（`FORBIDDEN_NODE_KIND`）し、閉じた位置不変戦略のみを受理する。
-4. **リソース不足の分離 (`UNKNOWN`)**: 検証ノード数・検証時間・検証メモリ・外部停止フラグ・内部容量超過に達した場合は `INVALID` ではなく `VerificationStatus::UNKNOWN`（`VERIFY_*_LIMIT` / `VERIFY_EXTERNAL_STOP`）を返す。
-5. **PV 整合性の保証**: 検証器自身が証明書から代表 PV（攻方最短・玉方最長ミニマックス）を導出し、探索器の出力 PV との整合性を保証する。
+### 2.1 独立検証器の保証事項（`BLK-05`, `BLK-06`）
+1. **TT 非依存検証**: `DfPnSolver` および TT を一切参照せず、純粋関数 `verify_certificate(const Certificate&, const VerifyBudget&)` として実行可能。
+2. **合法手の完全再生成と空虚真排除**: 各局面で `generate_checks` / `generate_evasions` を再生成し、`ATTACK_ALL` には `edges.size() >= 1` を強制して空集合による空虚真を排除する（王手なしは `NO_CHECKS` 専用処理）。
+3. **ゼロトラスト構造・履歴・飽和算術検証**:
+   - 全ノード到達可能性（`UNREACHABLE_NODE`）、全流入エッジの `ExactBoardKey` 一致（`STATE_MISMATCH`）。
+   - 詰み DAG では `AncUnion(v) ∩ Reach(v) = ∅`（単一局面正規化＋空初期履歴時は線形 $O((|V|+|E|)|K|)$、一般 DAG は $O((|V|+|E|)(|V|+r)|K|)$ で予算超過時は `UNKNOWN`）。
+   - 有界不詰み DAG では検証器自身がボトムアップで `Dep(v)` と `SatBound`（`Infinite | Finite(0..UINT32_MAX-1)`）を算出し、`path_dependent: false` 偽装・共有違反（`PATH_DEPENDENT_SHARING`）・境界不足（`BOUND_VIOLATION`）を拒否し、表現上限超過時は `UNKNOWN (VERIFY_BOUND_OVERFLOW)` を返す。
+4. **3 値分離**: `VALID` / `INVALID`（証明義務違反） / `UNKNOWN`（未知形式 `UNSUPPORTED_FORMAT_VERSION`・非対応プロファイル `UNSUPPORTED_PROFILE`・未知規則 `UNSUPPORTED_PROOF_RULE`・予算超過 `VERIFY_*_LIMIT`・外部停止 `VERIFY_EXTERNAL_STOP`）を厳格分離する。
 
-### 2.2 信頼基盤（Trusted Computing Base: TCB）の明示と共倒れ防止
-Phase 2 では、独立検証器は既存の `Position`（盤面表現・`do_move`/`undo_move`・`parse_sfen`・`generate_checks`・`generate_evasions`・`in_check`）を**共有 TCB**として使用する。
-
-探索器と検証器が同一の合法手生成器を共有することによる**共倒れリスク**を防ぐため、以下を 3 層で実施する：
-1. **TCB 境界の明示**: 独立検証器コード上で TCB 呼び出し箇所を明確に区分けする。
-2. **TCB 単体差分テスト（Stage 2B 必須）**: `generate_checks` / `generate_evasions` の出力を、独立した素朴な全疑似合法手生成＋王手・合法性フィルタの出力と、ランダム局面およびエッジケース局面（打歩詰・二歩・ピン・両王手・遠隔合駒・単玉/双玉）で全件一致突合する。
-3. **別実装相互照合（Stage 2F/2G 必須）**:
-   - C++ 内独立全幅 AND/OR オラクル（探索・TT・証明書抽出バグ検出用）
-   - `rust-tsume`（別言語・別盤面・別合法手生成による **TCB 共倒れ検出用**）との相互照合。
-4. 将来（Phase 8 モジュール化時）は、TCB 最小カーネルと独立検証器を探索器から独立バイナリ／ライブラリとして分離ビルド可能な構造にする。
+### 2.2 信頼基盤（TCB）の境界と共倒れ防止
+- **共有 TCB**: Phase 2 独立検証器は `Position`（盤面表現・`do_move`/`undo_move`・`parse_sfen`・`generate_checks`・`generate_evasions`・`in_check`）のみを共有 TCB として使用する。探索器（`DfPnSolver`）・TT・評価関数・段階合駒・優越判定は **TCB 外** である。
+- **3 層防御**: (1) TCB 境界のコード分離、(2) 素朴全疑似合法手フィルタとの単体差分テスト（Stage 2B 必須）、(3) 独立全幅オラクル（`225e241`）および RT（`c3ead9d`）との相互照合。
 
 ---
 
-## 3. `rust-tsume` との整合性と未確認事項
+## 3. RT 相互運用状況と凍結ゲートの分離（`BLK-03`, `BLK-06`）
 
-ローカルの `/Users/ataka/rust-tsume/rust-tsume` を調査した結果、以下を確認した：
-- **確認済み（整合設計済み）**:
-  - `ProofDag`（`src/proof.rs`）: アリーナ配列（`ProofId(u32)`, `MATED_ID = 0`, `Mated / Attack / Defend`）構造。
-  - 履歴契約（`src/proof_history.rs`）: `HistoryContract::{ContractA, ContractB}` および `HistoryVerdict::{Accepted, PositionallyInvalid, Revisit}`。
-  - 無制限不詰み証明（`src/tt_dfpn.rs`）: `DisproofCertificate { attacker, choices, or_nodes, and_nodes }` による閉じた位置不変・玉方不変戦略モデルと TT 非依存リプレイ検証。
-  - 境界証明・認証ステータス（`src/convention.rs`）: `LengthBounds { lower, upper }` と `CertificationStatus::{CertifiedExact, CertifiedUpperBound, Uncertified, Unknown}`。
-  - 中断契約: `Control` / `StopReason` による予算超過・停止の `Err(StopReason)` 分離。
-- **未確認・今後の協議事項（推測で固定しない項目）**:
-  - `rust-tsume` 側における外部ファイル出力用 JSON/バイナリスキーマの公式仕様および `ValueLowerBoundCertificate` 単独の外部シリアライズ形式は現行コード上では未確認。
-  - したがって Kagero-Tsume 側では `kagero.cert.v1` JSON スキーマを明確にバージョン管理したうえで定義し、Phase 2F/Phase 7 で `rust-tsume` 向け相互変換アダプタを別途検証する。
+ローカルの RT（`/Users/ataka/rust-tsume/rust-tsume` @ `c3ead9d`）に対する `/tmp` プローブ実測（`docs/interop/DIFFERENTIAL_TEST_REPORT.md`）により、以下を確認した：
+- **一致確認事項**: 単玉 `checking_moves` / `evasion_moves` / `is_uchifuzume` / `ProofDag` 上界 / `ExactMinimal`（`BASE-01`, `BASE-02`, `PH_MATE`, `TV-05`, `TV-06_dual`, `SOL-11_T06`）。
+- **確認された差異**: RT `Board::from_sfen` は **`explicit`（残余駒補完なし）** であり、`remaining` 仕様の Kagero / GMN-02 とは `PH_NOMATE` や `TV-08` で結果が反転する（`BLK-03`）。また `ADV-06C` は RT で `UNKNOWN`（500k visits）となる。
+- **未実測事項**: RT 既存公開 API には `ValueLowerBound` 独立外部証明書出力および非空 `initial_history_moves` 付き `ProofDag` 検証が存在しないため、これらは未実測。
+
+> **凍結ゲートの分離方針**:
+> 三者一致は一般的健全性の証明ではない。また、RT との完全な相互運用（`tsume.cert.v1` 外部アダプタや RT 側 `remaining` プロファイル統一）の完了は、**Kagero Phase 2 単独仕様の凍結条件と分離**する。Kagero Phase 2 単独仕様は `kagero.cert.v1` と独立検証器・TCB 検証の完結をもって凍結可能とし、`tsume.cert.v1` 相互運用は `2F` 以降／別ゲートとして管理する。
 
 ---
 
 ## 4. 段階的実装計画（`2A`〜`2G`）
 
-**注意**: Phase 2 本体の実装は本仕様書の独立レビュー `APPROVE` 取得後にのみ開始する。
-
-| 段階 | 名称 | 主な実装内容 | 依存 | 受入条件（AC） | 検証方法 |
+| 段階 | 名称 | 主な実装内容 | 依存 | 実装前受入条件（AC） | 実装後検証 |
 | :---: | --- | --- | :---: | --- | --- |
-| **2A** | 数学的仕様と型契約 | `CertificateHeader`, `ProofDag`, `MateCertificate`, `NoMateCertificate`, `ValueUpperBoundCertificate`, `ValueLowerBoundCertificate`, `VerificationResult`, `VerifyBudget` の型定義と JSON スキーマ往復 | 仕様 `APPROVE` | 警告 0 でビルド通過；全型の基本構築・境界値・シリアライズ往復の単体テスト PASS | `--self-test` 新規ユニットテスト、`-Wall -Wextra -Werror` |
-| **2B** | 独立検証器＋TCB単体検証 | TT 非依存 `IndependentVerifier` 実装（全 4 種証明、ボトムアップ `Reach(v)`/`proven_lb(v)`/`Dep(v)`、履歴契約 A/B、孤立ノード禁止、`VerifyBudget` 中断 `UNKNOWN`）＋素朴全合法手フィルタによる TCB 単体突合 | 2A | 手組み正常証明書を全種 `VALID`、改ざん 22 パターンを全種 `INVALID`、予算枯渇 4 パターンを `UNKNOWN` と判定；TCB 単体突合 100% 一致 | 正常系・22種改ざん・予算中断・TCB単体テスト、ASan/UBSan |
-| **2C** | 詰み証明書生成 | `DfPnSolver` の詰み探索結果から `MateCertificate` / `ValueUpperBoundCertificate` を抽出し `IndependentVerifier` で検証・PV 導出する経路を統合 | 2B | 全詰みテスト局面で TT 非依存の `MateCertificate` が `VALID` となり、出力 PV・上界手数が一致；未検証時は `UNKNOWN` 降格 | 既存 52 件 + 証明書生成テスト、1T/4T 整合、`formal-52` 上界検証 |
-| **2D** | 有界不詰み・手数境界証明 | 有界探索の `dn == 0` から `ValueLowerBoundCertificate` を抽出・独立検証し、上界 $\text{Mate}_{\le n}$ と下界 $\text{NoMate}_{\le n-2}$（または $n=1$）の双方 `VALID` でのみ `shortest_proven = true` とする契約を確立 | 2C | 最短手数確定局面で上界・下界双方の証明書が独立 `VALID`；下界証明書抽出失敗・予算切れ時は `strict_mate_upper_bound` に留まる | 3〜11 手詰スイート、有界不詰み改ざんテスト、独立オラクル照合 |
-| **2E** | 無制限不詰み証明 | 無制限探索の `dn == 0` から閉じた玉方不変戦略 `NoMateCertificate` を抽出・独立検証（`BOUND_EXHAUSTED` / `REPETITION` 全面禁止、閉包サイクル許容） | 2B | 全不詰みテスト局面（打歩詰・逃れ・連続王手千日手）で `NoMateCertificate` が `VALID`；戦略欠落・抽出失敗時は `UNKNOWN` 降格 | `T02`, `T12`, `T13`, `T16` 等不詰みスイート、改ざんテスト |
-| **2F** | ProofDag 共有・永続化・外部検証 API | 安全な DAG 共有圧縮（経路依存ノード除外）、JSON (`kagero.cert.v1`) 入出力、CLI 外部検証コマンド（`--export-cert`, `--verify-cert`）実装 | 2C, 2D, 2E | エクスポートした JSON 証明書を別プロセス `--verify-cert` で TT ゼロ状態から再検証し 100% 一致；改ざん JSON を拒否 | CLI ラウンドトリップテスト、メモリ・サイズ計測、`formal-52` 証明書出力確認 |
-| **2G** | 差分検証・攻撃的テスト・独立レビュー | C++ 全幅オラクル＋`rust-tsume` 相互照合（TCB 検証）、攻撃的改ざんスイート、ASan/UBSan/TSan、`formal-52` 前後性能比較、別コンテキスト独立レビュー | 2F | 全必須テスト・Sanitizer PASS、攻撃的改ざん 100% 拒否、`formal-52` 判定退行ゼロ、独立レビュー `APPROVE` | 全テスト＋Sanitizer＋ベンチマーク＋独立レビューゲート |
+| **2A** | 型契約・`kagero.cert.v1` | `CertificateHeader` (`claim_scope` 含む), `ProofDag`, `SatBound`, `VerificationResult`（`INVALID`/`UNKNOWN` 分離）と JSON 往復 | 仕様 `APPROVE` | 警告 0 ビルド、全型境界値（`UINT32_MAX-1`）・プロファイル拒否（`explicit` → `UNKNOWN`）単体仕様定義 | `--self-test` 新規ユニットテスト、`-Wall -Wextra -Werror` |
+| **2B** | 独立検証器＋TCB単体検証 | TT 非依存 `IndependentVerifier`（全 4 種、`SatBound`、非空 `ATTACK_ALL`、`AncUnion`/`Reach`、履歴契約 A/B、3 値分離）＋素朴全合法手差分 | 2A | 正常 4 種 `VALID`、敵対 44 件（`BASE-01`〜`04`, `ADV-01A`〜`11E`）全件 `INVALID`/`UNKNOWN` 一致、TCB 単体 100% 一致 | 敵対スイート全件＋予算中断 4 種＋ASan/UBSan |
+| **2C** | 詰み証明書生成 | `DfPnSolver` → `CertificateExtractor` → `IndependentVerifier` 統合（抽出失敗時 `UNKNOWN` 降格） | 2B | 全詰みテストで `MateCertificate` / `ValueUpperBoundCertificate` が `VALID` | 既存 52 件 + 1T/4T + `formal-52` 上界検証 |
+| **2D** | 有界不詰み・最短確定 | `ValueLowerBoundCertificate` 抽出（**`hand_ge` カット依存時は再構築または `UNKNOWN` 降格**）、上界＋下界双方 `VALID` かつ空初期履歴のみで `strict_mate_exact` | 2C | **`ADV-06C / CNT-01` 必須回帰通過**（`REPETITION` 誤変換ゼロ）、最短確定局面で上下界双方 `VALID` | `ADV-06C`, 3〜11 手詰スイート, 独立オラクル照合 |
+| **2E** | 無制限不詰み証明 | `NoMateCertificate` 抽出（`BOUND_EXHAUSTED`/`REPETITION` 禁止、閉包位置不変戦略のみ、抽出不能時 `UNKNOWN`） | 2B | 不詰みスイート（`T02`, `T12`, `T13`, `T16` 等）で `VALID`、探索打ち切り時非生成 | 不詰みスイート＋改ざんテスト |
+| **2F** | DAG 共有・永続化・外部検証 | `kagero.cert.v1` 入出力（`--export-cert`, `--verify-cert`）、（任意で `tsume.cert.v1` `core.v1` アダプタ；未対応時は `UNKNOWN`） | 2C, 2D, 2E | 別プロセス `--verify-cert` で TT ゼロ状態から 100% 一致、改ざん JSON 拒否 | CLI ラウンドトリップ、メモリ計測、`formal-52` 出力確認 |
+| **2G** | 差分検証・攻撃的テスト・独立レビュー | 独立オラクル（`225e241`）＋RT（`c3ead9d`）相互照合、全敵対テスト、Sanitizer、`formal-52` 比較、別コンテキスト独立レビュー | 2F | 全必須テスト・Sanitizer PASS、攻撃的改ざん 100% 拒否、`formal-52` 判定退行 0、独立レビュー `APPROVE` | 全テスト＋ASan/UBSan/TSan＋ベンチマーク＋独立レビューゲート |

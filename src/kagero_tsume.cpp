@@ -1409,17 +1409,27 @@ public:
     static_assert(sizeof(TTCluster) == 128, "TTCluster must be 128 bytes");
 
     explicit TranspositionTable(size_t num_clusters = (1u << 17)) {
-        size_t n = 1;
+        size_t n = 2;
         while (n < num_clusters) n <<= 1;
-        clusters_ = std::make_unique<TTCluster[]>(n);
-        num_clusters_ = n;
-        mask_ = n - 1;
+        // Split total cluster budget 50/50: dom_clusters_ (bhash-indexed ST_PROVEN/ST_DISPROVEN)
+        // and work_clusters_ ((bhash, hand)-indexed ST_WORKING to prevent same-bhash hand thrashing).
+        const size_t half = n >> 1;
+        dom_clusters_ = std::make_unique<TTCluster[]>(half);
+        work_clusters_ = std::make_unique<TTCluster[]>(half);
+        dom_num_clusters_ = half;
+        work_num_clusters_ = half;
+        dom_mask_ = half - 1;
+        work_mask_ = half - 1;
     }
 
     void clear() {
-        for (size_t i = 0; i < num_clusters_; ++i) {
-            clusters_[i].seq.store(0, std::memory_order_relaxed);
-            for (auto& e : clusters_[i]) e.clear();
+        for (size_t i = 0; i < dom_num_clusters_; ++i) {
+            dom_clusters_[i].seq.store(0, std::memory_order_relaxed);
+            for (auto& e : dom_clusters_[i]) e.clear();
+        }
+        for (size_t i = 0; i < work_num_clusters_; ++i) {
+            work_clusters_[i].seq.store(0, std::memory_order_relaxed);
+            for (auto& e : work_clusters_[i]) e.clear();
         }
         for (size_t i = 0; i < PROOF_SHARDS; ++i) {
             std::lock_guard<std::mutex> lk(proof_locks_[i].mtx);
@@ -1444,11 +1454,15 @@ public:
         EntryStatus status = ST_EMPTY;
     };
 
-    LookupResult probe(uint64_t bhash, Hand black_hand) const {
-        const size_t idx = bhash & mask_;
-        const auto& cl = clusters_[idx];
+    static inline uint64_t work_hash(uint64_t bhash, Hand black_hand) {
+        uint64_t h = bhash ^ (static_cast<uint64_t>(black_hand) * 0x9e3779b97f4a7c15ULL);
+        h ^= (h >> 30);
+        return h;
+    }
+
+    LookupResult probe_dom(uint64_t bhash, Hand black_hand) const {
+        const auto& cl = dom_clusters_[bhash & dom_mask_];
         if (!thread_safe_) {
-            LookupResult exact_working;
             for (const auto& e : cl) {
                 const uint64_t lo_v = e.lo_relaxed();
                 const EntryStatus st = TTEntry::decode_status(lo_v);
@@ -1463,15 +1477,10 @@ public:
                     if (hand_ge(eh, black_hand)) {
                         return {INF_PN, 0, eh, Move::none(), TTEntry::decode_min_depth(hi_v), true, ST_DISPROVEN};
                     }
-                } else if (st == ST_WORKING && eh == black_hand) {
-                    exact_working = {TTEntry::decode_pn(lo_v), TTEntry::decode_dn(hi_v), eh,
-                                     TTEntry::decode_best_move(hi_v), TTEntry::decode_min_depth(hi_v), true, ST_WORKING};
                 }
             }
-            return exact_working;
+            return {};
         }
-
-        // Lock-free 128B intra-cluster Seqlock reader
         for (;;) {
             const uint64_t s1 = cl.seq.load(std::memory_order_acquire);
             if (s1 & 1ULL) {
@@ -1491,7 +1500,6 @@ public:
             std::atomic_thread_fence(std::memory_order_acquire);
             const uint64_t s2 = cl.seq.load(std::memory_order_relaxed);
             if (s1 == s2) {
-                LookupResult exact_working;
                 for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
                     const uint64_t lo_v = snap_lo[i];
                     const EntryStatus st = TTEntry::decode_status(lo_v);
@@ -1506,19 +1514,70 @@ public:
                         if (hand_ge(eh, black_hand)) {
                             return {INF_PN, 0, eh, Move::none(), TTEntry::decode_min_depth(hi_v), true, ST_DISPROVEN};
                         }
-                    } else if (st == ST_WORKING && eh == black_hand) {
-                        exact_working = {TTEntry::decode_pn(lo_v), TTEntry::decode_dn(hi_v), eh,
-                                         TTEntry::decode_best_move(hi_v), TTEntry::decode_min_depth(hi_v), true, ST_WORKING};
                     }
                 }
-                return exact_working;
+                return {};
+            }
+        }
+    }
+
+    LookupResult probe(uint64_t bhash, Hand black_hand) const {
+        auto dom_res = probe_dom(bhash, black_hand);
+        if (dom_res.found) return dom_res;
+
+        const auto& cl = work_clusters_[work_hash(bhash, black_hand) & work_mask_];
+        if (!thread_safe_) {
+            for (const auto& e : cl) {
+                const uint64_t lo_v = e.lo_relaxed();
+                const EntryStatus st = TTEntry::decode_status(lo_v);
+                if (st != ST_WORKING || e.hash_relaxed() != bhash) continue;
+                const Hand eh = TTEntry::decode_hand(lo_v);
+                if (eh == black_hand) {
+                    const uint64_t hi_v = e.hi_relaxed();
+                    return {TTEntry::decode_pn(lo_v), TTEntry::decode_dn(hi_v), eh,
+                            TTEntry::decode_best_move(hi_v), TTEntry::decode_min_depth(hi_v), true, ST_WORKING};
+                }
+            }
+            return {};
+        }
+        for (;;) {
+            const uint64_t s1 = cl.seq.load(std::memory_order_acquire);
+            if (s1 & 1ULL) {
+#if defined(__aarch64__)
+                asm volatile("yield" ::: "memory");
+#endif
+                continue;
+            }
+            uint64_t snap_hash[CLUSTER_SIZE];
+            uint64_t snap_lo[CLUSTER_SIZE];
+            uint64_t snap_hi[CLUSTER_SIZE];
+            for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
+                snap_hash[i] = cl.entries[i].hash_relaxed();
+                snap_lo[i]   = cl.entries[i].lo_relaxed();
+                snap_hi[i]   = cl.entries[i].hi_relaxed();
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint64_t s2 = cl.seq.load(std::memory_order_relaxed);
+            if (s1 == s2) {
+                for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
+                    const uint64_t lo_v = snap_lo[i];
+                    const EntryStatus st = TTEntry::decode_status(lo_v);
+                    if (st != ST_WORKING || snap_hash[i] != bhash) continue;
+                    const Hand eh = TTEntry::decode_hand(lo_v);
+                    if (eh == black_hand) {
+                        const uint64_t hi_v = snap_hi[i];
+                        return {TTEntry::decode_pn(lo_v), TTEntry::decode_dn(hi_v), eh,
+                                TTEntry::decode_best_move(hi_v), TTEntry::decode_min_depth(hi_v), true, ST_WORKING};
+                    }
+                }
+                return {};
             }
         }
     }
 
     // Eviction-free proof lookup for independent Proof-DAG verification
     LookupResult probe_proven(uint64_t bhash, Hand black_hand) const {
-        auto lr = probe(bhash, black_hand);
+        auto lr = probe_dom(bhash, black_hand);
         if (lr.found && lr.status == ST_PROVEN) return lr;
         const size_t sh = bhash & (PROOF_SHARDS - 1);
         std::unique_lock<std::mutex> lk;
@@ -1541,7 +1600,11 @@ public:
     }
 
     inline void prefetch(uint64_t bhash) const {
-        __builtin_prefetch(&clusters_[bhash & mask_], 0, 1);
+        __builtin_prefetch(&dom_clusters_[bhash & dom_mask_], 0, 1);
+    }
+    inline void prefetch(uint64_t bhash, Hand black_hand) const {
+        __builtin_prefetch(&dom_clusters_[bhash & dom_mask_], 0, 1);
+        __builtin_prefetch(&work_clusters_[work_hash(bhash, black_hand) & work_mask_], 0, 1);
     }
 
     void record_proof_locked(uint64_t bhash, Hand h, Move best_move) {
@@ -1568,12 +1631,69 @@ public:
     void store(uint64_t bhash, Hand h, uint32_t pn, uint32_t dn, Move best_move,
                EntryStatus st, uint16_t depth) {
         const uint16_t d13 = std::min<uint16_t>(depth, 0x1FFFu);
-        const size_t idx = bhash & mask_;
+        if (st == ST_WORKING) {
+            const size_t idx = work_hash(bhash, h) & work_mask_;
+            std::unique_lock<std::mutex> lk;
+            if (thread_safe_) lk = std::unique_lock<std::mutex>(work_locks_[idx & (NUM_LOCKS - 1)].mtx);
+            auto& cl = work_clusters_[idx];
+            auto write_with_seq = [&](auto&& fn) {
+                if (!thread_safe_) {
+                    fn();
+                } else {
+                    const uint64_t s = cl.seq.load(std::memory_order_relaxed);
+                    cl.seq.store(s + 1, std::memory_order_relaxed);
+                    std::atomic_thread_fence(std::memory_order_release);
+                    fn();
+                    cl.seq.store(s + 2, std::memory_order_release);
+                }
+            };
+            for (auto& e : cl) {
+                const uint64_t lo_v = e.lo_relaxed();
+                const EntryStatus est = TTEntry::decode_status(lo_v);
+                if (est != ST_WORKING || e.hash_relaxed() != bhash) continue;
+                if (TTEntry::decode_hand(lo_v) == h) {
+                    const uint64_t hi_v = e.hi_relaxed();
+                    const uint16_t md = std::min(TTEntry::decode_min_depth(hi_v), d13);
+                    Move bm = best_move.is_none() ? TTEntry::decode_best_move(hi_v) : best_move;
+                    write_with_seq([&]() {
+                        e.set_lo(h, ST_WORKING, pn, generation_);
+                        e.set_hi(dn, bm, md);
+                    });
+                    return;
+                }
+            }
+            size_t victim = 0;
+            int best_score = std::numeric_limits<int>::max();
+            for (size_t i = 0; i < CLUSTER_SIZE; ++i) {
+                const uint64_t ilo = cl[i].lo_relaxed();
+                const EntryStatus ist = TTEntry::decode_status(ilo);
+                if (ist == ST_EMPTY) {
+                    victim = i;
+                    break;
+                }
+                const uint64_t ihi = cl[i].hi_relaxed();
+                int score = (TTEntry::decode_age(ilo) == generation_) ? 2000 : 0;
+                uint16_t emd = TTEntry::decode_min_depth(ihi);
+                score += (emd < 64) ? static_cast<int>(64 - emd) * 16 : 0;
+                uint32_t sum = TTEntry::decode_pn(ilo) + TTEntry::decode_dn(ihi);
+                score += static_cast<int>(sum > 500 ? 500 : sum);
+                if (score < best_score) {
+                    best_score = score;
+                    victim = i;
+                }
+            }
+            write_with_seq([&]() {
+                cl[victim].set(bhash, h, ST_WORKING, pn, dn, best_move, generation_, d13);
+            });
+            return;
+        }
+
+        const size_t idx = bhash & dom_mask_;
         bool need_record_proof = (st == ST_PROVEN);
         {
             std::unique_lock<std::mutex> lk;
-            if (thread_safe_) lk = std::unique_lock<std::mutex>(locks_[idx & (NUM_LOCKS - 1)].mtx);
-            auto& cl = clusters_[idx];
+            if (thread_safe_) lk = std::unique_lock<std::mutex>(dom_locks_[idx & (NUM_LOCKS - 1)].mtx);
+            auto& cl = dom_clusters_[idx];
 
             auto write_with_seq = [&](auto&& fn) {
                 if (!thread_safe_) {
@@ -1624,7 +1744,7 @@ public:
                         return;
                     }
                     if (hand_ge(eh, h)) return;
-                } else if (eh == h && (est == ST_WORKING || st != ST_WORKING)) {
+                } else if (eh == h) {
                     Move bm = best_move.is_none() ? TTEntry::decode_best_move(hi_v) : best_move;
                     write_with_seq([&]() {
                         e.set_lo(h, st, pn, generation_);
@@ -1643,12 +1763,10 @@ public:
                     victim = i;
                     break;
                 }
-                int score = 0;
-                if (ist == ST_PROVEN) score += 100000;
-                else if (ist == ST_DISPROVEN) score += 10000;
+                int score = (ist == ST_PROVEN) ? 100000 : 10000;
                 if (TTEntry::decode_age(ilo) == generation_) score += 1000;
-                uint32_t sum = TTEntry::decode_pn(ilo) + TTEntry::decode_dn(cl[i].hi_relaxed());
-                score += static_cast<int>(sum > 500 ? 500 : sum);
+                uint16_t emd = TTEntry::decode_min_depth(cl[i].hi_relaxed());
+                score += (emd < 64) ? static_cast<int>(64 - emd) * 8 : 0;
                 if (score < best_score) {
                     best_score = score;
                     victim = i;
@@ -1675,12 +1793,16 @@ private:
     };
     static constexpr size_t NUM_LOCKS = 256;
     static constexpr size_t PROOF_SHARDS = 256;
-    std::unique_ptr<TTCluster[]> clusters_;
-    size_t num_clusters_ = 0;
-    mutable std::array<AlignedMutex, NUM_LOCKS> locks_;
+    std::unique_ptr<TTCluster[]> dom_clusters_;
+    std::unique_ptr<TTCluster[]> work_clusters_;
+    size_t dom_num_clusters_ = 0;
+    size_t work_num_clusters_ = 0;
+    mutable std::array<AlignedMutex, NUM_LOCKS> dom_locks_;
+    mutable std::array<AlignedMutex, NUM_LOCKS> work_locks_;
     std::array<std::unordered_map<uint64_t, std::vector<ProofEntry>>, PROOF_SHARDS> proof_shards_;
     mutable std::array<AlignedMutex, PROOF_SHARDS> proof_locks_;
-    size_t mask_ = 0;
+    size_t dom_mask_ = 0;
+    size_t work_mask_ = 0;
     uint16_t generation_ = 1;
     bool thread_safe_ = false;
 };
@@ -2866,7 +2988,7 @@ private:
         for (size_t i = 0; i < n; ++i) {
             c_hash[i] = pos.child_board_hash(moves[i]);
             c_hand[i] = pos.child_black_hand(moves[i]);
-            tt_.prefetch(c_hash[i]);
+            tt_.prefetch(c_hash[i], c_hand[i]);
         }
         const Color child_side = opp(pos.side);
         for (size_t i = 0; i < n; ++i) {
@@ -2906,6 +3028,30 @@ private:
         Move best_move = moves[0];
         bool any_path_dep = false;
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
+        if (!is_or && has_interpose_sq && single_king) {
+            const Square wksq = pos.king_sq[WHITE];
+            const int wkx = sq_x(wksq), wky = sq_y(wksq);
+            for (size_t i = 0; i < n; ++i) {
+                if (c_pn[i] == 0 || !moves[i].is_drop()) continue;
+                Square sq = moves[i].to();
+                if (std::max(std::abs(sq_x(sq) - wkx), std::abs(sq_y(sq) - wky)) != 1) continue;
+                Move win = find_instant_mudaai_cap(pos, moves[i]);
+                if (!win.is_none()) {
+                    for (size_t j = 0; j < n; ++j) {
+                        if (c_pn[j] == 0 || !moves[j].is_drop() || moves[j].to() != sq) continue;
+                        c_pn[j] = 0;
+                        c_dn[j] = INF_PN;
+                        c_ph[j] = HAND_EMPTY;
+                        lst.mudaai_skips++;
+                        Move adapted_cap = Move::make_move(
+                            win.from(), win.to(), win.moved_pt(), moves[j].drop_pt(), win.is_promo());
+                        tt_.store(c_hash[j], HAND_EMPTY, 0, INF_PN,
+                                  adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
+                    }
+                }
+                break;
+            }
+        }
         bool tca_applied = false;
         static constexpr uint32_t HYST_SHIFT[4] = {3, 2, 1, 4};
         const uint32_t hshift = HYST_SHIFT[tid & 3];
@@ -2914,7 +3060,7 @@ private:
         while (!labort && !stop_flag.load(std::memory_order_relaxed)) {
             // Periodic cooperative TT refresh (lock-free seqlock probe)
             if ((++iter & 7u) == 0) {
-                auto self_lr = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                auto self_lr = tt_.probe_dom(pos.board_hash, pos.hand[BLACK]);
                 if (self_lr.found) {
                     if (self_lr.status == ST_PROVEN) {
                         lst.tt_hits++;
@@ -3059,14 +3205,21 @@ private:
                 // Since `ch.winning_move` captures `moves[pick].drop_pt()`, if the winning child's
                 // proof hand `ch.dom_hand` is already <= `pos.hand[BLACK]` AND after capture the
                 // sub-proof did not need the extra captured piece, check via child TT:
+                const Hand pre_hand = pos.hand[BLACK];
                 pos.do_move(moves[pick]);
                 pos.do_move(ch.winning_move);
-                auto after_cap = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                auto after_cap = tt_.probe_dom(pos.board_hash, pos.hand[BLACK]);
+                bool dom_ok = (after_cap.found && after_cap.status == ST_PROVEN &&
+                               hand_ge(pre_hand, after_cap.dom_hand));
+                Hand skip_ph = dom_ok ? after_cap.dom_hand : HAND_EMPTY;
+                if (!dom_ok && !pos.has_any_evasion(WHITE) && !has_interpose_square(pos)) {
+                    dom_ok = true;
+                    skip_ph = HAND_EMPTY;
+                }
                 pos.undo_move(ch.winning_move);
                 pos.undo_move(moves[pick]);
 
-                if (after_cap.found && after_cap.status == ST_PROVEN &&
-                    hand_ge(pos.hand[BLACK], after_cap.dom_hand)) {
+                if (dom_ok) {
                     // The proof after capturing at `drop_sq` did NOT use the dropped piece at all!
                     // Therefore every other drop on `drop_sq` is strictly dominated (futile interposition).
                     for (size_t j = 0; j < n; ++j) {
@@ -3074,14 +3227,14 @@ private:
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
-                            c_ph[j] = after_cap.dom_hand;
+                            c_ph[j] = skip_ph;
                             lst.mudaai_skips++;
                             // Zero-do_move proven store using precomputed c_hash[j]
                             Move adapted_cap = Move::make_move(
                                 ch.winning_move.from(), ch.winning_move.to(),
                                 ch.winning_move.moved_pt(), moves[j].drop_pt(),
                                 ch.winning_move.is_promo());
-                            tt_.store(c_hash[j], after_cap.dom_hand, 0, INF_PN,
+                            tt_.store(c_hash[j], skip_ph, 0, INF_PN,
                                       adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
                         }
                     }
@@ -3174,6 +3327,26 @@ private:
             }
             return {1, dn};
         }
+    }
+
+    Move find_instant_mudaai_cap(Position& pos, Move drop_m) const {
+        const Square drop_sq = drop_m.to();
+        pos.do_move(drop_m);
+        MoveList cap_checks;
+        pos.generate_checks(cap_checks);
+        Move win = Move::none();
+        for (Move m : cap_checks) {
+            if (m.is_drop() || m.to() != drop_sq) continue;
+            pos.do_move(m);
+            bool mated = !pos.has_any_evasion(WHITE) && !has_interpose_square(pos);
+            pos.undo_move(m);
+            if (mated) {
+                win = m;
+                break;
+            }
+        }
+        pos.undo_move(drop_m);
+        return win;
     }
 
     Hand backprop_proof_or(const Position& pos, Move m, Hand ch_ph) const {
@@ -3363,7 +3536,7 @@ private:
         for (size_t i = 0; i < n; ++i) {
             c_hash[i] = pos.child_board_hash(moves[i]);
             c_hand[i] = pos.child_black_hand(moves[i]);
-            tt_.prefetch(c_hash[i]);
+            tt_.prefetch(c_hash[i], c_hand[i]);
         }
         const Color child_side = opp(pos.side);
         for (size_t i = 0; i < n; ++i) {
@@ -3406,6 +3579,30 @@ private:
         Move best_move = moves[0];
         bool any_path_dep = false;
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
+        if (!is_or && has_interpose_sq && single_king) {
+            const Square wksq = pos.king_sq[WHITE];
+            const int wkx = sq_x(wksq), wky = sq_y(wksq);
+            for (size_t i = 0; i < n; ++i) {
+                if (c_pn[i] == 0 || !moves[i].is_drop()) continue;
+                Square sq = moves[i].to();
+                if (std::max(std::abs(sq_x(sq) - wkx), std::abs(sq_y(sq) - wky)) != 1) continue;
+                Move win = find_instant_mudaai_cap(pos, moves[i]);
+                if (!win.is_none()) {
+                    for (size_t j = 0; j < n; ++j) {
+                        if (c_pn[j] == 0 || !moves[j].is_drop() || moves[j].to() != sq) continue;
+                        c_pn[j] = 0;
+                        c_dn[j] = INF_PN;
+                        c_ph[j] = HAND_EMPTY;
+                        stats_.mudaai_skips++;
+                        Move adapted_cap = Move::make_move(
+                            win.from(), win.to(), win.moved_pt(), moves[j].drop_pt(), win.is_promo());
+                        tt_.store(c_hash[j], HAND_EMPTY, 0, INF_PN,
+                                  adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
+                    }
+                }
+                break;
+            }
+        }
 
         // TCA: if an old child exists in the DAG, slightly raise local thresholds to break thrashing
         bool tca_applied = false;
@@ -3509,14 +3706,21 @@ private:
                 // Since `ch.winning_move` captures `moves[best_idx].drop_pt()`, if the winning child's
                 // proof hand `ch.dom_hand` is already <= `pos.hand[BLACK]` AND after capture the
                 // sub-proof did not need the extra captured piece, check via child TT:
+                const Hand pre_hand = pos.hand[BLACK];
                 pos.do_move(moves[best_idx]);
                 pos.do_move(ch.winning_move);
-                auto after_cap = tt_.probe(pos.board_hash, pos.hand[BLACK]);
+                auto after_cap = tt_.probe_dom(pos.board_hash, pos.hand[BLACK]);
+                bool dom_ok = (after_cap.found && after_cap.status == ST_PROVEN &&
+                               hand_ge(pre_hand, after_cap.dom_hand));
+                Hand skip_ph = dom_ok ? after_cap.dom_hand : HAND_EMPTY;
+                if (!dom_ok && !pos.has_any_evasion(WHITE) && !has_interpose_square(pos)) {
+                    dom_ok = true;
+                    skip_ph = HAND_EMPTY;
+                }
                 pos.undo_move(ch.winning_move);
                 pos.undo_move(moves[best_idx]);
 
-                if (after_cap.found && after_cap.status == ST_PROVEN &&
-                    hand_ge(pos.hand[BLACK], after_cap.dom_hand)) {
+                if (dom_ok) {
                     // The proof after capturing at `drop_sq` did NOT use the dropped piece at all!
                     // Therefore every other drop on `drop_sq` is strictly dominated (futile interposition).
                     for (size_t j = 0; j < n; ++j) {
@@ -3524,14 +3728,14 @@ private:
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
-                            c_ph[j] = after_cap.dom_hand;
+                            c_ph[j] = skip_ph;
                             stats_.mudaai_skips++;
                             // Zero-do_move proven store using precomputed c_hash[j]
                             Move adapted_cap = Move::make_move(
                                 ch.winning_move.from(), ch.winning_move.to(),
                                 ch.winning_move.moved_pt(), moves[j].drop_pt(),
                                 ch.winning_move.is_promo());
-                            tt_.store(c_hash[j], after_cap.dom_hand, 0, INF_PN,
+                            tt_.store(c_hash[j], skip_ph, 0, INF_PN,
                                       adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
                         }
                     }
@@ -3742,7 +3946,7 @@ private:
         }
 
         // Cross-layer pruning from main df-pn TT: globally disproven => disproven for any bound
-        auto main_lr = tt_.probe(bhash, bhand);
+        auto main_lr = tt_.probe_dom(bhash, bhand);
         if (main_lr.found && main_lr.status == ST_DISPROVEN) {
             btt_store(bhash, main_lr.dom_hand, BTT_INF_PLIES, INF_PN, 0, Move::none(), ST_DISPROVEN);
             return {INF_PN, 0, Move::none(), main_lr.dom_hand};
@@ -3818,7 +4022,7 @@ private:
                 if (co.pn == 0) c_ph[i] = co.dom_hand;
                 if (co.dn == 0) c_dh[i] = co.dom_hand;
             } else {
-                auto lr = tt_.probe(c_hash[i], c_hand[i]);
+                auto lr = tt_.probe_dom(c_hash[i], c_hand[i]);
                 if (lr.found && lr.status == ST_DISPROVEN) {
                     c_pn[i] = INF_PN;
                     c_dn[i] = 0;
@@ -3837,6 +4041,30 @@ private:
         }
 
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
+        if (!is_or && has_interpose_sq && single_king && child_pl >= 1) {
+            const Square wksq = pos.king_sq[WHITE];
+            const int wkx = sq_x(wksq), wky = sq_y(wksq);
+            for (size_t i = 0; i < n; ++i) {
+                if (c_pn[i] == 0 || !moves[i].is_drop()) continue;
+                Square sq = moves[i].to();
+                if (std::max(std::abs(sq_x(sq) - wkx), std::abs(sq_y(sq) - wky)) != 1) continue;
+                Move win = find_instant_mudaai_cap(pos, moves[i]);
+                if (!win.is_none()) {
+                    for (size_t j = 0; j < n; ++j) {
+                        if (c_pn[j] == 0 || !moves[j].is_drop() || moves[j].to() != sq) continue;
+                        c_pn[j] = 0;
+                        c_dn[j] = INF_PN;
+                        c_ph[j] = HAND_EMPTY;
+                        stats_.mudaai_skips++;
+                        Move adapted_cap = Move::make_move(
+                            win.from(), win.to(), win.moved_pt(), moves[j].drop_pt(), win.is_promo());
+                        if (btt_store(c_hash[j], HAND_EMPTY, 1, 0, INF_PN, adapted_cap, ST_PROVEN))
+                            bproof_store(c_hash[j], BLACK, HAND_EMPTY, 1, adapted_cap);
+                    }
+                }
+                break;
+            }
+        }
         Move best_move = moves[0];
         while (!aborted_) {
             uint32_t cur_pn = 0, cur_dn = 0;
@@ -4061,7 +4289,7 @@ private:
         }
 
         // Cross-layer pruning from read-only main df-pn TT: globally disproven => disproven for any bound
-        auto main_lr = tt_.probe(bhash, bhand);
+        auto main_lr = tt_.probe_dom(bhash, bhand);
         if (main_lr.found && main_lr.status == ST_DISPROVEN) {
             btt_store(bhash, main_lr.dom_hand, BTT_INF_PLIES, INF_PN, 0, Move::none(), ST_DISPROVEN);
             return {INF_PN, 0, Move::none(), main_lr.dom_hand};
@@ -4136,7 +4364,7 @@ private:
                 if (co.pn == 0) c_ph[i] = co.dom_hand;
                 if (co.dn == 0) c_dh[i] = co.dom_hand;
             } else {
-                auto lr = tt_.probe(c_hash[i], c_hand[i]);
+                auto lr = tt_.probe_dom(c_hash[i], c_hand[i]);
                 if (lr.found && lr.status == ST_DISPROVEN) {
                     c_pn[i] = INF_PN;
                     c_dn[i] = 0;
@@ -4155,6 +4383,30 @@ private:
         }
 
         const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
+        if (!is_or && has_interpose_sq && single_king && child_pl >= 1) {
+            const Square wksq = pos.king_sq[WHITE];
+            const int wkx = sq_x(wksq), wky = sq_y(wksq);
+            for (size_t i = 0; i < n; ++i) {
+                if (c_pn[i] == 0 || !moves[i].is_drop()) continue;
+                Square sq = moves[i].to();
+                if (std::max(std::abs(sq_x(sq) - wkx), std::abs(sq_y(sq) - wky)) != 1) continue;
+                Move win = find_instant_mudaai_cap(pos, moves[i]);
+                if (!win.is_none()) {
+                    for (size_t j = 0; j < n; ++j) {
+                        if (c_pn[j] == 0 || !moves[j].is_drop() || moves[j].to() != sq) continue;
+                        c_pn[j] = 0;
+                        c_dn[j] = INF_PN;
+                        c_ph[j] = HAND_EMPTY;
+                        lst.mudaai_skips++;
+                        Move adapted_cap = Move::make_move(
+                            win.from(), win.to(), win.moved_pt(), moves[j].drop_pt(), win.is_promo());
+                        if (btt_store(c_hash[j], HAND_EMPTY, 1, 0, INF_PN, adapted_cap, ST_PROVEN))
+                            bproof_store(c_hash[j], BLACK, HAND_EMPTY, 1, adapted_cap);
+                    }
+                }
+                break;
+            }
+        }
         Move best_move = moves[0];
         static constexpr uint32_t HYST_SHIFT[4] = {3, 2, 1, 4};
         const uint32_t hshift = HYST_SHIFT[tid & 3];
@@ -5981,7 +6233,7 @@ private:
         // TT only stores globally path-independent ST_DISPROVEN (!any_path_dep or moves.empty())
         bool is_strictly_disproven(uint64_t bhash, Hand bhand) const {
             if (!hint_solver_) return false;
-            auto lr = hint_solver_->tt_.probe(bhash, bhand);
+            auto lr = hint_solver_->tt_.probe_dom(bhash, bhand);
             return lr.found && lr.status == ST_DISPROVEN;
         }
 

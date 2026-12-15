@@ -140,3 +140,17 @@
 - `T50_sfen_strict_validation`：一般将棋・詰将棋 SFEN 契約の正例・負例検証。
 - `T51_usi_stop_and_position_switch`：USI 並行 `stop`、不正 `position` 後の `go`、`position moves` 合法性検証、`usinewgame`、局面切替時の旧結果抑止。
 - `T52_four_path_parity`：通常/有界 × 1T/4T の 4 系統判定・統計整合性。
+
+---
+
+## 残存制約および後続フェーズへの申し送り
+
+1. **TT 非依存の独立証明書検証（Phase 2 へ委譲）**:
+   - Phase 1 時点の証明検証（`verify_from_tt` / `verify_from_bounded_tt`）は探索時の置換表（`TT` / `BoundedTT`）に依存する内部検証器である。
+   - 探索器・TT に依存せず初期局面・規則・証明書のみで再検証できる外部出力可能な証明書（`MateCertificate` / `NoMateCertificate` / `ValueUpperBoundCertificate` / `ValueLowerBoundCertificate` / `ProofDag`）および独立検証器は **Phase 2** で実装する。
+2. **後続フェーズへ委譲する予算適用範囲（Phase 3〜5）**:
+   - Phase 1 では通常探索・有界探索・並列探索・証明再検証（`verify_rec` / `verify_bounded_rec`）・`minimize_strict_pv`・`check_uniqueness` について `max_nodes` / `max_time_ms` / `external_stop` を統一適用し、`NominalExclusionSolver` 起動前にも残余時間・外部停止を検査する。
+   - 一方、`NominalExclusionSolver` 内部の探索ループ、作意候補列挙（`sakui_mode`）、および完全性評価（`evaluate_composition`）の細粒度な統一予算会計・形式化は **Phase 3〜5** で統合する。
+3. **浅い深度制限時の保守的挙動（Phase 6 候補）**:
+   - AND ノードで `depth >= max_depth_` による打ち切り子を引いた場合、未展開の別の子に非打ち切り反証子が存在しても探索を打ち切って保守的に `UNKNOWN (depth_limit)` を返す（偽 `NO_MATE` / 偽 `MATE` は起こさない）。
+

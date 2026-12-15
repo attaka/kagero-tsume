@@ -362,6 +362,34 @@ int main() {
         check(par_ok, "Parallel_1T_2T_4T_8T_NOMATE_valid", std::to_string(runs) + " runs");
     }
 
+    // 6. SatBound internal representation vs VALUE_LOWER_BOUND mathematical threshold boundary tests
+    {
+        bool sb_ok = true;
+        sb_ok &= (BOUND_EXHAUSTED_LB == SatBound::zero());
+        sb_ok &= (BOUND_EXHAUSTED_LB.is_finite() && BOUND_EXHAUSTED_LB.value() == 0u);
+        sb_ok &= (NO_CHECKS_LB.is_infinite() && REPETITION_LB.is_infinite());
+
+        // meets_lower_bound(proven_lb, d) <=> proven_lb >= Finite(d) <=> L*(P) >= d + 1
+        auto f1 = SatBound::finite(1u);
+        auto f2 = SatBound::finite(2u);
+        auto f3 = SatBound::finite(3u);
+        sb_ok &= (f1.has_value() && f2.has_value() && f3.has_value());
+        sb_ok &= !meets_lower_bound(*f1, 2u);
+        sb_ok &=  meets_lower_bound(*f2, 2u);
+        sb_ok &=  meets_lower_bound(*f3, 2u);
+        sb_ok &=  meets_lower_bound(SatBound::infinite(), 2u);
+        sb_ok &= !meets_lower_bound(SatBound::infinite(), SatBound::MAX_FINITE + 1u);
+
+        // Overflow guard: sat_add1(MAX_FINITE) must set overflow=true and NEVER promote to Infinite
+        auto ovf = sat_add1(SatBound::max_finite());
+        sb_ok &= (ovf.overflow && ovf.bound.is_finite() && ovf.bound.value() == SatBound::MAX_FINITE);
+        auto inf_add = sat_add1(SatBound::infinite());
+        sb_ok &= (!inf_add.overflow && inf_add.bound.is_infinite());
+        sb_ok &= !SatBound::finite(SatBound::MAX_FINITE + 1u).has_value();
+
+        check(sb_ok, "SatBound_threshold_and_overflow_boundaries");
+    }
+
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";
     return (g_fail == 0) ? 0 : 1;
 }

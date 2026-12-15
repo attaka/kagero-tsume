@@ -1,0 +1,820 @@
+{
+  "schema": "kagero.conformance_manifest.v1",
+  "baseline_commits": {
+    "gmn00_spec": "b4d88dc8be74c35c0d031b3e0f5e3eceb0409e25",
+    "gmn01_theory": "206e95c88df1084c46bae8d6287b8ba83af2bba2",
+    "gmn02_oracle": "9ad2e9f1bd02b73e4ba969381a3d1c1dd691a69c",
+    "gmn03_audit": "b4ceb9d42bbcf3daf0429718887ccff34714f518",
+    "gmn04_adv": "fe41c063ce161d1380956f62c92b223c569cb048"
+  },
+  "summary": {
+    "total_unified_cases": 64,
+    "base_unified_cases": 63,
+    "task07_added_cases": 1,
+    "total_mutants": 28,
+    "reference_verifier_mutants_killed": "27/27 (GMN-04 fe41c063) + 1 new (TASK-07)",
+    "stage2b_cpp_measured_cases": 0,
+    "stage2b_cpp_measured_mutants": 0
+  },
+  "cases": [
+    {
+      "canonical_id": "CONF-01A",
+      "legacy_gmn00_id": "ADV-01A",
+      "legacy_gmn04_id": "ADV-01A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-01A_missing_evasion_defend_and.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-01B",
+      "legacy_gmn00_id": "ADV-01B",
+      "legacy_gmn04_id": "ADV-01B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-01B_missing_interpose_defend_and.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-01C",
+      "legacy_gmn00_id": "ADV-01C",
+      "legacy_gmn04_id": "ADV-01C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-01C_missing_check_attack_all.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-01D",
+      "legacy_gmn00_id": "ADV-01D",
+      "legacy_gmn04_id": "ADV-01D",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-01D_duplicate_branch_defend_and.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-02A",
+      "legacy_gmn00_id": "ADV-02A",
+      "legacy_gmn04_id": "ADV-02A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-02A_uchifuzume_mate.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-02B",
+      "legacy_gmn00_id": "ADV-02B",
+      "legacy_gmn04_id": "ADV-02B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-02B_nifu_mate.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-02C",
+      "legacy_gmn00_id": "ADV-02C",
+      "legacy_gmn04_id": "ADV-02C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-02C_dead_square_drop.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-02D",
+      "legacy_gmn00_id": "ADV-02D",
+      "legacy_gmn04_id": "ADV-02D",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-02D_dual_king_self_check.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-02E",
+      "legacy_gmn00_id": "ADV-02E",
+      "legacy_gmn04_id": "ADV-02E",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-02E_false_mated_terminal.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-03A",
+      "legacy_gmn00_id": "ADV-03A",
+      "legacy_gmn04_id": "ADV-03A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-03A_nomate_with_bound_exhausted.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-03B",
+      "legacy_gmn00_id": "ADV-03B",
+      "legacy_gmn04_id": "ADV-03B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-03B_nomate_with_repetition.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-03C",
+      "legacy_gmn00_id": "ADV-03C",
+      "legacy_gmn04_id": "ADV-03C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-03C_false_no_checks_terminal.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-03D-EMPTY-ALL",
+      "legacy_gmn00_id": "ADV-03D",
+      "legacy_gmn04_id": "ADV-01E",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-03D_empty_attack_all.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "GMN00_CANONICAL_DEFINED",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-04A",
+      "legacy_gmn00_id": "ADV-04A",
+      "legacy_gmn04_id": "ADV-04A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-04A_board_only_hand_mismatch.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-04B",
+      "legacy_gmn00_id": "ADV-04B",
+      "legacy_gmn04_id": "ADV-04B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-04B_nomate_backedge_hand_diff.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-04C",
+      "legacy_gmn00_id": "ADV-04C",
+      "legacy_gmn04_id": "ADV-04C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-04C_mate_sharing_wrong_depth_bound.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-05A",
+      "legacy_gmn00_id": "ADV-05A",
+      "legacy_gmn04_id": "ADV-05A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-05A_mate_history_revisit_shared.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-05B",
+      "legacy_gmn00_id": "ADV-05B",
+      "legacy_gmn04_id": "ADV-05B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-05B_lb_spoofed_path_dependent_false.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-05C",
+      "legacy_gmn00_id": "ADV-05C",
+      "legacy_gmn04_id": "ADV-05C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-05C_lb_shared_path_dependent_node.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-05D",
+      "legacy_gmn00_id": "ADV-05D",
+      "legacy_gmn04_id": "ADV-05D",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-05D_initial_history_prefix_collision.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-06A",
+      "legacy_gmn00_id": "ADV-06A",
+      "legacy_gmn04_id": "ADV-06A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-06A_contract_a_forbids_pstart_repetition.json",
+      "expected_status": "INVALID",
+      "focus_area": "contract_a_isolation",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-06B",
+      "legacy_gmn00_id": "ADV-06B",
+      "legacy_gmn04_id": "ADV-06B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-06B_false_repetition_leaf.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-06C",
+      "legacy_gmn00_id": "ADV-06C",
+      "legacy_gmn04_id": "ADV-06C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-06C_inferior_hand_as_repetition.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-07A",
+      "legacy_gmn00_id": "ADV-07A",
+      "legacy_gmn04_id": "ADV-07A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-07A_proof_hand_underestimate_cert.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-07B",
+      "legacy_gmn00_id": "ADV-07B",
+      "legacy_gmn04_id": "ADV-07B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-07B_disproof_hand_overgeneralize_cert.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-08A",
+      "legacy_gmn00_id": "ADV-08A",
+      "legacy_gmn04_id": "ADV-08A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-08A_upper_bound_too_small.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-08B",
+      "legacy_gmn00_id": "ADV-08B",
+      "legacy_gmn04_id": "ADV-08B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-08B_upper_bound_even_value.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-08C",
+      "legacy_gmn00_id": "ADV-08C",
+      "legacy_gmn04_id": "ADV-08C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-08C_lower_bound_exceeds_proven_lb.json",
+      "expected_status": "INVALID",
+      "focus_area": "satbound",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-08D-OVERFLOW",
+      "legacy_gmn00_id": "ADV-08D",
+      "legacy_gmn04_id": "ADV-08D",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-08D_lower_bound_uint32_max_overflow.json",
+      "expected_status": "UNKNOWN",
+      "focus_area": "satbound",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-08E-HEADER",
+      "legacy_gmn00_id": "ADV-08E",
+      "legacy_gmn04_id": null,
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-08E_lower_bound_header_exceeds_max.json",
+      "expected_status": "INVALID",
+      "focus_area": "satbound",
+      "reference_verifier_status": "GMN00_CANONICAL_DEFINED",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-09A",
+      "legacy_gmn00_id": "ADV-09A",
+      "legacy_gmn04_id": "ADV-09A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-09A_mate_cycle.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-09B",
+      "legacy_gmn00_id": "ADV-09B",
+      "legacy_gmn04_id": "ADV-09B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-09B_lower_bound_cycle.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-09C",
+      "legacy_gmn00_id": "ADV-09C",
+      "legacy_gmn04_id": "ADV-09C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-09C_unreachable_cycle_island.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-10A",
+      "legacy_gmn00_id": "ADV-10A",
+      "legacy_gmn04_id": "ADV-10A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-10A_verify_node_limit.json",
+      "expected_status": "UNKNOWN",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-10B",
+      "legacy_gmn00_id": "ADV-10B",
+      "legacy_gmn04_id": "ADV-10B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-10B_verify_memory_limit.json",
+      "expected_status": "UNKNOWN",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-10C",
+      "legacy_gmn00_id": "ADV-10C",
+      "legacy_gmn04_id": "ADV-10C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-10C_verify_deadline_expired.json",
+      "expected_status": "UNKNOWN",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-10D",
+      "legacy_gmn00_id": "ADV-10D",
+      "legacy_gmn04_id": "ADV-10D",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-10D_verify_external_stop.json",
+      "expected_status": "UNKNOWN",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11A",
+      "legacy_gmn00_id": "ADV-11A",
+      "legacy_gmn04_id": "ADV-11A",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-11A_unsupported_format_version.json",
+      "expected_status": "UNKNOWN",
+      "focus_area": "version_eval_order",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11B",
+      "legacy_gmn00_id": "ADV-11B",
+      "legacy_gmn04_id": "ADV-11B",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-11B_kind_claim_mismatch.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11C",
+      "legacy_gmn00_id": "ADV-11C",
+      "legacy_gmn04_id": "ADV-11C",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-11C_king_mode_mismatch.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11D",
+      "legacy_gmn00_id": "ADV-11D",
+      "legacy_gmn04_id": "ADV-11D",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-11D_node_id_out_of_range.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11E",
+      "legacy_gmn00_id": "ADV-11E",
+      "legacy_gmn04_id": "ADV-11E",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-11E_mate_forbidden_node_kind.json",
+      "expected_status": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11F-SCOPE",
+      "legacy_gmn00_id": "ADV-11F",
+      "legacy_gmn04_id": null,
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/ADV-11F_nonempty_history_with_positional_scope.json",
+      "expected_status": "INVALID",
+      "focus_area": "version_eval_order",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-BASE-01",
+      "legacy_gmn00_id": "BASE-01",
+      "legacy_gmn04_id": "BASE-01",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/BASE-01_mate_1ply.json",
+      "expected_status": "VALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-BASE-02",
+      "legacy_gmn00_id": "BASE-02",
+      "legacy_gmn04_id": "BASE-02",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/BASE-02_upper_bound_3ply.json",
+      "expected_status": "VALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-BASE-03",
+      "legacy_gmn00_id": "BASE-03",
+      "legacy_gmn04_id": "BASE-03",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/BASE-03_lower_bound_1ply.json",
+      "expected_status": "VALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-BASE-04",
+      "legacy_gmn00_id": "BASE-04",
+      "legacy_gmn04_id": "BASE-04",
+      "source_path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/cases/BASE-04_nomate_cycle.json",
+      "expected_status": "VALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-02F",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-02F",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-02F_non_check_attack_or.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-04D",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-04D",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-04D_hash_collision_state_mismatch.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-05E",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-05E",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-05E_contract_a_midpath_index1_revisit.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-05F",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-05F",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-05F_contract_a_prefix_index0_allowed.json",
+      "expected_status_core_v1": "UNKNOWN",
+      "expected_status_kagero_internal": "VALID",
+      "focus_area": "contract_a_isolation",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-05G",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-05G",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-05G_cross_history_internal_node_sharing.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-06D",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-06D",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-06D_inferior_hand_loop_backedge_state_mismatch.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-06E",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-06E",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-06E_dominance_direction_inversion_defender.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-06F",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-06F",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-06F_rep_threshold_r2_boundary_valid.json",
+      "expected_status_core_v1": "VALID",
+      "expected_status_kagero_internal": "VALID",
+      "focus_area": "contract_a_isolation",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-07C",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-07C",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-07C_uchifuzume_hand_interaction.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-07D",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-07D",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-07D_dual_king_counter_check_interpose.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-10E",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-10E",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-10E_partial_mate_after_budget_exhaustion.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "general",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11F-JSON",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-11F",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-11F_truncated_json_input.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "version_eval_order",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11G",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-11G",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-11G_duplicate_node_ids.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "version_eval_order",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11H",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-11H",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-11H_bound_plies_uint32_overflow.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "version_eval_order",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11I",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-11I",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-11I_bound_plies_negative.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "version_eval_order",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-11J",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": "ADV-11J",
+      "source_path": "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/cases/ADV-11J_piece_conservation_exceeded.json",
+      "expected_status_core_v1": "INVALID",
+      "expected_status_kagero_internal": "INVALID",
+      "focus_area": "version_eval_order",
+      "reference_verifier_status": "MEASURED_PASS",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "canonical_id": "CONF-02G-BE-MATED",
+      "legacy_gmn00_id": null,
+      "legacy_gmn04_id": null,
+      "source_path": "PENDING_GENERATION_STAGE2B (BASE-01 d=1 DEF BOUND_EXHAUSTED on MATED)",
+      "expected_status": "INVALID",
+      "expected_reason_code": "INVALID_TERMINAL",
+      "focus_area": "satbound",
+      "reference_verifier_status": "THEORETICALLY_PROVEN_LEAN4_AND_TASK07",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    }
+  ],
+  "mutants": [
+    {
+      "mutant_id": "M01_SKIP_UCHIFUZUME",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M01_SKIP_SELF_CHECK",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M01_SKIP_CHECK_OBLIGATION",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M02_SKIP_MISSING_EVASION",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M02_SKIP_MISSING_CHECK",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M02_ALLOW_DUP_BRANCH",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M02_ALLOW_EMPTY_ATTACK_ALL",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M02_SKIP_BOUND_EXHAUSTED_MATED",
+      "reference_verifier_status": "NEW_TASK07_UNMEASURED",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M03_SKIP_PIECE_CONSERVATION",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M04_SKIP_MATE_REVISIT",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M04_IGNORE_PREFIX_HIST",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M04_SKIP_PATH_DEP_CHECK",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M05_SKIP_CYCLE_MATE",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M05_SKIP_CYCLE_LB",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M05_SKIP_UNREACHABLE",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M06_BOARD_ONLY_KEY",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M06_SKIP_STATE_MISMATCH",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M06_INFERIOR_HAND_AS_REP",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M07_ALLOW_OVERFLOW_U32",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M07_ALLOW_NEGATIVE_BOUND",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M08_SKIP_UB_CHECK",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M08_SKIP_LB_CHECK",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M09_IGNORE_VERSION",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M09_IGNORE_CLAIM",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M09_IGNORE_KING_MODE",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M09_ALLOW_FORBIDDEN_KIND",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M09_IGNORE_DUP_NODE_ID",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    },
+    {
+      "mutant_id": "M09_IGNORE_BUDGET",
+      "reference_verifier_status": "KILLED_IN_GMN04_FE41C063",
+      "stage2b_cpp_status": "UNMEASURED_PENDING_STAGE2B"
+    }
+  ]
+}

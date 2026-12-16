@@ -1,5 +1,7 @@
 kagero_tsume
 build/
+build_test/
+web/
 *.o
 *.dSYM/
 bench/manifests/

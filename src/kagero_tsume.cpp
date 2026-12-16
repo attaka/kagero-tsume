@@ -21,7 +21,9 @@
 #include <pthread/qos.h>
 #endif
 #include <thread>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -10381,15 +10383,115 @@ inline void run_usi() {
 
 } // namespace kagero
 
+namespace {
+
+inline void print_cli_usage(std::ostream& os) {
+    os << "Kagero-Tsume (陽炎詰) v0.6.3 (M2 NEON + #222 Nominal + REQ-003 Eval) - C++20 Tsume-Shogi Solver\n"
+       << "Usage:\n"
+       << "  kagero_tsume --help | -h\n"
+       << "  kagero_tsume --self-test\n"
+       << "  kagero_tsume --bench\n"
+       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB]\n"
+       << "  kagero_tsume --usi\n";
+}
+
+inline bool parse_cli_u64(const char* s, uint64_t& out, uint64_t min_val) {
+    if (!s || s[0] == '\0') return false;
+    // Reject leading whitespace or +/- signs to prevent silent sign conversion
+    if (s[0] < '0' || s[0] > '9') return false;
+    errno = 0;
+    char* end = nullptr;
+    unsigned long long val = std::strtoull(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\0') return false;
+    if (val < min_val) return false;
+    out = static_cast<uint64_t>(val);
+    return true;
+}
+
+inline bool parse_cli_i32(const char* s, int& out, int min_val) {
+    if (!s || s[0] == '\0') return false;
+    if (s[0] < '0' || s[0] > '9') return false;
+    errno = 0;
+    char* end = nullptr;
+    long val = std::strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\0') return false;
+    if (val < static_cast<long>(min_val) || val > static_cast<long>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    out = static_cast<int>(val);
+    return true;
+}
+
+inline bool parse_cli_double(const char* s, double& out, double min_val) {
+    if (!s || s[0] == '\0') return false;
+    if ((s[0] < '0' || s[0] > '9') && s[0] != '.') return false;
+    errno = 0;
+    char* end = nullptr;
+    double val = std::strtod(s, &end);
+    if (errno == ERANGE || end == s || *end != '\0') return false;
+    if (!std::isfinite(val) || val < min_val) return false;
+    out = val;
+    return true;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     using namespace kagero;
-    if (argc >= 2 && std::string(argv[1]) == "--self-test") {
+    if (argc == 1) {
+        print_cli_usage(std::cout);
+        return 0;
+    }
+
+    const std::string cmd = argv[1];
+    if (cmd == "--help" || cmd == "-h") {
+        if (argc != 2) {
+            std::cerr << "Error: unexpected extra argument(s) for " << cmd << "\n";
+            print_cli_usage(std::cerr);
+            return 2;
+        }
+        print_cli_usage(std::cout);
+        return 0;
+    }
+    if (cmd == "--self-test") {
+        if (argc != 2) {
+            std::cerr << "Error: unexpected extra argument(s) for --self-test\n";
+            return 2;
+        }
         return run_self_test(false);
     }
-    if (argc >= 2 && std::string(argv[1]) == "--bench") {
+    if (cmd == "--bench") {
+        if (argc != 2) {
+            std::cerr << "Error: unexpected extra argument(s) for --bench\n";
+            return 2;
+        }
         return run_self_test(true);
     }
-    if (argc >= 3 && std::string(argv[1]) == "--sfen") {
+    if (cmd == "--usi") {
+        if (argc != 2) {
+            std::cerr << "Error: unexpected extra argument(s) for --usi\n";
+            return 2;
+        }
+        run_usi();
+        return 0;
+    }
+    if (cmd == "--verify-cert" || cmd == "--export-cert") {
+        std::cerr << "Error: " << cmd
+                  << " is not implemented in this build (pending GMN-00 ruling C-02)\n";
+        return 2;
+    }
+    if (cmd != "--sfen") {
+        std::cerr << "Error: unknown option '" << cmd << "'\n";
+        print_cli_usage(std::cerr);
+        return 2;
+    }
+
+    if (argc < 3 || std::string(argv[2]).empty()) {
+        std::cerr << "Error: missing SFEN argument for --sfen\n";
+        return 2;
+    }
+
+    {
         std::string sfen = argv[2];
         bool shortest = false;
         bool unique = false;
@@ -10409,31 +10511,129 @@ int main(int argc, char** argv) {
         size_t tt_mb = 64;
         for (int i = 3; i < argc; ++i) {
             std::string arg = argv[i];
-            if (arg == "--shortest") shortest = true;
-            else if (arg == "--unique") unique = true;
-            else if (arg == "--eval") run_eval = true;
-            else if (arg == "--sakui-mode") sakui_mode = true;
-            else if (arg == "--sakui-max-pvs" && i + 1 < argc) {
-                sakui_max_pvs = std::max<size_t>(1, std::min<size_t>(256, std::stoull(argv[++i])));
-            }
-            else if (arg == "--surplus-policy" && i + 1 < argc) {
+            if (arg == "--shortest") {
+                shortest = true;
+            } else if (arg == "--unique") {
+                unique = true;
+            } else if (arg == "--eval") {
+                run_eval = true;
+            } else if (arg == "--sakui-mode") {
+                sakui_mode = true;
+            } else if (arg == "--no-nominal") {
+                find_nominal = false;
+            } else if (arg == "--no-staged-inter") {
+                staged_inter = false;
+            } else if (arg == "--sakui-max-pvs") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --sakui-max-pvs\n";
+                    return 2;
+                }
+                uint64_t v = 0;
+                if (!parse_cli_u64(argv[++i], v, 1)) {
+                    std::cerr << "Error: invalid integer for --sakui-max-pvs (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+                sakui_max_pvs = static_cast<size_t>(std::min<uint64_t>(256, v));
+            } else if (arg == "--surplus-policy") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --surplus-policy\n";
+                    return 2;
+                }
                 std::string pol = argv[++i];
                 if (pol == "note" || pol == "allowed_note") {
                     rules.same_length_surplus_hand = DfPnSolver::SameLengthSurplusPolicy::AllowedNote;
-                } else {
+                } else if (pol == "defect") {
                     rules.same_length_surplus_hand = DfPnSolver::SameLengthSurplusPolicy::Defect;
+                } else {
+                    std::cerr << "Error: invalid value for --surplus-policy (expected defect|note|allowed_note): " << pol << "\n";
+                    return 2;
                 }
+            } else if (arg == "--eval-nodes") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --eval-nodes\n";
+                    return 2;
+                }
+                if (!parse_cli_u64(argv[++i], eval_nodes, 1)) {
+                    std::cerr << "Error: invalid integer for --eval-nodes (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+            } else if (arg == "--nominal-nodes") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --nominal-nodes\n";
+                    return 2;
+                }
+                if (!parse_cli_u64(argv[++i], nominal_nodes, 1)) {
+                    std::cerr << "Error: invalid integer for --nominal-nodes (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+            } else if (arg == "--nominal-ms") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --nominal-ms\n";
+                    return 2;
+                }
+                if (!parse_cli_double(argv[++i], nominal_ms, 0.0)) {
+                    std::cerr << "Error: invalid number for --nominal-ms (expected >= 0): " << argv[i] << "\n";
+                    return 2;
+                }
+            } else if (arg == "--nodes") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --nodes\n";
+                    return 2;
+                }
+                if (!parse_cli_u64(argv[++i], max_nodes, 1)) {
+                    std::cerr << "Error: invalid integer for --nodes (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+            } else if (arg == "--max-depth") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --max-depth\n";
+                    return 2;
+                }
+                if (!parse_cli_i32(argv[++i], max_depth, 1)) {
+                    std::cerr << "Error: invalid integer for --max-depth (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+            } else if (arg == "--time-ms") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --time-ms\n";
+                    return 2;
+                }
+                if (!parse_cli_double(argv[++i], max_time_ms, 0.0)) {
+                    std::cerr << "Error: invalid number for --time-ms (expected >= 0): " << argv[i] << "\n";
+                    return 2;
+                }
+            } else if (arg == "--threads") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --threads\n";
+                    return 2;
+                }
+                if (!parse_cli_i32(argv[++i], threads, 1)) {
+                    std::cerr << "Error: invalid integer for --threads (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+            } else if (arg == "--tt-mb") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --tt-mb\n";
+                    return 2;
+                }
+                uint64_t v = 0;
+                if (!parse_cli_u64(argv[++i], v, 1)) {
+                    std::cerr << "Error: invalid integer for --tt-mb (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+                tt_mb = static_cast<size_t>(std::max<uint64_t>(4, v));
+            } else if (arg == "--verify-cert" || arg == "--export-cert") {
+                std::cerr << "Error: " << arg
+                          << " is not implemented in this build (pending GMN-00 ruling C-02)\n";
+                return 2;
+            } else {
+                std::cerr << "Error: unknown or unexpected argument '" << arg << "'\n";
+                return 2;
             }
-            else if (arg == "--eval-nodes" && i + 1 < argc) eval_nodes = std::stoull(argv[++i]);
-            else if (arg == "--no-nominal") find_nominal = false;
-            else if (arg == "--no-staged-inter") staged_inter = false;
-            else if (arg == "--nominal-nodes" && i + 1 < argc) nominal_nodes = std::stoull(argv[++i]);
-            else if (arg == "--nominal-ms" && i + 1 < argc) nominal_ms = std::stod(argv[++i]);
-            else if (arg == "--nodes" && i + 1 < argc) max_nodes = std::stoull(argv[++i]);
-            else if (arg == "--max-depth" && i + 1 < argc) max_depth = std::max(1, std::stoi(argv[++i]));
-            else if (arg == "--time-ms" && i + 1 < argc) max_time_ms = std::stod(argv[++i]);
-            else if (arg == "--threads" && i + 1 < argc) threads = std::max(1, std::stoi(argv[++i]));
-            else if (arg == "--tt-mb" && i + 1 < argc) tt_mb = std::max<size_t>(4, std::stoull(argv[++i]));
+        }
+        if (unique && (run_eval || sakui_mode)) {
+            std::cerr << "Error: --unique cannot be combined with --eval or --sakui-mode\n";
+            return 2;
         }
         Position pos;
         if (!pos.parse_sfen(sfen)) {
@@ -10551,16 +10751,4 @@ int main(int argc, char** argv) {
                   << " time=" << res.stats.elapsed_ms << "ms\n";
         return 0;
     }
-    if (argc >= 2 && std::string(argv[1]) == "--usi") {
-        run_usi();
-        return 0;
-    }
-
-    std::cout << "Kagero-Tsume (陽炎詰) v0.6.3 (M2 NEON + #222 Nominal + REQ-003 Eval) - C++20 Tsume-Shogi Solver\n"
-              << "Usage:\n"
-              << "  kagero_tsume --self-test\n"
-              << "  kagero_tsume --bench\n"
-              << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]\n"
-              << "  kagero_tsume --usi\n";
-    return 0;
 }

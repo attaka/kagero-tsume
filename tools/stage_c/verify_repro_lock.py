@@ -31,7 +31,7 @@ def archive_hashes(repo: Path, commit: str) -> Dict[str, Tuple[int, str]]:
     return out
 
 
-EXPECTED_COMPONENTS_MANIFEST_SHA256 = "eeff227741b4b09afaa862625e9fb884c46da8619a09054e1a29516419741a30"
+EXPECTED_COMPONENTS_MANIFEST_SHA256 = "f00b861c601ea8441ab46914be27df221937726620831983a23438d94979c3ea"
 EXPECTED_COMPONENT_COUNTS = {
     "base_rc": 73,
     "rulings": 2,

@@ -14,7 +14,7 @@
 | Oracle 固定 SHA | `22f8c05751878d9e8d7901675fa65cbfeb981ff2` |
 | 61件データセット固定 SHA | `409d58efa74bbc1add999fde2584ae417834ca6a` |
 | 並列ストレス参照 SHA | `f09efea93c1b7c9ca6bc5163390de06df76253c9` |
-| Rulings 固定 SHA（ロックピン対象） | `18665b8dcce3366cde290e82d236f9019184f4e2` |
+| Rulings 固定 SHA（ロックピン対象） | `033d1079c970313d7ca9efb491941a7ea3cbb9ab`（`R1`〜`R6` 正本・台帳相対リンク化反映点） |
 | 修正ブランチ | `fix/stage-c-audit-remediation`（隔離ワークツリー上で作成） |
 | 検証対象コード確定 SHA（全 33 項目スイート実行点） | `cb6230d5d1696a7d4a7f9169e95e3def507f6dbe` |
 | 不変対象 | `main` (`f986517c68f9a5089cdf40c1bc4143fe39a44e6e`), `src/proof/*`, `formal/*`, 凍結仕様書群, 既存テスト期待値 |
@@ -48,12 +48,15 @@
 | 23 | `76aa0352360d2b747ac3b804a9067e3fd2aea34c` | `BUILD_PGO` Phase 2A〜2F テスト別 PGO プロファイル生成化（`-Werror` 維持） | `BUILD_PGO` 2A〜2F |
 | 24 | `4e2c90d19be70079804b1ce4dc74d67814d11f08` | `D27`/`D35` `remaining` 持駒モードの正規 `ExactBoardKey` 同値比較修正 | `P2-02` |
 | 25 | `7eed0706b413e97e8c716c80f20fa08139288a22` | `P2-01`/`P2-02` 修正後報告書・全 33 項目追試生ログ群（`logs/suite_p2_fix`） | `P2-01`・`P2-02` 文書化 |
-| 26 | `cb6230d5d1696a7d4a7f9169e95e3def507f6dbe` | `run_stage_c_suite.py` `solve`/`shortest` 状態・終了コード・証明書検証完全分離 + `test_cdx_negative_cases.py` 4×4 状態行列・手数整合性違反（52 検証項目） | `CDX P2` 状態独立化 |
-| 27 | *(本コミット)* | 本報告書・状態独立化後全 33 項目追試生ログ群（`logs/suite_p2_sep`、前後比較・旧実装再注入ログ含む、コード無変更） | `CDX P2` 文書化・証跡固定 |
+| 26 | `d525b4d4b1f44d6b4e6a94fccc911830468f6708` | GMN-00 正式裁定 `R6`（`D35` `shortest_status=UNKNOWN` 条件付き受入）登録 | `R6` |
+| 27 | `cb6230d5d1696a7d4a7f9169e95e3def507f6dbe` | `run_stage_c_suite.py` `solve`/`shortest` 状態・終了コード・証明書検証完全分離 + `test_cdx_negative_cases.py` 4×4 状態行列・手数整合性違反（52 検証項目） | `CDX P2` 状態独立化 |
+| 28 | `51968944a236a7bc0365f0d9dacaaff42388b484` | 状態独立化後報告書・全 33 項目追試生ログ群（`logs/suite_p2_sep`、前後比較・旧実装再注入ログ含む） | `CDX P2` 文書化・証跡固定 |
+| 29 | `033d1079c970313d7ca9efb491941a7ea3cbb9ab` | 報告書 `R6 (RULED)` 整合・`STAGE_C_RULING_LEDGER.md` 相対リンク化・ホストパス検査範囲明記 | `R6` 文書整合 |
+| 30 | *(本コミット)* | 履歴表追記・`D43` 探索検証のみ注記・`REPRO_LOCK` `rulings` ピン `033d107` 更新 | `R6` ロック固定・文書整合 |
 
 ---
 
-## 2. R1〜R5・P2-01/P2-02・状態独立化 実装概要と検証結果（`cb6230d5d1696a7d4a7f9169e95e3def507f6dbe`）
+## 2. R1〜R6・P2-01/P2-02・状態独立化 実装概要と検証結果（`cb6230d5d1696a7d4a7f9169e95e3def507f6dbe`）
 
 ### 2.1 `R1`（`C-01` 75 ケース統合）
 
@@ -75,7 +78,7 @@
 
 | 指摘 ID | 実装内容 | 検証結果（[cdx_neg_tests.log](logs/suite_p2_sep/cdx_neg_tests.log), [repro_lock.log](logs/suite_p2_sep/repro_lock.log)） |
 |---|---|---|
-| `CDX-01` | [verify_repro_lock.py](../../tools/stage_c/verify_repro_lock.py) でロック外に `EXPECTED_COMPONENTS_MANIFEST_SHA256`（`eeff227741b4b09afaa862625e9fb884c46da8619a09054e1a29516419741a30`）と各構成件数を固定し、ファイル／コンポーネント欠落時に `exit=2` | 負試験 2 件（ファイル削除・構成削除）ともに `exit=2`、正規ロックは 6 構成・173 ファイル不整合 0 |
+| `CDX-01` | [verify_repro_lock.py](../../tools/stage_c/verify_repro_lock.py) でロック外に `EXPECTED_COMPONENTS_MANIFEST_SHA256`（`f00b861c601ea8441ab46914be27df221937726620831983a23438d94979c3ea`）と各構成件数を固定し、ファイル／コンポーネント欠落時に `exit=2` | 負試験 2 件（ファイル削除・構成削除）ともに `exit=2`、正規ロックは 6 構成・173 ファイル不整合 0 |
 | `CDX-02` | [run_stage_c_suite.py](../../tools/stage_c/run_stage_c_suite.py) で空 `--items`・空トークン（`","`, `"D27,"`）・未知項目・結果欠落を `exit=2` で拒否 | 負試験 5 件（`""`, `"   "`, `",,, "`, `"D27,"`, `"NO_SUCH_ITEM"`）すべて `exit=2` |
 | `CDX-03` | `run_stage_c_suite.py` で `[TEST_SUMMARY]`・`assertions_checked >= MIN`・`Summary: 52/52 passed`・`test_cli_args: N/N PASSED` 等を厳格検査 | 負試験（空出力・`Summary:` 欠落モック）すべて非 0 失敗 |
 | `CDX-04` | [run_35_mutations.py](../../tools/stage_c/run_35_mutations.py) の `run_bin()` でランナー終了コード対 `status` 一致（`VALID=0 / INVALID=1 / UNKNOWN=2`）と厳格 JSON 形式・タイムアウトを検査し、異常終了を `CRASH`/`TIMEOUT` として `KILLED` から分離 | 負試験 3 件（`exit 42`, `timeout=1`, `VALID`+`exit 1` 不一致）を `CRASH`/`TIMEOUT` 判定。実 35 変異は **35/35 KILLED (`CRASH=0, TIMEOUT=0, INVALID=0, SURVIVED=0`)**（[mutations_35.log](logs/suite_p2_sep/mutations_35.log)） |
@@ -91,7 +94,7 @@
 
 | 項目 ID | 状態 | 実測内容（AGY 自己実行結果） |
 |---|---|---|
-| `REPRO_LOCK` | **PASS** | `verify_repro_lock`: 6 コンポーネント 173 ファイル SHA-256 一致・不整合 0（`rulings=18665b8d` 含む） |
+| `REPRO_LOCK` | **PASS** | `verify_repro_lock`: 6 コンポーネント 173 ファイル SHA-256 一致・不整合 0（`rulings=033d1079` へピン更新後に `REPRO_LOCK`＋`CDX_NEG_TESTS` 隔離再検証済み） |
 | `CLI_ARGS` | **PASS** | `test_cli_args.py --skip-self-test`: **78/78 PASSED**（R2 `--verify-cert` / `--export-cert` + R5 契約網羅） |
 | `BUILD_PLAIN` | **PASS** | `--self-test` 52/52 + Phase 2A..2F（`assertions={'2a': 179, '2b': 237, '2c': 44, '2d': 81, '2e': 36, '2f': 51}`） |
 | `BUILD_PGO` | **PASS** | `make pgo` + `--self-test` 52/52 + テスト別 PGO プロファイル Phase 2A..2F（`assertions={'2a': 179, '2b': 237, '2c': 44, '2d': 81, '2e': 36, '2f': 51}`、[build_pgo.log](logs/suite_p2_sep/build_pgo.log)） |
@@ -109,7 +112,7 @@
 | `RULING-01` .. `RULING-10` | **PASS** | `probe_agy_rulings` 全 10 ID 個別通過 |
 | `D27` | **PASS** | `mate_status=PASS`, `shortest_status=PASS`, `solve`: MATE plies=27 `cert_status=VALID` (`cert_binding=OK`, `470.0ms`) / `shortest`: MATE plies=27 `shortest=YES` `claim=strict_mate_exact` `cert_status=VALID` (`cert_binding=OK`, `351.2ms`) |
 | **`D35`** | **`UNKNOWN`** | **`mate_status=PASS`, `shortest_status=UNKNOWN`**: `solve` MATE plies=33 `cert_status=VALID` (`cert_binding=OK`, `4583.8ms`) / `shortest` MATE plies=31 **`shortest=NO` `claim=strict_mate_upper_bound`** `cert_status=VALID` (`cert_binding=OK`, `nodes=3,000,000`, `4199.5ms`) |
-| `D43` | **PASS** | `mate_status=PASS`, `shortest_status=PASS`: `solve` MATE plies=55 (`96,714` nodes, `2852.6ms`) / `shortest` MATE plies=49 `shortest=YES` `claim=strict_mate_exact` (`1,036,491` nodes, `1037.9ms`) |
+| `D43` | **PASS** | `mate_status=PASS`, `shortest_status=PASS`: `solve` MATE plies=55 (`96,714` nodes, `2852.6ms`) / `shortest` MATE plies=49 `shortest=YES` `claim=strict_mate_exact` (`1,036,491` nodes, `1037.9ms`)（注：`D43` は現行スイート仕様上、探索検証のみで証明書生成・検証対象外、`cert_status=null`） |
 | **`D59`** | **`UNKNOWN`** | `mate_status=UNKNOWN`, `shortest_status=UNKNOWN`: `solve` (`2673.2ms`) / `shortest` (`2668.6ms`) とも `UNKNOWN (reason=node_limit)` `nodes=3,000,000`, `exit=0` |
 
 ---

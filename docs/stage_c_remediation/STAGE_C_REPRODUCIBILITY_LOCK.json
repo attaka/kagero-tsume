@@ -387,17 +387,17 @@
       ]
     },
     "rulings": {
-      "commit": "18665b8dcce3366cde290e82d236f9019184f4e2",
+      "commit": "033d1079c970313d7ca9efb491941a7ea3cbb9ab",
       "files": [
         {
           "path": "docs/stage_c_remediation/STAGE_C_FINAL_RULINGS.md",
-          "size_bytes": 24127,
-          "sha256": "aa898f701c6a5d9a7ff196665d255420e67c801a6eaa52855229b4c51ffe7bc6"
+          "size_bytes": 26054,
+          "sha256": "51ede3c13fcd75bc726d4ad87fd537d880d889529cab9a7d933efa1340ca8a73"
         },
         {
           "path": "docs/stage_c_remediation/STAGE_C_RULING_LEDGER.md",
-          "size_bytes": 5246,
-          "sha256": "b681e24a8842c2bdc697fb270400c63f48e7d8a991c86254a4976c3d194a015b"
+          "size_bytes": 5570,
+          "sha256": "3bbae220a62b9632eafe132a011d6eb6b3bdddd4952fbe5754697e9e7abb2555"
         }
       ]
     },

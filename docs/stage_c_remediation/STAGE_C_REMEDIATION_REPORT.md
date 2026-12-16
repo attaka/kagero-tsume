@@ -1,7 +1,7 @@
-# Stage C 独立最終監査 修正・追試報告書（R1〜R5・CDX P2-01/P2-02 対応）
+# Stage C 独立最終監査 修正・追試報告書（R1〜R6・CDX P2-01/P2-02 対応）
 
-> **総合ステータス**: **Stage C HOLD 維持 / Stage D NO-GO 維持**
-> 本書に記載された実行結果は **AGY 側による GMN-00 裁定（R1〜R5）および Codex P2-01/P2-02 指摘修正の実装・自己検証結果**であり、Codex（独立品質検証）の正式再監査および `D35` 最短性 `UNKNOWN` 扱いに関する GMN-00 の裁定に代わるものではない。
+> **総合ステータス**: **Stage C HOLD 維持 / Stage D NO-GO 維持**（Codex 独立再監査上の文書整合確認完了まで）
+> 本書は **AGY 側による GMN-00 裁定（R1〜R6）および Codex P2-01/P2-02・状態独立化修正の実装・自己検証記録**である。正式裁定の正本は GMN-00 による [STAGE_C_FINAL_RULINGS.md](STAGE_C_FINAL_RULINGS.md)（`R1`〜`R6`）および [STAGE_C_RULING_LEDGER.md](STAGE_C_RULING_LEDGER.md)（全件 `RULED`）であり、`D35` 最短性 `UNKNOWN` 扱いについても `R6`（`d525b4d`）にて GMN-00 正式裁定済みである。なお、Stage C 最終承認・Stage D 移行可否は Codex（独立品質検証）の承認完了を待つ。
 
 ---
 
@@ -114,18 +114,20 @@
 
 ---
 
-## 4. 残存証明義務・GMN-00 裁定待ち事項・状態区分
+## 4. 残存証明義務・裁定確定状況・状態区分
 
-1. **実装・AGY 自己検証済み（`R1`〜`R5`、`P2-01`、`P2-02`、`CDX P2` 状態独立化）**:
-   - 上記セクション 1〜3 のとおり、`git archive cb6230d5d1696a7d4a7f9169e95e3def507f6dbe` 隔離環境にて全 33 項目の自己再検証を完了した。今回の作業範囲で `PO-01`〜`PO-06` に関連する新たな具体的健全性欠陥は確認されなかった。
-2. **GMN-00 裁定要請（新規・受入基準の解釈／運用判断）**:
-   - **`D35` 最短性未証明 (`shortest_status=UNKNOWN`) の扱い**: `D35` は 300 万ノード・8 秒上限下で 33 手 / 31 手の `MATE` および独立検証済み証明書（`mate` / `value_upper_bound`）までは確実に到達・認証している一方、31 手未満を否定する下界（例：`bound=30`）は上限超過により未証明であり `shortest=NO` / `claim=strict_mate_upper_bound` を返す。現行基準では `D35` の全体状態は `UNKNOWN` となるため、**Stage C 受入基準上「`D35` の `mate_status=PASS` + `shortest_status=UNKNOWN` を `D59` と同様に性能制約として許容するか、予算拡大等で最短性証明を必須とするか」について GMN-00 の正式裁定を要請する**（裁定確定・Codex 再監査完了まで `Stage C HOLD` / `Stage D NO-GO` を維持する）。
-3. **継続分離事項（Post-Stage D 追跡義務：`STAGE_C_FINAL_RULINGS.md` 記載）**:
-   - `PO-01` / `PO-02` (`AGY-12`), `PO-03` (`C-03`), `PO-04` (`AGY-11`), `PO-05` (`AGY-04`), `PO-06` (`R4` / `D59`)。
+1. **実装・AGY 自己検証および Codex 技術再監査済み（`R1`〜`R6`、`P2-01`、`P2-02`、`CDX P2` 状態独立化）**:
+   - `git archive cb6230d5d1696a7d4a7f9169e95e3def507f6dbe` 隔離環境にて全 33 項目の自己再検証を完了し、Codex 独立再監査（`51968944a236a7bc0365f0d9dacaaff42388b484`）においても **PASS 31 / UNKNOWN 2 (`D35`, `D59`) / FAIL 0 / exit 0**（再現性ロック 173/173、負試験 52/52、CLI 78/78、変異 35/35 KILLED）が確認された。
+   - **ホスト固有パス 0 件の対象範囲**: ソース・テスト・検証ツール・ロック定義・裁定正本（`src/`, `tests/`, `tools/stage_c/`, `STAGE_C_REPRODUCIBILITY_LOCK.json`, `STAGE_C_FINAL_RULINGS.md`, `STAGE_C_RULING_LEDGER.md`, 本書）にはホスト固有パスを含まない（`docs/stage_c_remediation/logs/` 配下の生ログのみ実行時コマンド・ツール経路を記録）。
+2. **GMN-00 裁定確定済み（`D35` 最短性 `shortest_status=UNKNOWN` の扱い：`R6`）**:
+   - **`D35` 裁定状態**: **`RULED`**（[STAGE_C_FINAL_RULINGS.md](STAGE_C_FINAL_RULINGS.md) `R6`、[STAGE_C_RULING_LEDGER.md](STAGE_C_RULING_LEDGER.md)、コミット `d525b4d4b1f44d6b4e6a94fccc911830468f6708`）。
+   - `D35` は `solve`（`plies=33`）・`shortest`（`plies=31`）ともに `MATE` および独立検証済み証明書（`mate` / `value_upper_bound`）が `VALID`・`cert_binding=OK` を満たしており（`mate_status=PASS`）、31 手未満の下界のみが 300 万ノード上限で未証明（`shortest=NO`, `claim=strict_mate_upper_bound`, `shortest_status=UNKNOWN`）であるため、`D59`（`R4`）と同様に探索性能課題（`PO-06`）へ分離し、非誤昇格 fail-closed・`summary.json` 上 `UNKNOWN` 維持を受入条件として正式承認済みである。
+3. **継続分離事項（Post-Stage D 追跡義務：[STAGE_C_FINAL_RULINGS.md](STAGE_C_FINAL_RULINGS.md) 記載）**:
+   - `PO-01` / `PO-02` (`AGY-12`), `PO-03` (`C-03`), `PO-04` (`AGY-11`), `PO-05` (`AGY-04`), `PO-06` (`R4` / `R6`: `D59`・`D35` 性能)。
 4. **環境制約により未実施**:
    - Apple Silicon macOS 環境のため **LeakSanitizer (LSan)** 単体検証は未実施（ASan+UBSan+TSan の 3 ビルド全通過で代替）。
-5. **独立再監査待ち**:
-   - Codex による `fix/stage-c-audit-remediation` 確定 SHA の `git archive` 上での全 33 項目独立再監査および Stage C 承認可否判定。
+5. **最終承認待ち**:
+   - 上記文書整合および GMN-00 `R6` 正式裁定の正本確認をもって、Codex（CDX）による Stage C 最終判定（`APPROVE`）を待つ（承認まで Stage C HOLD / Stage D NO-GO を維持）。
 
 ---
 

@@ -1,0 +1,6 @@
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/bin/probe_agy_rulings --id RULING-10 --root /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/kt
+[PROBE_PASS] RULING-10
+[TEST_SUMMARY] suite=probe_agy_rulings build_mode=PLAIN assertions_checked=3
+
+[exit=0 elapsed_ms=2.7]
+

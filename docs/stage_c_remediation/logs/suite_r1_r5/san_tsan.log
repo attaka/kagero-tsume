@@ -1,0 +1,139 @@
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/bin/phase2_tsan/test_phase2a
+test_phase2a: ALL PASSED
+[TEST_SUMMARY] suite=test_phase2a build_mode=PLAIN assertions_checked=179
+
+[exit=0 elapsed_ms=891.5]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/bin/phase2_tsan/test_phase2b
+adversarial_dataset_65: 65/65 PASSED
+native_direct_10: 10/10 PASSED
+json_resource_limits: 5/5 PASSED
+oracle_differential_moves: 10/10 PASSED
+test_phase2b: ALL PASSED
+[TEST_SUMMARY] suite=test_phase2b build_mode=PLAIN assertions_checked=237
+
+[exit=0 elapsed_ms=428.1]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/bin/phase2_tsan/test_phase2c
+=== Stage 2C E2E & Adverse Condition Tests ===
+[PASS] E2E_MATE_1ply (nodes=2 plies=1)
+[PASS] E2E_MATE_3ply (nodes=16 plies=3)
+[PASS] E2E_MATE_5ply (nodes=16 plies=3)
+[PASS] E2E_MATE_9ply (nodes=28 plies=11)
+[PASS] E2E_VALUE_UPPER_BOUND_valid
+[PASS] E2E_VALUE_UPPER_BOUND_too_tight_fails_closed
+[PASS] Boundary_NO_MATE_unimplemented_in_Stage2C
+[PASS] Boundary_VALUE_LOWER_BOUND_unimplemented_in_Stage2C
+[PASS] Adverse_TT_hand_ge_exact_state_reconstruction
+[PASS] Adverse_hand_ge_strict_hint_fails_closed_no_REPETITION
+[PASS] Adverse_initial_history_moves_ContractB_valid
+[PASS] Adverse_initial_history_revisit_rejected
+[PASS] PAR-01_to_06_1T_2T_4T_8T (24 runs)
+[PASS] T42_100_consecutive_aborts_never_VALID
+[PASS] Adverse_force_deadline_expired
+[PASS] Adverse_node_limit
+[PASS] Adverse_VerifyBudget_max_verify_nodes_overrun
+[PASS] Adverse_ProofStore_save_failure_never_VALID
+[PASS] FMT-2C-01_certificate_to_json_fail_closed
+[PASS] S2C-ADV-01_single_king_with_attacker_king
+[PASS] S2C-ADV-02_single_king_no_defender_king
+[PASS] S2C-ADV-03_initial_nifu
+[PASS] S2C-ADV-04_dead_end_pawn
+[PASS] S2C-ADV-05_piece_conservation_overflow
+[PASS] S2C-ADV-06_defender_already_in_check
+[PASS] S2C-ADV-07_dual_king_missing_attacker_king
+Summary: PASS=26 FAIL=0
+[TEST_SUMMARY] suite=test_phase2c build_mode=PLAIN assertions_checked=44 pass=26 fail=0
+
+[exit=0 elapsed_ms=1738.1]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/bin/phase2_tsan/test_phase2d
+=== Stage 2D Lower-Bound & Shortest-Mate Integration Tests ===
+[PASS] 1ply_illegal_LB_1_rejected
+[PASS] 1ply_illegal_LB_2_rejected
+[PASS] 1ply_valid_LB_0_verified
+[PASS] Mutant_BOUND_EXHAUSTED_on_mated_terminal_rejected (INVALID_TERMINAL)
+[PASS] Shortest_1ply (ub_nodes=2 lb_nodes=1 plies=1)
+[PASS] Shortest_3ply (ub_nodes=16 lb_nodes=7 plies=3)
+[PASS] Shortest_5ply (ub_nodes=10 lb_nodes=66 plies=5)
+[PASS] Shortest_7ply (ub_nodes=12 lb_nodes=195 plies=7)
+[PASS] Shortest_9ply (ub_nodes=15 lb_nodes=244 plies=9)
+[PASS] Shortest_11ply (ub_nodes=28 lb_nodes=15197 plies=11)
+[PASS] Boundary_UB_d_vs_d_plus_2_vs_d_minus_2
+[PASS] Boundary_LB_d_minus_1_valid_and_d_d_plus_1_rejected
+[PASS] Integration_outcomes_certified_gap_ub_only_lb_only
+[PASS] Mutant_missing_attacker_check_rejected
+[PASS] Mutant_illegal_defender_refutation_rejected
+[PASS] Mutant_fake_REPETITION_rejected (PATH_DEPENDENT_SHARING)
+[PASS] Mutant_DAG_cycle_rejected (STATE_MISMATCH)
+[PASS] Genuine_REPETITION_in_LB_valid (nodes=121)
+[PASS] Mutant_shared_path_dependent_node_rejected (PATH_DEPENDENT_SHARING)
+[PASS] Cross_position_composition_rejected
+[PASS] Cross_history_composition_rejected
+[PASS] Cross_attacker_composition_rejected
+[PASS] Cross_ruleset_composition_rejected
+[PASS] Integer_overflow_INF_bound_rejected (MALFORMED_HEADER_OR_SFEN)
+[PASS] JSON_roundtrip_VALUE_LOWER_BOUND_valid
+[PASS] JSON_mutant_overflow_bound_rejected
+[PASS] Adverse_external_stop_downgrades_to_UNKNOWN
+[PASS] Adverse_extract_budget_overrun_not_certified
+[PASS] Adverse_verify_budget_overrun_not_certified
+[PASS] Adverse_ProofStore_save_failure_never_VALID
+[PASS] Parallel_1T_2T_4T_8T_shortest_certified (20 runs)
+[PASS] RULING05_classify_shortest_bounds_23_cases
+[PASS] DISC-2D-01_ub3_lb1_certified
+[PASS] DISC-2D-02_ub3_lb2_certified
+[PASS] DISC-2D-03_ub3_lb0_gap
+[PASS] DISC-2D-04_ub1_lb0_certified
+[PASS] RULING06_NO_MATE_alone_LB_ONLY_infinite
+[PASS] MC01_monotonicity_tightening_ub
+[PASS] MC02_monotonicity_raising_lb
+[PASS] MC03_even_ub_never_certified
+[PASS] MC04_lb_eq_ub_rejected
+[PASS] MC05_lb_infinite_rejected
+[PASS] MC06_max_finite_no_overflow
+[PASS] MC07_integrate_mate_and_lb
+[PASS] MC08_wrong_certificate_kind_rejected
+[PASS] MC09_lb_with_no_checks_gives_lb_only_infinite
+[PASS] MC10_integrate_both_nullopt_rejected
+[PASS] RULING06_LB_strict_hint_only_fails_closed
+Summary: PASS=48 FAIL=0
+[TEST_SUMMARY] suite=test_phase2d build_mode=PLAIN assertions_checked=81 pass=48 fail=0
+
+[exit=0 elapsed_ms=6352.3]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/bin/phase2_tsan/test_phase2e
+=== Stage 2E Unbounded NO_MATE Certificate Tests ===
+[PASS] E2E_NM_uchifuzume (nodes=25 edges=24)
+[PASS] E2E_NM_open_king (nodes=11 edges=10)
+[PASS] E2E_NM_perpetual (nodes=1679 edges=4640)
+[PASS] E2E_NM_with_gold (nodes=1264 edges=1658)
+[PASS] Separation_finite_LB_valid_never_promoted_to_NO_MATE
+[PASS] Adverse_external_stop_never_NO_MATE
+[PASS] Adverse_deadline_expired_never_NO_MATE
+[PASS] Adverse_node_limit_never_NO_MATE
+[PASS] Adverse_depth_limit_never_NO_MATE
+[PASS] Adverse_extract_budget_overrun_never_VALID
+[PASS] Adverse_verify_budget_overrun_never_VALID
+[PASS] Adverse_ProofStore_save_failure_never_VALID
+[PASS] Mutant_BOUND_EXHAUSTED_in_NOMATE_rejected
+[PASS] Mutant_missing_attacker_check_rejected
+[PASS] Mutant_illegal_defender_refutation_rejected (STATE_MISMATCH)
+[PASS] Mutant_corrupted_cycle_edge_rejected (STATE_MISMATCH)
+[PASS] Mutant_unreachable_node_rejected
+[PASS] Mutant_nonempty_history_in_NOMATE_rejected
+[PASS] Parallel_1T_2T_4T_8T_NOMATE_valid (16 runs)
+[PASS] SatBound_threshold_and_overflow_boundaries
+[PASS] RULING06_NoMate_BUDGET_EXHAUSTED
+[PASS] RULING06_NoMate_strict_hint_only_fails_closed
+Summary: PASS=22 FAIL=0
+[TEST_SUMMARY] suite=test_phase2e build_mode=PLAIN assertions_checked=36 pass=22 fail=0
+
+[exit=0 elapsed_ms=1770.2]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/bin/phase2_tsan/test_phase2f
+test_phase2f: PASS=51 FAIL=0
+[TEST_SUMMARY] suite=test_phase2f build_mode=PLAIN assertions_checked=51 pass=51 fail=0
+
+[exit=0 elapsed_ms=430.1]
+

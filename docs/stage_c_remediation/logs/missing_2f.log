@@ -1,0 +1,4 @@
+Error: KAGERO_ORACLE_BIN is not set (host path fallback removed)
+[FAIL] oracle_bin_env_configured
+test_phase2f: PASS=37 FAIL=1
+[TEST_SUMMARY] suite=test_phase2f build_mode=NDEBUG assertions_checked=38 pass=37 fail=1

@@ -1,0 +1,12 @@
+=== Spaced + Symbol Oracle Binary Path Regression ===
+ORACLE_BIN=/tmp/stage_c_spaced_oracle/spaced dir/tsume oracle;a$b!
+adversarial_dataset_47: 47/47 PASSED
+native_direct_10: 10/10 PASSED
+json_resource_limits: 5/5 PASSED
+oracle_differential_moves: 10/10 PASSED
+test_phase2b: ALL PASSED
+[TEST_SUMMARY] suite=test_phase2b build_mode=PLAIN assertions_checked=153
+test2b exit=0
+test_phase2f: PASS=51 FAIL=0
+[TEST_SUMMARY] suite=test_phase2f build_mode=PLAIN assertions_checked=51 pass=51 fail=0
+test2f exit=0

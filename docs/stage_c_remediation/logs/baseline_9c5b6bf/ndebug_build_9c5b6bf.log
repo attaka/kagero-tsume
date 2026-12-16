@@ -1,0 +1,62 @@
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2a.cpp:24:23: error: unused variable 'hasher' [-Werror,-Wunused-variable]
+   24 |     ExactBoardKeyHash hasher;
+      |                       ^~~~~~
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2a.cpp:60:24: error: unused variable 'UMAX' [-Werror,-Wunused-variable]
+   60 |     constexpr uint32_t UMAX = std::numeric_limits<uint32_t>::max();
+      |                        ^~~~
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2a.cpp:71:10: error: unused variable 'plus_one' [-Werror,-Wunused-variable]
+   71 |     auto plus_one = sat_add1(*near_max);
+      |          ^~~~~~~~
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2a.cpp:79:10: error: unused variable 'ov' [-Werror,-Wunused-variable]
+   79 |     auto ov = sat_add1(*max_f);
+      |          ^~
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2a.cpp:84:10: error: unused variable 'inf_plus' [-Werror,-Wunused-variable]
+   84 |     auto inf_plus = sat_add1(inf);
+      |          ^~~~~~~~
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2a.cpp:90:10: error: unused variable 'four' [-Werror,-Wunused-variable]
+   90 |     auto four = sat_add1(three);
+      |          ^~~~
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2a.cpp:131:15: error: unused variable 'k' [-Werror,-Wunused-variable]
+  131 |     for (auto k : invalids) {
+      |               ^
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2a.cpp:145:15: error: unused variable 'k' [-Werror,-Wunused-variable]
+  145 |     for (auto k : unknowns) {
+      |               ^
+8 errors generated.
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2c.cpp:131:18: error: unused variable 'pos_nomate' [-Werror,-Wunused-variable]
+  131 |         Position pos_nomate;
+      |                  ^~~~~~~~~~
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2c.cpp:237:26: error: unused variable 'pc' [-Werror,-Wunused-variable]
+  237 |         for (const auto& pc : par_cases) {
+      |                          ^~
+2 errors generated.
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2d.cpp:256:18: error: variable 'mutated' set but not used [-Werror,-Wunused-but-set-variable]
+  256 |             bool mutated = false;
+      |                  ^
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2d.cpp:274:18: error: variable 'mutated' set but not used [-Werror,-Wunused-but-set-variable]
+  274 |             bool mutated = false;
+      |                  ^
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2d.cpp:338:18: error: variable 'mutated' set but not used [-Werror,-Wunused-but-set-variable]
+  338 |             bool mutated = false;
+      |                  ^
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2d.cpp:446:21: error: unused variable 'sfen_3' [-Werror,-Wunused-variable]
+  446 |         const char* sfen_3 = "7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1";
+      |                     ^~~~~~
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2d.cpp:515:26: error: unused variable 's' [-Werror,-Wunused-variable]
+  515 |         for (const char* s : sfens) {
+      |                          ^
+5 errors generated.
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2e.cpp:135:21: error: unused variable 'sfen_nm' [-Werror,-Wunused-variable]
+  135 |         const char* sfen_nm = "6nsk/8l/6P1P/9/9/9/9/9/9 b 2G 1";
+      |                     ^~~~~~~
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2e.cpp:241:18: error: variable 'mutated' set but not used [-Werror,-Wunused-but-set-variable]
+  241 |             bool mutated = false;
+      |                  ^
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2e.cpp:292:18: error: variable 'mutated' set but not used [-Werror,-Wunused-but-set-variable]
+  292 |             bool mutated = false;
+      |                  ^
+/tmp/stage_c_baseline_9c5b6bf/kt/tests/test_phase2e.cpp:346:26: error: unused variable 's' [-Werror,-Wunused-variable]
+  346 |         for (const char* s : sfens) {
+      |                          ^
+4 errors generated.
+ndebug build exit=0

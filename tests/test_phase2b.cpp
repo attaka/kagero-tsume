@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -326,7 +327,11 @@ static void test_normalization_and_mutants() {
 }
 
 static std::vector<std::string> run_oracle_list_moves(const std::string& sfen) {
-    std::string cmd = "/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle --list-moves --sfen \"" + sfen + "\"";
+    const char* env_oracle = std::getenv("KAGERO_ORACLE_BIN");
+    const std::string oracle_bin = (env_oracle && env_oracle[0] != '\0')
+        ? std::string(env_oracle)
+        : std::string("/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle");
+    std::string cmd = oracle_bin + " --list-moves --sfen \"" + sfen + "\"";
     FILE* fp = popen(cmd.c_str(), "r");
     assert(fp != nullptr);
     char buf[4096];
@@ -402,7 +407,15 @@ static void test_oracle_differential_moves() {
 }
 
 static void test_native_direct_10() {
-    const std::string base = "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/native_direct/";
+    std::string base = "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/native_direct/";
+    if (const char* env_native = std::getenv("KAGERO_NATIVE_DIRECT_DIR"); env_native && env_native[0] != '\0') {
+        base = env_native;
+        if (base.back() != '/') base.push_back('/');
+    } else if (const char* env_adv = std::getenv("KAGERO_ADV_DIR"); env_adv && env_adv[0] != '\0') {
+        base = env_adv;
+        if (base.back() != '/') base.push_back('/');
+        base += "docs/phase2_adversarial_dataset/native_direct/";
+    }
     auto cases = load_manifest(base + "native_manifest.json");
     assert(cases.size() == 10);
     int passed = 0;

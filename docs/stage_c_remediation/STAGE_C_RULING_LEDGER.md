@@ -44,3 +44,14 @@
 - **正式裁定**:
   - `D59`（3,000,000 ノード到達 `UNKNOWN (reason=node_limit)`）は **探索性能上の未達** であり、証明健全性上の欠陥ではない。
   - Stage C の完詰必須条件からは分離して後続性能改善フェーズ（`PO-06`）へ送り、Stage C では `UNKNOWN (node_limit)` として誤昇格なく正常終了（`exit=0`）することを健全性確認項目とする。
+
+---
+
+## CDX-01〜CDX-05：検証基盤 P2/P3 欠陥および D27・C-03 補足（`R5`）
+
+- **状態**: **`RULED`**（[STAGE_C_FINAL_RULINGS.md](file:///Users/ataka/kagero-tsume-stage-c-fix/docs/stage_c_remediation/STAGE_C_FINAL_RULINGS.md) `R5`）
+- **正式裁定**:
+  - `CDX-01`〜`CDX-04`（P2：ロック完全性検証欠落、0件実行 PASS、assertion マーカー欠落偽 PASS、変異異常終了の `KILLED` 混同）を Stage D 前必須修正とし、各負試験が確実に失敗することを再監査条件とする。
+  - `CDX-05`（P3：`D27` 手数・証明検証範囲の明示）および `C-03` 補足（証明期限超過・`NO_MATE` 時の非認証表示保証、履歴対プローブ追加）を AGY 実装指示へ組み込む。
+- **関連監査報告**: CDX 独立監査（対象 SHA `85f158c0a1f5d593ca344a463c9c4ed47a330366`、`REJECT` / `HOLD`）。
+

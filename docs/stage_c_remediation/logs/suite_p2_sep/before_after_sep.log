@@ -1,0 +1,125 @@
+[TIMEOUT ] D35             : target=35 mate_status=TIMEOUT shortest_status=TIMEOUT solve={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 33, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': None, 'strict_claim': 'strict_mate_upper_bound', 'cert_status': 'VALID', 'proven_upper_bound': 33, 'cert_binding': 'OK'} shortest={'status': 'TIMEOUT', 'wall_ms': 60000.0}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 0,
+  "UNKNOWN": 0,
+  "TIMEOUT": 1,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+[TIMEOUT ] D35             : target=35 mate_status=PASS shortest_status=TIMEOUT solve={'status': 'PASS', 'exit_code': 0, 'verdict': 'MATE', 'reason': None, 'plies': 33, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': None, 'strict_claim': 'strict_mate_upper_bound', 'cert_status': 'VALID', 'proven_upper_bound': 33, 'cert_binding': 'OK', 'consistency_error': None} shortest={'status': 'TIMEOUT', 'exit_code': 124, 'wall_ms': 60000.0, 'cert_status': None, 'proven_upper_bound': None, 'cert_binding': None, 'consistency_error': None}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 0,
+  "UNKNOWN": 0,
+  "TIMEOUT": 1,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+solve=PASS / shortest=TIMEOUT
+  BEFORE(7eed070): {'rc': 1, 'status': 'TIMEOUT', 'mate_status': 'TIMEOUT', 'shortest_status': 'TIMEOUT', 'solve_cert': 'VALID', 'short_cert': None}
+  AFTER (fixed)  : {'rc': 1, 'status': 'TIMEOUT', 'mate_status': 'PASS', 'shortest_status': 'TIMEOUT', 'solve_cert': 'VALID', 'short_cert': None}
+[FAIL    ] D35             : target=35 mate_status=FAIL shortest_status=FAIL solve={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 33, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': None, 'strict_claim': 'strict_mate_upper_bound', 'cert_status': 'VALID', 'proven_upper_bound': 33, 'cert_binding': 'OK'} shortest={'status': 'FAIL', 'exit': 1}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 1,
+  "UNKNOWN": 0,
+  "TIMEOUT": 0,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+[FAIL    ] D35             : target=35 mate_status=PASS shortest_status=FAIL solve={'status': 'PASS', 'exit_code': 0, 'verdict': 'MATE', 'reason': None, 'plies': 33, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': None, 'strict_claim': 'strict_mate_upper_bound', 'cert_status': 'VALID', 'proven_upper_bound': 33, 'cert_binding': 'OK', 'consistency_error': None} shortest={'status': 'FAIL', 'exit_code': 1, 'wall_ms': 10.0, 'cert_status': None, 'proven_upper_bound': None, 'cert_binding': None, 'consistency_error': None}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 1,
+  "UNKNOWN": 0,
+  "TIMEOUT": 0,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+solve=PASS / shortest=FAIL
+  BEFORE(7eed070): {'rc': 1, 'status': 'FAIL', 'mate_status': 'FAIL', 'shortest_status': 'FAIL', 'solve_cert': 'VALID', 'short_cert': None}
+  AFTER (fixed)  : {'rc': 1, 'status': 'FAIL', 'mate_status': 'PASS', 'shortest_status': 'FAIL', 'solve_cert': 'VALID', 'short_cert': None}
+[TIMEOUT ] D35             : target=35 mate_status=TIMEOUT shortest_status=TIMEOUT solve={'status': 'TIMEOUT', 'wall_ms': 60000.0} shortest={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 31, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': 'YES', 'strict_claim': 'strict_mate_exact', 'cert_status': 'VALID', 'proven_upper_bound': 31, 'cert_binding': 'OK'}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 0,
+  "UNKNOWN": 0,
+  "TIMEOUT": 1,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+[TIMEOUT ] D35             : target=35 mate_status=TIMEOUT shortest_status=PASS solve={'status': 'TIMEOUT', 'exit_code': 124, 'wall_ms': 60000.0, 'cert_status': None, 'proven_upper_bound': None, 'cert_binding': None, 'consistency_error': None} shortest={'status': 'PASS', 'exit_code': 0, 'verdict': 'MATE', 'reason': None, 'plies': 31, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': 'YES', 'strict_claim': 'strict_mate_exact', 'cert_status': 'VALID', 'proven_upper_bound': 31, 'cert_binding': 'OK', 'consistency_error': None}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 0,
+  "UNKNOWN": 0,
+  "TIMEOUT": 1,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+solve=TIMEOUT / shortest=PASS
+  BEFORE(7eed070): {'rc': 1, 'status': 'TIMEOUT', 'mate_status': 'TIMEOUT', 'shortest_status': 'TIMEOUT', 'solve_cert': None, 'short_cert': 'VALID'}
+  AFTER (fixed)  : {'rc': 1, 'status': 'TIMEOUT', 'mate_status': 'TIMEOUT', 'shortest_status': 'PASS', 'solve_cert': None, 'short_cert': 'VALID'}
+[FAIL    ] D35             : target=35 mate_status=FAIL shortest_status=FAIL solve={'status': 'FAIL', 'exit': 1} shortest={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 31, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': 'YES', 'strict_claim': 'strict_mate_exact', 'cert_status': 'VALID', 'proven_upper_bound': 31, 'cert_binding': 'OK'}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 1,
+  "UNKNOWN": 0,
+  "TIMEOUT": 0,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+[FAIL    ] D35             : target=35 mate_status=FAIL shortest_status=PASS solve={'status': 'FAIL', 'exit_code': 1, 'wall_ms': 10.0, 'cert_status': None, 'proven_upper_bound': None, 'cert_binding': None, 'consistency_error': None} shortest={'status': 'PASS', 'exit_code': 0, 'verdict': 'MATE', 'reason': None, 'plies': 31, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': 'YES', 'strict_claim': 'strict_mate_exact', 'cert_status': 'VALID', 'proven_upper_bound': 31, 'cert_binding': 'OK', 'consistency_error': None}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 1,
+  "UNKNOWN": 0,
+  "TIMEOUT": 0,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+solve=FAIL / shortest=PASS
+  BEFORE(7eed070): {'rc': 1, 'status': 'FAIL', 'mate_status': 'FAIL', 'shortest_status': 'FAIL', 'solve_cert': None, 'short_cert': 'VALID'}
+  AFTER (fixed)  : {'rc': 1, 'status': 'FAIL', 'mate_status': 'FAIL', 'shortest_status': 'PASS', 'solve_cert': None, 'short_cert': 'VALID'}
+[FAIL    ] D35             : target=35 mate_status=FAIL shortest_status=FAIL solve={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 31, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': None, 'strict_claim': 'strict_mate_upper_bound', 'cert_status': 'VALID', 'proven_upper_bound': 31, 'cert_binding': 'OK'} shortest={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 33, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': 'YES', 'strict_claim': 'strict_mate_exact', 'cert_status': 'VALID', 'proven_upper_bound': 33, 'cert_binding': 'OK'}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 1,
+  "UNKNOWN": 0,
+  "TIMEOUT": 0,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+[FAIL    ] D35             : target=35 mate_status=PASS shortest_status=FAIL solve={'status': 'PASS', 'exit_code': 0, 'verdict': 'MATE', 'reason': None, 'plies': 31, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': None, 'strict_claim': 'strict_mate_upper_bound', 'cert_status': 'VALID', 'proven_upper_bound': 31, 'cert_binding': 'OK', 'consistency_error': None} shortest={'status': 'FAIL', 'exit_code': 0, 'verdict': 'MATE', 'reason': None, 'plies': 33, 'nodes': 1, 'wall_ms': 1.0, 'shortest_flag': 'YES', 'strict_claim': 'strict_mate_exact', 'cert_status': 'VALID', 'proven_upper_bound': 33, 'cert_binding': 'OK', 'consistency_error': 'ply_consistency_violation: shortest_plies(33) > solve_plies(31)'}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 1,
+  "UNKNOWN": 0,
+  "TIMEOUT": 0,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+ply_violation (31 vs 33)
+  BEFORE(7eed070): {'rc': 1, 'status': 'FAIL', 'mate_status': 'FAIL', 'shortest_status': 'FAIL', 'solve_cert': 'VALID', 'short_cert': 'VALID'}
+  AFTER (fixed)  : {'rc': 1, 'status': 'FAIL', 'mate_status': 'PASS', 'shortest_status': 'FAIL', 'solve_cert': 'VALID', 'short_cert': 'VALID'}

@@ -1,0 +1,417 @@
+$ make CXX=clang++ pgo
+clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Isrc -fprofile-instr-generate=kagero_%p.profraw -o kagero_tsume.profgen src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp
+LLVM_PROFILE_FILE="kagero_%p.profraw" ./kagero_tsume.profgen --bench > /dev/null
+xcrun llvm-profdata merge -output=kagero.profdata kagero_*.profraw
+clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Wno-profile-instr-unprofiled -Isrc -fprofile-instr-use=kagero.profdata -o kagero_tsume src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp
+rm -f kagero_tsume.profgen kagero_*.profraw kagero.profdata
+
+[exit=0 elapsed_ms=23323.5]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/kagero_tsume --self-test
+=== Kagero-Tsume v0.6.3 (M2 NEON + #222 Nominal + REQ-003 Eval) Self-Test & Benchmark ===
+[PASS] T01_1ply_atamakin          MATE    plies=1  ver=OK nodes=1      ms=0.14    ▲２二金打
+[PASS] T02_uchifuzume_illegal     NO_MATE plies=0  ver=-- nodes=31     ms=0.12  
+[PASS] T03_tsukifuzume_legal      MATE    plies=1  ver=OK nodes=1      ms=0.01    ▲２二歩成
+[PASS] T04_1ply_double_check      MATE    plies=1  ver=OK nodes=1      ms=0.01    ▲１二角成
+[PASS] T05_3ply_sacrifice         MATE    plies=3  ver=OK nodes=6      ms=9.26    ▲１二金打 △同銀 ▲２二金打
+[PASS] T06_3ply_rook_battery      MATE    plies=3  ver=OK nodes=51     ms=3.88    ▲２二金打 △同銀 ▲同銀成
+[PASS] T07_3ply_avoid_uchifuzume  MATE    plies=3  ver=OK nodes=54     ms=2.38    ▲２二飛打 △３一玉 ▲３二飛成
+[PASS] T08_5ply_knight_gold       MATE    plies=5  ver=OK nodes=291    ms=2.71    ▲２一金打 △同玉 ▲３三桂打 △１一玉 ▲２一金打
+[PASS] T09_5ply_pin_mate          MATE    plies=5  ver=OK nodes=27     ms=2.13    ▲２二歩成 △同玉 ▲２三金打 △２一玉 ▲２二金打
+[PASS] T10_7ply_silver_recap      MATE    plies=7  ver=OK nodes=385    ms=2.54    ▲２二金打 △同銀 ▲同歩成 △同玉 ▲２三銀打 △２一玉 ▲２二金打
+[PASS] T11_9ply_rook_gold         MATE    plies=9  ver=OK nodes=3203   ms=6.54    ▲１二金打 △同金 ▲同歩成 △同玉 ▲１四飛打 △２三玉 ▲２四金打 △２二玉 ▲３二金打
+[PASS] T12_no_mate_open_king      NO_MATE plies=0  ver=-- nodes=18     ms=0.02  
+[PASS] T13_perpetual_loop         NO_MATE plies=0  ver=-- nodes=1127   ms=1.11  
+[PASS] T14_9ply_rook_sacrifice    MATE    plies=9  ver=OK nodes=643    ms=2.87    ▲１二金打 △同金 ▲同歩成 △同銀 ▲同飛成 △同玉 ▲１三金打 △１一玉 ▲１二金打
+[PASS] T15_11ply_rook_gold        MATE    plies=11 ver=OK nodes=6731   ms=8.52    ▲１二金打 △同金 ▲同歩成 △同玉 ▲１四飛打 △２三玉 ▲２四金打 △２二玉 ▲２三金打 △３一玉 ▲３二歩成
+[PASS] T16_no_mate_with_gold      NO_MATE plies=0  ver=-- nodes=6344   ms=4.56  
+[PASS] T17_distant_m1_ph_1T       NO_MATE plies=3  ver=OK nodes=75     ms=0.06  
+[PASS] T18_distant_m1_ph_4T       NO_MATE plies=3  ver=OK nodes=202    ms=0.26  
+[PASS] T19_bdom_distant_m1_1T     NO_MATE plies=3  ver=OK
+[PASS] T20_bdom_distant_m1_4T     NO_MATE plies=3  ver=OK
+[PASS] T21_nominal_3to1_1T        MATE    plies=1  ver=OK
+[PASS] T22_nominal_3to1_4T        MATE    plies=1  ver=OK
+[PASS] T23_staged_inter_only_1T   MATE    plies=3  ver=OK
+[PASS] T24_staged_inter_only_4T   MATE    plies=3  ver=OK
+[PASS] T25_staged_inter_refute_1T NO_MATE plies=0  ver=OK
+[PASS] T26_staged_inter_refute_4T NO_MATE plies=0  ver=OK
+[PASS] T27_instant_mudaai_sh_1T   MATE    plies=3  ver=OK
+[PASS] T28_instant_mudaai_sh_4T   MATE    plies=3  ver=OK
+[PASS] T29_split_tt_pressure_1T   MATE    plies=9  ver=OK
+[PASS] T30_split_tt_pressure_4T   MATE    plies=9  ver=OK
+[PASS] T31_sakui_hendo_1T         MATE    plies=3  ver=OK
+[PASS] T32_sakui_hendo_4T         MATE    plies=3  ver=OK
+[PASS] T33_bounded_staged_1T      MATE    plies=11 ver=OK
+[PASS] T34_bounded_staged_4T      MATE    plies=11 ver=OK
+[PASS] T35_nominal_used_inter_1T  MATE    plies=5  ver=OK
+[PASS] T36_nominal_used_inter_4T  MATE    plies=5  ver=OK
+[PASS] T37_pv_minimax_anc_1T      MATE    plies=5  ver=OK
+[PASS] T38_pv_minimax_anc_4T      MATE    plies=5  ver=OK
+[PASS] T39_depth_limit_unk_1T     UNKNOWN reason=depth_limit
+[PASS] T40_depth_limit_unk_4T     UNKNOWN reason=depth_limit
+[PASS] T41_indep_proof_no_tt_pol  PASS   
+[PASS] T42_budget_time_stop_1T    PASS   
+[PASS] T43_budget_time_stop_4T    PASS   
+[PASS] T44_verify_fail_downgrade  UNKNOWN reason=verification_failed
+[PASS] T45_stage2_abort_keep_mate MATE    claim=strict_mate_upper_bound
+[PASS] T46_uniqueness_unknown_br  PASS   
+[PASS] T47_movelist_cap_spill     PASS    checks=54 spill=605
+[PASS] T48_bounded_ply0_hand_1T   PASS   
+[PASS] T49_bounded_ply0_hand_4T   PASS   
+[PASS] T50_sfen_strict_valid      PASS   
+[PASS] T51_usi_state_stop_life    PASS   
+[PASS] T52_4path_parity_stack     PASS   
+Summary: 52/52 passed | total_nodes=18914 tt_hits=12867 mudaai_skips=159 tca_bumps=123 total_time=46.81ms (404037 nps)
+
+[exit=0 elapsed_ms=383.6]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests -fprofile-instr-generate=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2a_%p.profraw /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2a.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2a
+
+[exit=0 elapsed_ms=6405.8]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2a
+test_phase2a: ALL PASSED
+[TEST_SUMMARY] suite=test_phase2a build_mode=PLAIN assertions_checked=179
+
+[exit=0 elapsed_ms=233.2]
+
+$ xcrun llvm-profdata merge -output /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2a.profdata /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2a_66499.profraw
+
+[exit=0 elapsed_ms=22.5]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Wno-profile-instr-unprofiled -fprofile-instr-use=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2a.profdata -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2a.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2a
+
+[exit=0 elapsed_ms=6639.6]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2a
+test_phase2a: ALL PASSED
+[TEST_SUMMARY] suite=test_phase2a build_mode=PLAIN assertions_checked=179
+
+[exit=0 elapsed_ms=194.0]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests -fprofile-instr-generate=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2b_%p.profraw /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2b.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2b
+
+[exit=0 elapsed_ms=6609.9]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2b
+adversarial_dataset_65: 65/65 PASSED
+native_direct_10: 10/10 PASSED
+json_resource_limits: 5/5 PASSED
+oracle_differential_moves: 10/10 PASSED
+test_phase2b: ALL PASSED
+[TEST_SUMMARY] suite=test_phase2b build_mode=PLAIN assertions_checked=237
+
+[exit=0 elapsed_ms=267.4]
+
+$ xcrun llvm-profdata merge -output /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2b.profdata /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2b_66521.profraw
+
+[exit=0 elapsed_ms=10.1]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Wno-profile-instr-unprofiled -fprofile-instr-use=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2b.profdata -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2b.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2b
+
+[exit=0 elapsed_ms=6833.0]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2b
+adversarial_dataset_65: 65/65 PASSED
+native_direct_10: 10/10 PASSED
+json_resource_limits: 5/5 PASSED
+oracle_differential_moves: 10/10 PASSED
+test_phase2b: ALL PASSED
+[TEST_SUMMARY] suite=test_phase2b build_mode=PLAIN assertions_checked=237
+
+[exit=0 elapsed_ms=220.7]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests -fprofile-instr-generate=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2c_%p.profraw /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2c.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2c
+
+[exit=0 elapsed_ms=11681.6]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2c
+=== Stage 2C E2E & Adverse Condition Tests ===
+[PASS] E2E_MATE_1ply (nodes=2 plies=1)
+[PASS] E2E_MATE_3ply (nodes=16 plies=3)
+[PASS] E2E_MATE_5ply (nodes=16 plies=3)
+[PASS] E2E_MATE_9ply (nodes=28 plies=11)
+[PASS] E2E_VALUE_UPPER_BOUND_valid
+[PASS] E2E_VALUE_UPPER_BOUND_too_tight_fails_closed
+[PASS] Boundary_NO_MATE_unimplemented_in_Stage2C
+[PASS] Boundary_VALUE_LOWER_BOUND_unimplemented_in_Stage2C
+[PASS] Adverse_TT_hand_ge_exact_state_reconstruction
+[PASS] Adverse_hand_ge_strict_hint_fails_closed_no_REPETITION
+[PASS] Adverse_initial_history_moves_ContractB_valid
+[PASS] Adverse_initial_history_revisit_rejected
+[PASS] PAR-01_to_06_1T_2T_4T_8T (24 runs)
+[PASS] T42_100_consecutive_aborts_never_VALID
+[PASS] Adverse_force_deadline_expired
+[PASS] Adverse_node_limit
+[PASS] Adverse_VerifyBudget_max_verify_nodes_overrun
+[PASS] Adverse_ProofStore_save_failure_never_VALID
+[PASS] FMT-2C-01_certificate_to_json_fail_closed
+[PASS] S2C-ADV-01_single_king_with_attacker_king
+[PASS] S2C-ADV-02_single_king_no_defender_king
+[PASS] S2C-ADV-03_initial_nifu
+[PASS] S2C-ADV-04_dead_end_pawn
+[PASS] S2C-ADV-05_piece_conservation_overflow
+[PASS] S2C-ADV-06_defender_already_in_check
+[PASS] S2C-ADV-07_dual_king_missing_attacker_king
+Summary: PASS=26 FAIL=0
+[TEST_SUMMARY] suite=test_phase2c build_mode=PLAIN assertions_checked=44 pass=26 fail=0
+
+[exit=0 elapsed_ms=360.2]
+
+$ xcrun llvm-profdata merge -output /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2c.profdata /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2c_66571.profraw
+
+[exit=0 elapsed_ms=10.4]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Wno-profile-instr-unprofiled -fprofile-instr-use=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2c.profdata -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2c.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2c
+
+[exit=0 elapsed_ms=10855.1]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2c
+=== Stage 2C E2E & Adverse Condition Tests ===
+[PASS] E2E_MATE_1ply (nodes=2 plies=1)
+[PASS] E2E_MATE_3ply (nodes=16 plies=3)
+[PASS] E2E_MATE_5ply (nodes=16 plies=3)
+[PASS] E2E_MATE_9ply (nodes=28 plies=11)
+[PASS] E2E_VALUE_UPPER_BOUND_valid
+[PASS] E2E_VALUE_UPPER_BOUND_too_tight_fails_closed
+[PASS] Boundary_NO_MATE_unimplemented_in_Stage2C
+[PASS] Boundary_VALUE_LOWER_BOUND_unimplemented_in_Stage2C
+[PASS] Adverse_TT_hand_ge_exact_state_reconstruction
+[PASS] Adverse_hand_ge_strict_hint_fails_closed_no_REPETITION
+[PASS] Adverse_initial_history_moves_ContractB_valid
+[PASS] Adverse_initial_history_revisit_rejected
+[PASS] PAR-01_to_06_1T_2T_4T_8T (24 runs)
+[PASS] T42_100_consecutive_aborts_never_VALID
+[PASS] Adverse_force_deadline_expired
+[PASS] Adverse_node_limit
+[PASS] Adverse_VerifyBudget_max_verify_nodes_overrun
+[PASS] Adverse_ProofStore_save_failure_never_VALID
+[PASS] FMT-2C-01_certificate_to_json_fail_closed
+[PASS] S2C-ADV-01_single_king_with_attacker_king
+[PASS] S2C-ADV-02_single_king_no_defender_king
+[PASS] S2C-ADV-03_initial_nifu
+[PASS] S2C-ADV-04_dead_end_pawn
+[PASS] S2C-ADV-05_piece_conservation_overflow
+[PASS] S2C-ADV-06_defender_already_in_check
+[PASS] S2C-ADV-07_dual_king_missing_attacker_king
+Summary: PASS=26 FAIL=0
+[TEST_SUMMARY] suite=test_phase2c build_mode=PLAIN assertions_checked=44 pass=26 fail=0
+
+[exit=0 elapsed_ms=291.3]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests -fprofile-instr-generate=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2d_%p.profraw /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2d.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2d
+
+[exit=0 elapsed_ms=11683.4]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2d
+=== Stage 2D Lower-Bound & Shortest-Mate Integration Tests ===
+[PASS] 1ply_illegal_LB_1_rejected
+[PASS] 1ply_illegal_LB_2_rejected
+[PASS] 1ply_valid_LB_0_verified
+[PASS] Mutant_BOUND_EXHAUSTED_on_mated_terminal_rejected (INVALID_TERMINAL)
+[PASS] Shortest_1ply (ub_nodes=2 lb_nodes=1 plies=1)
+[PASS] Shortest_3ply (ub_nodes=16 lb_nodes=7 plies=3)
+[PASS] Shortest_5ply (ub_nodes=10 lb_nodes=66 plies=5)
+[PASS] Shortest_7ply (ub_nodes=12 lb_nodes=195 plies=7)
+[PASS] Shortest_9ply (ub_nodes=15 lb_nodes=244 plies=9)
+[PASS] Shortest_11ply (ub_nodes=28 lb_nodes=15197 plies=11)
+[PASS] Boundary_UB_d_vs_d_plus_2_vs_d_minus_2
+[PASS] Boundary_LB_d_minus_1_valid_and_d_d_plus_1_rejected
+[PASS] Integration_outcomes_certified_gap_ub_only_lb_only
+[PASS] Mutant_missing_attacker_check_rejected
+[PASS] Mutant_illegal_defender_refutation_rejected
+[PASS] Mutant_fake_REPETITION_rejected (PATH_DEPENDENT_SHARING)
+[PASS] Mutant_DAG_cycle_rejected (STATE_MISMATCH)
+[PASS] Genuine_REPETITION_in_LB_valid (nodes=121)
+[PASS] Mutant_shared_path_dependent_node_rejected (PATH_DEPENDENT_SHARING)
+[PASS] Cross_position_composition_rejected
+[PASS] Cross_history_composition_rejected
+[PASS] Cross_attacker_composition_rejected
+[PASS] Cross_ruleset_composition_rejected
+[PASS] Integer_overflow_INF_bound_rejected (MALFORMED_HEADER_OR_SFEN)
+[PASS] JSON_roundtrip_VALUE_LOWER_BOUND_valid
+[PASS] JSON_mutant_overflow_bound_rejected
+[PASS] Adverse_external_stop_downgrades_to_UNKNOWN
+[PASS] Adverse_extract_budget_overrun_not_certified
+[PASS] Adverse_verify_budget_overrun_not_certified
+[PASS] Adverse_ProofStore_save_failure_never_VALID
+[PASS] Parallel_1T_2T_4T_8T_shortest_certified (20 runs)
+[PASS] RULING05_classify_shortest_bounds_23_cases
+[PASS] DISC-2D-01_ub3_lb1_certified
+[PASS] DISC-2D-02_ub3_lb2_certified
+[PASS] DISC-2D-03_ub3_lb0_gap
+[PASS] DISC-2D-04_ub1_lb0_certified
+[PASS] RULING06_NO_MATE_alone_LB_ONLY_infinite
+[PASS] MC01_monotonicity_tightening_ub
+[PASS] MC02_monotonicity_raising_lb
+[PASS] MC03_even_ub_never_certified
+[PASS] MC04_lb_eq_ub_rejected
+[PASS] MC05_lb_infinite_rejected
+[PASS] MC06_max_finite_no_overflow
+[PASS] MC07_integrate_mate_and_lb
+[PASS] MC08_wrong_certificate_kind_rejected
+[PASS] MC09_lb_with_no_checks_gives_lb_only_infinite
+[PASS] MC10_integrate_both_nullopt_rejected
+[PASS] RULING06_LB_strict_hint_only_fails_closed
+Summary: PASS=48 FAIL=0
+[TEST_SUMMARY] suite=test_phase2d build_mode=PLAIN assertions_checked=81 pass=48 fail=0
+
+[exit=0 elapsed_ms=740.4]
+
+$ xcrun llvm-profdata merge -output /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2d.profdata /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2d_66601.profraw
+
+[exit=0 elapsed_ms=11.7]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Wno-profile-instr-unprofiled -fprofile-instr-use=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2d.profdata -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2d.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2d
+
+[exit=0 elapsed_ms=10943.7]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2d
+=== Stage 2D Lower-Bound & Shortest-Mate Integration Tests ===
+[PASS] 1ply_illegal_LB_1_rejected
+[PASS] 1ply_illegal_LB_2_rejected
+[PASS] 1ply_valid_LB_0_verified
+[PASS] Mutant_BOUND_EXHAUSTED_on_mated_terminal_rejected (INVALID_TERMINAL)
+[PASS] Shortest_1ply (ub_nodes=2 lb_nodes=1 plies=1)
+[PASS] Shortest_3ply (ub_nodes=16 lb_nodes=7 plies=3)
+[PASS] Shortest_5ply (ub_nodes=10 lb_nodes=66 plies=5)
+[PASS] Shortest_7ply (ub_nodes=12 lb_nodes=195 plies=7)
+[PASS] Shortest_9ply (ub_nodes=15 lb_nodes=244 plies=9)
+[PASS] Shortest_11ply (ub_nodes=28 lb_nodes=15197 plies=11)
+[PASS] Boundary_UB_d_vs_d_plus_2_vs_d_minus_2
+[PASS] Boundary_LB_d_minus_1_valid_and_d_d_plus_1_rejected
+[PASS] Integration_outcomes_certified_gap_ub_only_lb_only
+[PASS] Mutant_missing_attacker_check_rejected
+[PASS] Mutant_illegal_defender_refutation_rejected
+[PASS] Mutant_fake_REPETITION_rejected (PATH_DEPENDENT_SHARING)
+[PASS] Mutant_DAG_cycle_rejected (STATE_MISMATCH)
+[PASS] Genuine_REPETITION_in_LB_valid (nodes=121)
+[PASS] Mutant_shared_path_dependent_node_rejected (PATH_DEPENDENT_SHARING)
+[PASS] Cross_position_composition_rejected
+[PASS] Cross_history_composition_rejected
+[PASS] Cross_attacker_composition_rejected
+[PASS] Cross_ruleset_composition_rejected
+[PASS] Integer_overflow_INF_bound_rejected (MALFORMED_HEADER_OR_SFEN)
+[PASS] JSON_roundtrip_VALUE_LOWER_BOUND_valid
+[PASS] JSON_mutant_overflow_bound_rejected
+[PASS] Adverse_external_stop_downgrades_to_UNKNOWN
+[PASS] Adverse_extract_budget_overrun_not_certified
+[PASS] Adverse_verify_budget_overrun_not_certified
+[PASS] Adverse_ProofStore_save_failure_never_VALID
+[PASS] Parallel_1T_2T_4T_8T_shortest_certified (20 runs)
+[PASS] RULING05_classify_shortest_bounds_23_cases
+[PASS] DISC-2D-01_ub3_lb1_certified
+[PASS] DISC-2D-02_ub3_lb2_certified
+[PASS] DISC-2D-03_ub3_lb0_gap
+[PASS] DISC-2D-04_ub1_lb0_certified
+[PASS] RULING06_NO_MATE_alone_LB_ONLY_infinite
+[PASS] MC01_monotonicity_tightening_ub
+[PASS] MC02_monotonicity_raising_lb
+[PASS] MC03_even_ub_never_certified
+[PASS] MC04_lb_eq_ub_rejected
+[PASS] MC05_lb_infinite_rejected
+[PASS] MC06_max_finite_no_overflow
+[PASS] MC07_integrate_mate_and_lb
+[PASS] MC08_wrong_certificate_kind_rejected
+[PASS] MC09_lb_with_no_checks_gives_lb_only_infinite
+[PASS] MC10_integrate_both_nullopt_rejected
+[PASS] RULING06_LB_strict_hint_only_fails_closed
+Summary: PASS=48 FAIL=0
+[TEST_SUMMARY] suite=test_phase2d build_mode=PLAIN assertions_checked=81 pass=48 fail=0
+
+[exit=0 elapsed_ms=582.2]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests -fprofile-instr-generate=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2e_%p.profraw /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2e.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2e
+
+[exit=0 elapsed_ms=11156.8]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2e
+=== Stage 2E Unbounded NO_MATE Certificate Tests ===
+[PASS] E2E_NM_uchifuzume (nodes=25 edges=24)
+[PASS] E2E_NM_open_king (nodes=11 edges=10)
+[PASS] E2E_NM_perpetual (nodes=1679 edges=4640)
+[PASS] E2E_NM_with_gold (nodes=1264 edges=1658)
+[PASS] Separation_finite_LB_valid_never_promoted_to_NO_MATE
+[PASS] Adverse_external_stop_never_NO_MATE
+[PASS] Adverse_deadline_expired_never_NO_MATE
+[PASS] Adverse_node_limit_never_NO_MATE
+[PASS] Adverse_depth_limit_never_NO_MATE
+[PASS] Adverse_extract_budget_overrun_never_VALID
+[PASS] Adverse_verify_budget_overrun_never_VALID
+[PASS] Adverse_ProofStore_save_failure_never_VALID
+[PASS] Mutant_BOUND_EXHAUSTED_in_NOMATE_rejected
+[PASS] Mutant_missing_attacker_check_rejected
+[PASS] Mutant_illegal_defender_refutation_rejected (STATE_MISMATCH)
+[PASS] Mutant_corrupted_cycle_edge_rejected (STATE_MISMATCH)
+[PASS] Mutant_unreachable_node_rejected
+[PASS] Mutant_nonempty_history_in_NOMATE_rejected
+[PASS] Parallel_1T_2T_4T_8T_NOMATE_valid (16 runs)
+[PASS] SatBound_threshold_and_overflow_boundaries
+[PASS] RULING06_NoMate_BUDGET_EXHAUSTED
+[PASS] RULING06_NoMate_strict_hint_only_fails_closed
+Summary: PASS=22 FAIL=0
+[TEST_SUMMARY] suite=test_phase2e build_mode=PLAIN assertions_checked=36 pass=22 fail=0
+
+[exit=0 elapsed_ms=380.8]
+
+$ xcrun llvm-profdata merge -output /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2e.profdata /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2e_66633.profraw
+
+[exit=0 elapsed_ms=10.1]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Wno-profile-instr-unprofiled -fprofile-instr-use=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2e.profdata -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2e.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2e
+
+[exit=0 elapsed_ms=10623.0]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2e
+=== Stage 2E Unbounded NO_MATE Certificate Tests ===
+[PASS] E2E_NM_uchifuzume (nodes=25 edges=24)
+[PASS] E2E_NM_open_king (nodes=11 edges=10)
+[PASS] E2E_NM_perpetual (nodes=1679 edges=4640)
+[PASS] E2E_NM_with_gold (nodes=1264 edges=1658)
+[PASS] Separation_finite_LB_valid_never_promoted_to_NO_MATE
+[PASS] Adverse_external_stop_never_NO_MATE
+[PASS] Adverse_deadline_expired_never_NO_MATE
+[PASS] Adverse_node_limit_never_NO_MATE
+[PASS] Adverse_depth_limit_never_NO_MATE
+[PASS] Adverse_extract_budget_overrun_never_VALID
+[PASS] Adverse_verify_budget_overrun_never_VALID
+[PASS] Adverse_ProofStore_save_failure_never_VALID
+[PASS] Mutant_BOUND_EXHAUSTED_in_NOMATE_rejected
+[PASS] Mutant_missing_attacker_check_rejected
+[PASS] Mutant_illegal_defender_refutation_rejected (STATE_MISMATCH)
+[PASS] Mutant_corrupted_cycle_edge_rejected (STATE_MISMATCH)
+[PASS] Mutant_unreachable_node_rejected
+[PASS] Mutant_nonempty_history_in_NOMATE_rejected
+[PASS] Parallel_1T_2T_4T_8T_NOMATE_valid (16 runs)
+[PASS] SatBound_threshold_and_overflow_boundaries
+[PASS] RULING06_NoMate_BUDGET_EXHAUSTED
+[PASS] RULING06_NoMate_strict_hint_only_fails_closed
+Summary: PASS=22 FAIL=0
+[TEST_SUMMARY] suite=test_phase2e build_mode=PLAIN assertions_checked=36 pass=22 fail=0
+
+[exit=0 elapsed_ms=307.8]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests -fprofile-instr-generate=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2f_%p.profraw /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2f.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2f
+
+[exit=0 elapsed_ms=11373.5]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_profgen_2f
+test_phase2f: PASS=51 FAIL=0
+[TEST_SUMMARY] suite=test_phase2f build_mode=PLAIN assertions_checked=51 pass=51 fail=0
+
+[exit=0 elapsed_ms=268.8]
+
+$ xcrun llvm-profdata merge -output /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2f.profdata /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2f_66658.profraw
+
+[exit=0 elapsed_ms=11.0]
+
+$ clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Wno-profile-instr-unprofiled -fprofile-instr-use=/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/pgo_2f.profdata -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/tests/test_phase2f.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/pgo_build/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2f
+
+[exit=0 elapsed_ms=10874.4]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/pgo_use_2f
+test_phase2f: PASS=51 FAIL=0
+[TEST_SUMMARY] suite=test_phase2f build_mode=PLAIN assertions_checked=51 pass=51 fail=0
+
+[exit=0 elapsed_ms=252.0]
+

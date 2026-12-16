@@ -1,0 +1,70 @@
+$ clang++ -std=c++20 -Wall -Wextra -Werror -pthread -O2 -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/tests /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/tools/stage_c/probe_c03_ghi_and_verify.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/bin/c03_probe_plain
+
+[exit=0 elapsed_ms=11045.5]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/bin/c03_probe_plain
+=== C-03 Deep Algorithm & Boundary Probe ===
+[POS] sfen="7lk/9/8G/9/9/9/9/9/9 b G 1" | vp=true: verdict=0 verified=1 plies=1 claim="strict_mate_exact" cert=VALID | vp=false(no_cert): verdict=0 verified=0 pv_len=1 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1" | vp=true: verdict=0 verified=1 plies=3 claim="strict_mate_exact" cert=VALID | vp=false(no_cert): verdict=0 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="7lk/7n1/7R1/6B2/9/9/9/9/9 b - 1" | vp=true: verdict=0 verified=1 plies=3 claim="strict_mate_exact" cert=VALID | vp=false(no_cert): verdict=0 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="7nk/6pg1/5PPPP/9/9/9/9/9/9 b R2G 1" | vp=true: verdict=0 verified=1 plies=11 claim="strict_mate_exact" cert=VALID | vp=false(no_cert): verdict=0 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="7lk/9/7R1/9/9/9/9/9/9 b G 1" | vp=true: verdict=1 verified=0 plies=0 claim="unknown" cert=UNKNOWN | vp=false(no_cert): verdict=1 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="8k/9/7P1/9/9/9/9/9/9 b R 1" | vp=true: verdict=1 verified=0 plies=0 claim="unknown" cert=UNKNOWN | vp=false(no_cert): verdict=1 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[P2_01_UNKNOWN] case=invalid_side_w verdict=2 verified=0 claim="unknown"
+[P2_01_UNKNOWN] case=pre_external_stop verdict=2 verified=0 claim="unknown"
+[P2_01_UNKNOWN] case=force_deadline verdict=2 verified=0 claim="unknown"
+[P2_01_UNKNOWN] case=node_limit_non_m1 verdict=2 verified=0 claim="unknown"
+[P2_01_UNKNOWN] case=depth_limit_3ply verdict=2 verified=0 claim="unknown"
+[VP_FALSE_SHORTEST_GUARD] verdict=2 verified=0 reason=verification_failed strict_claim="unknown" ub_status=UNKNOWN/UNSUPPORTED_PROFILE lb_status=UNKNOWN shortest_status=UNDETERMINED_VERIFICATION_FAILED
+[POISON_DOWNGRADE] vp=true downgraded_to_UNKNOWN=YES
+[BUDGET_EXTRACT] ub=UNKNOWN/VERIFY_NODE_LIMIT lb=UNKNOWN shortest=UNDETERMINED_VERIFICATION_FAILED
+[BUDGET_VERIFY] status=UNKNOWN/VERIFY_NODE_LIMIT
+[EXT_STOP] verdict=2 status=UNKNOWN/NONE
+[STRICT_HINT_MATE] status=FAILED/VERIFY_NODE_LIMIT
+[SAVE_FAIL] status=UNKNOWN/VERIFY_EXTERNAL_STOP saved=0
+[VALID_1PLY_CERT] status=VALID
+[PROOF_DEADLINE_EXCEEDED] sfen="7lk/9/8G/9/9/9/9/9/9 b G 1" verdict=0 verified=1 ub=UNKNOWN/VERIFY_TIME_LIMIT lb=UNKNOWN shortest=UNDETERMINED_VERIFICATION_FAILED has_cert=0 saved=0
+[PROOF_DEADLINE_EXCEEDED] sfen="7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1" verdict=0 verified=1 ub=UNKNOWN/VERIFY_TIME_LIMIT lb=UNKNOWN shortest=UNDETERMINED_VERIFICATION_FAILED has_cert=0 saved=0
+[NO_MATE_CERT_VALID] verdict=1 status=VALID has_cert=1
+[NO_MATE_DEADLINE_EXCEEDED] verdict=1 status=UNKNOWN/VERIFY_TIME_LIMIT has_cert=0 saved=0
+[HIST_PAIR] P1_mate=(fresh VALID, reused VALID, histA=VALID, histB=VALID) | Q1_rep=(histA=VALID/NONE, histB=INVALID/INVALID_TERMINAL)
+probe_c03_ghi_and_verify: ALL PASSED
+[TEST_SUMMARY] suite=probe_c03_ghi_and_verify build_mode=PLAIN assertions_checked=164
+
+[exit=0 elapsed_ms=280.5]
+
+$ clang++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src -I/var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/tests /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/tools/stage_c/probe_c03_ghi_and_verify.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/cert_json.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/extractor_lb.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/extractor_mate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/extractor_nomate.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/mudaai_certifier.cpp /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/kt/src/proof/verifier.cpp -o /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/bin/c03_probe_asan_ubsan
+
+[exit=0 elapsed_ms=23517.0]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-rfinqgme/bin/c03_probe_asan_ubsan
+=== C-03 Deep Algorithm & Boundary Probe ===
+[POS] sfen="7lk/9/8G/9/9/9/9/9/9 b G 1" | vp=true: verdict=0 verified=1 plies=1 claim="strict_mate_exact" cert=VALID | vp=false(no_cert): verdict=0 verified=0 pv_len=1 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1" | vp=true: verdict=0 verified=1 plies=3 claim="strict_mate_exact" cert=VALID | vp=false(no_cert): verdict=0 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="7lk/7n1/7R1/6B2/9/9/9/9/9 b - 1" | vp=true: verdict=0 verified=1 plies=3 claim="strict_mate_exact" cert=VALID | vp=false(no_cert): verdict=0 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="7nk/6pg1/5PPPP/9/9/9/9/9/9 b R2G 1" | vp=true: verdict=0 verified=1 plies=11 claim="strict_mate_exact" cert=VALID | vp=false(no_cert): verdict=0 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="7lk/9/7R1/9/9/9/9/9/9 b G 1" | vp=true: verdict=1 verified=0 plies=0 claim="unknown" cert=UNKNOWN | vp=false(no_cert): verdict=1 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[POS] sfen="8k/9/7P1/9/9/9/9/9/9 b R 1" | vp=true: verdict=1 verified=0 plies=0 claim="unknown" cert=UNKNOWN | vp=false(no_cert): verdict=1 verified=0 pv_len=0 plies=0 claim="unverified_search_only" | vp=false+cert: verdict=2 reason=verification_failed status=UNKNOWN/UNSUPPORTED_PROFILE
+[P2_01_UNKNOWN] case=invalid_side_w verdict=2 verified=0 claim="unknown"
+[P2_01_UNKNOWN] case=pre_external_stop verdict=2 verified=0 claim="unknown"
+[P2_01_UNKNOWN] case=force_deadline verdict=2 verified=0 claim="unknown"
+[P2_01_UNKNOWN] case=node_limit_non_m1 verdict=2 verified=0 claim="unknown"
+[P2_01_UNKNOWN] case=depth_limit_3ply verdict=2 verified=0 claim="unknown"
+[VP_FALSE_SHORTEST_GUARD] verdict=2 verified=0 reason=verification_failed strict_claim="unknown" ub_status=UNKNOWN/UNSUPPORTED_PROFILE lb_status=UNKNOWN shortest_status=UNDETERMINED_VERIFICATION_FAILED
+[POISON_DOWNGRADE] vp=true downgraded_to_UNKNOWN=YES
+[BUDGET_EXTRACT] ub=UNKNOWN/VERIFY_NODE_LIMIT lb=UNKNOWN shortest=UNDETERMINED_VERIFICATION_FAILED
+[BUDGET_VERIFY] status=UNKNOWN/VERIFY_NODE_LIMIT
+[EXT_STOP] verdict=2 status=UNKNOWN/NONE
+[STRICT_HINT_MATE] status=FAILED/VERIFY_NODE_LIMIT
+[SAVE_FAIL] status=UNKNOWN/VERIFY_EXTERNAL_STOP saved=0
+[VALID_1PLY_CERT] status=VALID
+[PROOF_DEADLINE_EXCEEDED] sfen="7lk/9/8G/9/9/9/9/9/9 b G 1" verdict=0 verified=1 ub=UNKNOWN/VERIFY_TIME_LIMIT lb=UNKNOWN shortest=UNDETERMINED_VERIFICATION_FAILED has_cert=0 saved=0
+[PROOF_DEADLINE_EXCEEDED] sfen="7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1" verdict=0 verified=1 ub=UNKNOWN/VERIFY_TIME_LIMIT lb=UNKNOWN shortest=UNDETERMINED_VERIFICATION_FAILED has_cert=0 saved=0
+[NO_MATE_CERT_VALID] verdict=1 status=VALID has_cert=1
+[NO_MATE_DEADLINE_EXCEEDED] verdict=1 status=UNKNOWN/VERIFY_TIME_LIMIT has_cert=0 saved=0
+[HIST_PAIR] P1_mate=(fresh VALID, reused VALID, histA=VALID, histB=VALID) | Q1_rep=(histA=VALID/NONE, histB=INVALID/INVALID_TERMINAL)
+probe_c03_ghi_and_verify: ALL PASSED
+[TEST_SUMMARY] suite=probe_c03_ghi_and_verify build_mode=PLAIN assertions_checked=164
+
+[exit=0 elapsed_ms=616.9]
+

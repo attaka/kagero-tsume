@@ -3040,6 +3040,7 @@ public:
         int surplus_count = 0;
         uint64_t bloom_lo = 0;
         uint64_t bloom_hi = 0;
+        bool reusable = true;
     };
 
     struct BoundedMemoEntry {
@@ -5006,17 +5007,34 @@ private:
                             std::unordered_map<ExactVerifyKey, int, ExactVerifyKeyHash>& fail_memo,
                             std::vector<ExactVerifyKey>& active,
                             uint64_t& out_blo, uint64_t& out_bhi) const {
+        bool unstable = false;
+        return verify_rec_impl(pos, depth, max_plies, memo, fail_memo, active, out_blo, out_bhi, unstable);
+    }
+
+    VerifyResult verify_rec_impl(Position& pos, int depth, int max_plies,
+                                 std::unordered_map<ExactVerifyKey, VerifyMemoEntry, ExactVerifyKeyHash>& memo,
+                                 std::unordered_map<ExactVerifyKey, int, ExactVerifyKeyHash>& fail_memo,
+                                 std::vector<ExactVerifyKey>& active,
+                                 uint64_t& out_blo, uint64_t& out_bhi,
+                                 bool& out_unstable) const {
+        out_unstable = false;
         if (depth > max_plies) return {false, 0, {}, 0};
         {
             AbortReason r = AbortReason::NONE;
-            if (check_time_or_stop(r)) return {false, 0, {}, 0};
+            if (check_time_or_stop(r)) {
+                out_unstable = true;
+                return {false, 0, {}, 0};
+            }
         }
         ExactVerifyKey ekey = make_verify_key(pos);
         for (const auto& a : active) {
-            if (a == ekey) return {false, 0, {}, 0};
+            if (a == ekey) {
+                out_unstable = true;
+                return {false, 0, {}, 0};
+            }
         }
         auto it = memo.find(ekey);
-        if (it != memo.end()) {
+        if (it != memo.end() && it->second.reusable) {
             if (depth + it->second.plies > max_plies) return {false, 0, {}, 0};
             if (!bloom_may_intersect(it->second.bloom_lo, it->second.bloom_hi, active)) {
                 out_blo = it->second.bloom_lo;
@@ -5047,6 +5065,7 @@ private:
             int best_surplus = 999;
             Move best_move = Move::none();
             uint64_t best_blo = 0, best_bhi = 0;
+            bool any_unstable = false;
 
             auto lr = tt_.probe_proven(pos.board_hash, pos.hand[BLACK]);
             Move hinted = Move::none();
@@ -5056,15 +5075,18 @@ private:
                         hinted = m;
                         pos.do_move(m);
                         uint64_t ch_blo = 0, ch_bhi = 0;
-                        VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, fail_memo, active, ch_blo, ch_bhi);
+                        bool ch_unstable = false;
+                        VerifyResult ch = verify_rec_impl(pos, depth + 1, max_plies, memo, fail_memo, active,
+                                                          ch_blo, ch_bhi, ch_unstable);
                         pos.undo_move(m);
+                        if (ch_unstable) any_unstable = true;
                         if (ch.ok) {
                             int plies = ch.plies + 1;
                             int min_possible_r = std::max(0, cur_hand_n - (plies + 1) / 2);
                             bloom_add(ch_blo, ch_bhi, ekey.hash_val);
-                            if (ch.surplus_count <= min_possible_r) {
+                            if (!any_unstable && ch.surplus_count <= min_possible_r) {
                                 active.pop_back();
-                                memo[ekey] = {plies, m, ch.surplus_count, ch_blo, ch_bhi};
+                                memo[ekey] = {plies, m, ch.surplus_count, ch_blo, ch_bhi, true};
                                 out_blo = ch_blo;
                                 out_bhi = ch_bhi;
                                 return {true, plies, {}, ch.surplus_count};
@@ -5100,7 +5122,10 @@ private:
                 if (!try_m) try_m = !pos.has_any_evasion(WHITE);
                 if (try_m) {
                     uint64_t ch_blo = 0, ch_bhi = 0;
-                    VerifyResult ch = verify_rec(pos, depth + 1, child_max, memo, fail_memo, active, ch_blo, ch_bhi);
+                    bool ch_unstable = false;
+                    VerifyResult ch = verify_rec_impl(pos, depth + 1, child_max, memo, fail_memo, active,
+                                                      ch_blo, ch_bhi, ch_unstable);
+                    if (ch_unstable) any_unstable = true;
                     if (ch.ok) {
                         pos.undo_move(m);
                         int plies = ch.plies + 1;
@@ -5114,7 +5139,7 @@ private:
                             bloom_add(best_blo, best_bhi, ekey.hash_val);
                         }
                         int min_possible_r = std::max(0, cur_hand_n - (best_plies + 1) / 2);
-                        if (best_surplus <= min_possible_r) break;
+                        if (!any_unstable && best_surplus <= min_possible_r) break;
                         continue;
                     }
                 }
@@ -5122,13 +5147,24 @@ private:
             }
             active.pop_back();
             if (best_ok) {
-                memo[ekey] = {best_plies, best_move, best_surplus, best_blo, best_bhi};
+                if (!any_unstable) {
+                    memo[ekey] = {best_plies, best_move, best_surplus, best_blo, best_bhi, true};
+                } else {
+                    out_unstable = true;
+                    if (memo.find(ekey) == memo.end()) {
+                        memo[ekey] = {best_plies, best_move, best_surplus, best_blo, best_bhi, false};
+                    }
+                }
                 out_blo = best_blo;
                 out_bhi = best_bhi;
                 return {true, best_plies, {}, best_surplus};
             }
-            auto& fm = fail_memo[ekey];
-            if (rem > fm) fm = rem;
+            if (any_unstable) {
+                out_unstable = true;
+            } else {
+                auto& fm = fail_memo[ekey];
+                if (rem > fm) fm = rem;
+            }
             return {false, 0, {}, 0};
         } else {
             if (!pos.in_check(WHITE)) {
@@ -5142,7 +5178,7 @@ private:
                 active.pop_back();
                 uint64_t blo = 0, bhi = 0;
                 bloom_add(blo, bhi, ekey.hash_val);
-                memo[ekey] = {0, Move::none(), leaf_surplus, blo, bhi};
+                memo[ekey] = {0, Move::none(), leaf_surplus, blo, bhi, true};
                 out_blo = blo;
                 out_bhi = bhi;
                 return {true, 0, {}, leaf_surplus};
@@ -5153,15 +5189,23 @@ private:
             Move worst_move = Move::none();
             uint64_t acc_blo = 0, acc_bhi = 0;
             bloom_add(acc_blo, acc_bhi, ekey.hash_val);
+            bool any_unstable = false;
             for (Move m : evasions) {
                 pos.do_move(m);
                 uint64_t ch_blo = 0, ch_bhi = 0;
-                VerifyResult ch = verify_rec(pos, depth + 1, max_plies, memo, fail_memo, active, ch_blo, ch_bhi);
+                bool ch_unstable = false;
+                VerifyResult ch = verify_rec_impl(pos, depth + 1, max_plies, memo, fail_memo, active,
+                                                  ch_blo, ch_bhi, ch_unstable);
                 pos.undo_move(m);
+                if (ch_unstable) any_unstable = true;
                 if (!ch.ok) {
                     active.pop_back();
-                    auto& fm = fail_memo[ekey];
-                    if (rem > fm) fm = rem;
+                    if (any_unstable) {
+                        out_unstable = true;
+                    } else {
+                        auto& fm = fail_memo[ekey];
+                        if (rem > fm) fm = rem;
+                    }
                     return {false, 0, {}, 0};
                 }
                 acc_blo |= ch_blo;
@@ -5174,7 +5218,14 @@ private:
                 }
             }
             active.pop_back();
-            memo[ekey] = {worst_plies, worst_move, worst_surplus, acc_blo, acc_bhi};
+            if (!any_unstable) {
+                memo[ekey] = {worst_plies, worst_move, worst_surplus, acc_blo, acc_bhi, true};
+            } else {
+                out_unstable = true;
+                if (memo.find(ekey) == memo.end()) {
+                    memo[ekey] = {worst_plies, worst_move, worst_surplus, acc_blo, acc_bhi, false};
+                }
+            }
             out_blo = acc_blo;
             out_bhi = acc_bhi;
             return {true, worst_plies, {}, worst_surplus};
@@ -5987,18 +6038,43 @@ private:
                                     size_t& deep_tiebreak_nodes,
                                     bool in_deep_tiebreak,
                                     bool allow_surplus_tiebreak) {
+        bool unstable = false;
+        return verify_bounded_rec_impl(pos, plies_left, memo, active, out_blo, out_bhi,
+                                       deep_tiebreak_nodes, in_deep_tiebreak, allow_surplus_tiebreak,
+                                       unstable);
+    }
+
+    VerifyResult verify_bounded_rec_impl(Position& pos, int plies_left,
+                                         std::unordered_map<BoundedVerifyKey, BoundedMemoEntry, BoundedVerifyKeyHash>& memo,
+                                         std::vector<ExactVerifyKey>& active,
+                                         uint64_t& out_blo, uint64_t& out_bhi,
+                                         size_t& deep_tiebreak_nodes,
+                                         bool in_deep_tiebreak,
+                                         bool allow_surplus_tiebreak,
+                                         bool& out_unstable) {
+        out_unstable = false;
         if (plies_left < 0) return {false, 0, {}, 0};
         {
             AbortReason r = AbortReason::NONE;
-            if (check_time_or_stop(r)) { record_abort(r); return {false, 0, {}, 0}; }
+            if (check_time_or_stop(r)) {
+                record_abort(r);
+                out_unstable = true;
+                return {false, 0, {}, 0};
+            }
         }
         if (in_deep_tiebreak) {
-            if (deep_tiebreak_nodes == 0) return {false, 0, {}, 0};
+            if (deep_tiebreak_nodes == 0) {
+                out_unstable = true;
+                return {false, 0, {}, 0};
+            }
             --deep_tiebreak_nodes;
         }
         ExactVerifyKey ekey = make_verify_key(pos);
         for (const auto& a : active) {
-            if (a == ekey) return {false, 0, {}, 0};
+            if (a == ekey) {
+                out_unstable = true;
+                return {false, 0, {}, 0};
+            }
         }
         BoundedVerifyKey mkey{ekey, plies_left};
         auto it = memo.find(mkey);
@@ -6060,6 +6136,7 @@ private:
             const int cur_hand_n = hand_total(pos.hand[BLACK]);
             VerifyResult best{false, 0, {}, 999};
             uint64_t best_blo = 0, best_bhi = 0;
+            bool any_unstable = false;
             for (size_t idx = 0; idx < checks.size(); ++idx) {
                 if (best.ok && !allow_surplus_tiebreak) break;
                 int child_limit = plies_left - 1;
@@ -6088,21 +6165,33 @@ private:
                         child_deep_tb = true;
                     } else {
                         allow_hinted = false;
+                        any_unstable = true;
                     }
                 }
                 if (allow_surplus_tiebreak && best.ok && best.surplus_count > min_possible_r) {
-                    if (child_limit <= 8 && deep_tiebreak_nodes > 0) {
-                        try_surplus_tiebreak = true;
-                        child_deep_tb = true;
-                    } else if (!hinted && child_limit <= 12 && deep_tiebreak_nodes > 0) {
-                        try_surplus_tiebreak = true;
-                        child_deep_tb = true;
+                    if (child_limit <= 8) {
+                        if (deep_tiebreak_nodes > 0) {
+                            try_surplus_tiebreak = true;
+                            child_deep_tb = true;
+                        } else {
+                            any_unstable = true;
+                        }
+                    } else if (!hinted && child_limit <= 12) {
+                        if (deep_tiebreak_nodes > 0) {
+                            try_surplus_tiebreak = true;
+                            child_deep_tb = true;
+                        } else {
+                            any_unstable = true;
+                        }
                     }
                 }
                 if (allow_hinted || (!best.ok && (checks.size() <= 4 || child_limit <= 10)) || try_surplus_tiebreak) {
                     uint64_t ch_blo = 0, ch_bhi = 0;
-                    auto sub = verify_bounded_rec(pos, child_limit, memo, active, ch_blo, ch_bhi,
-                                                  deep_tiebreak_nodes, child_deep_tb, allow_surplus_tiebreak);
+                    bool ch_unstable = false;
+                    auto sub = verify_bounded_rec_impl(pos, child_limit, memo, active, ch_blo, ch_bhi,
+                                                       deep_tiebreak_nodes, child_deep_tb,
+                                                       allow_surplus_tiebreak, ch_unstable);
+                    if (ch_unstable) any_unstable = true;
                     if (sub.ok && sub.plies + 1 <= plies_left) {
                         int cp = sub.plies + 1;
                         if (!best.ok || cp < best.plies || (cp == best.plies && sub.surplus_count < best.surplus_count)) {
@@ -6116,7 +6205,7 @@ private:
                             best_bhi = ch_bhi;
                             bloom_add(best_blo, best_bhi, ekey.hash_val);
                             int new_min_r = std::max(0, cur_hand_n - (best.plies + 1) / 2);
-                            if (best.plies <= 3 && best.surplus_count <= new_min_r) {
+                            if (!any_unstable && best.plies <= 3 && best.surplus_count <= new_min_r) {
                                 pos.undo_move(m);
                                 break;
                             }
@@ -6127,13 +6216,21 @@ private:
             }
             active.pop_back();
             if (best.ok) {
-                memo[mkey] = {best, best_blo, best_bhi};
+                if (any_unstable) {
+                    out_unstable = true;
+                } else {
+                    memo[mkey] = {best, best_blo, best_bhi};
+                }
                 out_blo = best_blo;
                 out_bhi = best_bhi;
                 return best;
             }
             VerifyResult fail{false, 0, {}, 0};
-            if (!in_deep_tiebreak || deep_tiebreak_nodes > 0) memo[mkey] = {fail, 0, 0};
+            if (any_unstable) {
+                out_unstable = true;
+            } else {
+                memo[mkey] = {fail, 0, 0};
+            }
             return fail;
         } else {
             MoveList evasions;
@@ -6155,16 +6252,24 @@ private:
             std::vector<Move> worst_pv;
             uint64_t acc_blo = 0, acc_bhi = 0;
             bloom_add(acc_blo, acc_bhi, ekey.hash_val);
+            bool any_unstable = false;
             for (Move m : evasions) {
                 pos.do_move(m);
                 uint64_t ch_blo = 0, ch_bhi = 0;
-                auto sub = verify_bounded_rec(pos, plies_left - 1, memo, active, ch_blo, ch_bhi,
-                                              deep_tiebreak_nodes, in_deep_tiebreak, allow_surplus_tiebreak);
+                bool ch_unstable = false;
+                auto sub = verify_bounded_rec_impl(pos, plies_left - 1, memo, active, ch_blo, ch_bhi,
+                                                   deep_tiebreak_nodes, in_deep_tiebreak,
+                                                   allow_surplus_tiebreak, ch_unstable);
                 pos.undo_move(m);
+                if (ch_unstable) any_unstable = true;
                 if (!sub.ok || sub.plies + 1 > plies_left) {
                     active.pop_back();
                     VerifyResult fail{false, 0, {}, 0};
-                    if (!in_deep_tiebreak || deep_tiebreak_nodes > 0) memo[mkey] = {fail, 0, 0};
+                    if (any_unstable) {
+                        out_unstable = true;
+                    } else {
+                        memo[mkey] = {fail, 0, 0};
+                    }
                     return fail;
                 }
                 acc_blo |= ch_blo;
@@ -6180,7 +6285,11 @@ private:
             }
             active.pop_back();
             VerifyResult r{true, worst, std::move(worst_pv), worst_surplus};
-            memo[mkey] = {r, acc_blo, acc_bhi};
+            if (any_unstable) {
+                out_unstable = true;
+            } else {
+                memo[mkey] = {r, acc_blo, acc_bhi};
+            }
             out_blo = acc_blo;
             out_bhi = acc_bhi;
             return r;

@@ -154,64 +154,133 @@ bool check_budget_exceeded(
     return false;
 }
 
-bool compute_topo_order(const WeightedGameGraph& g, std::vector<NodeId>& out_order) {
+template <typename GraphT>
+bool build_id_to_idx(
+    const GraphT& g,
+    std::vector<size_t>& id_to_idx,
+    size_t& root_idx,
+    VerificationFailureKind* out_fk = nullptr,
+    std::string* out_msg = nullptr) {
     const size_t n = g.nodes.size();
-    if (n == 0 || g.root >= n) return false;
-    std::vector<uint8_t> color(n, 0); // 0=unvisited, 1=visiting, 2=done
-    out_order.clear();
-    out_order.reserve(n);
-
-    auto dfs = [&](auto&& self, NodeId u) -> bool {
-        color[u] = 1;
-        for (const auto& e : g.nodes[u].edges) {
-            if (e.child >= n) return false;
-            if (color[e.child] == 1) return false; // cycle detected
-            if (color[e.child] == 0) {
-                if (!self(self, e.child)) return false;
+    if (n == 0 || g.root >= n) {
+        if (out_fk) *out_fk = VerificationFailureKind::NODE_ID_OUT_OF_RANGE;
+        if (out_msg) *out_msg = "empty graph or root id out of range";
+        return false;
+    }
+    id_to_idx.assign(n, n);
+    for (size_t i = 0; i < n; ++i) {
+        const NodeId id = g.nodes[i].id;
+        if (id >= n) {
+            if (out_fk) *out_fk = VerificationFailureKind::NODE_ID_OUT_OF_RANGE;
+            if (out_msg) *out_msg = "node id out of range";
+            return false;
+        }
+        if (id_to_idx[id] != n) {
+            if (out_fk) *out_fk = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
+            if (out_msg) *out_msg = "duplicate node id";
+            return false;
+        }
+        id_to_idx[id] = i;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        for (const auto& e : g.nodes[i].edges) {
+            if (e.child >= n || id_to_idx[e.child] >= n) {
+                if (out_fk) *out_fk = VerificationFailureKind::NODE_ID_OUT_OF_RANGE;
+                if (out_msg) *out_msg = "edge child id out of range";
+                return false;
             }
         }
-        color[u] = 2;
-        out_order.push_back(u); // post-order (children before parents)
-        return true;
-    };
+    }
+    root_idx = id_to_idx[g.root];
+    if (root_idx >= n) {
+        if (out_fk) *out_fk = VerificationFailureKind::NODE_ID_OUT_OF_RANGE;
+        if (out_msg) *out_msg = "root node id missing";
+        return false;
+    }
+    return true;
+}
 
-    return dfs(dfs, g.root);
+bool compute_topo_order(
+    const WeightedGameGraph& g,
+    const std::vector<size_t>& id_to_idx,
+    size_t root_idx,
+    std::vector<size_t>& out_post_order_idx) {
+    const size_t n = g.nodes.size();
+    if (n == 0 || root_idx >= n || id_to_idx.size() != n) return false;
+    std::vector<uint8_t> color(n, 0); // 0=unvisited, 1=visiting, 2=done
+    out_post_order_idx.clear();
+    out_post_order_idx.reserve(n);
+
+    struct Frame {
+        size_t u_idx;
+        size_t next_edge;
+    };
+    std::vector<Frame> stack;
+    stack.reserve(std::min<size_t>(n, 4096));
+    color[root_idx] = 1;
+    stack.push_back({root_idx, 0});
+
+    while (!stack.empty()) {
+        const size_t u_idx = stack.back().u_idx;
+        const size_t ei = stack.back().next_edge;
+        const auto& edges = g.nodes[u_idx].edges;
+        if (ei < edges.size()) {
+            stack.back().next_edge = ei + 1;
+            const NodeId cid = edges[ei].child;
+            if (cid >= n) return false;
+            const size_t c_idx = id_to_idx[cid];
+            if (c_idx >= n) return false;
+            if (color[c_idx] == 1) return false; // cycle detected
+            if (color[c_idx] == 0) {
+                color[c_idx] = 1;
+                stack.push_back({c_idx, 0});
+            }
+        } else {
+            color[u_idx] = 2;
+            out_post_order_idx.push_back(u_idx);
+            stack.pop_back();
+        }
+    }
+    return true;
 }
 
 bool eval_graph_values(
     const WeightedGameGraph& g,
-    const std::vector<NodeId>& post_order,
+    const std::vector<size_t>& id_to_idx,
+    const std::vector<size_t>& post_order_idx,
     const std::vector<std::vector<uint8_t>>& costs,
     std::vector<uint32_t>& out_vals) {
     const size_t n = g.nodes.size();
     constexpr uint32_t INF = std::numeric_limits<uint32_t>::max() / 2;
     out_vals.assign(n, INF);
 
-    for (NodeId u : post_order) {
-        const auto& node = g.nodes[u];
+    for (size_t u_idx : post_order_idx) {
+        const auto& node = g.nodes[u_idx];
         if (node.kind == DagNodeKind::MATED) {
-            out_vals[u] = 0;
+            out_vals[u_idx] = 0;
         } else if (node.kind == DagNodeKind::ATTACK_OR) {
             if (node.edges.empty()) return false;
             uint32_t best = INF;
             for (size_t ei = 0; ei < node.edges.size(); ++ei) {
-                uint32_t cv = out_vals[node.edges[ei].child];
+                const size_t c_idx = id_to_idx[node.edges[ei].child];
+                uint32_t cv = out_vals[c_idx];
                 if (cv >= INF) continue;
-                uint32_t cand = static_cast<uint32_t>(costs[u][ei]) + cv;
+                uint32_t cand = static_cast<uint32_t>(costs[u_idx][ei]) + cv;
                 if (cand < best) best = cand;
             }
             if (best >= INF) return false;
-            out_vals[u] = best;
+            out_vals[u_idx] = best;
         } else if (node.kind == DagNodeKind::DEFEND_AND) {
             if (node.edges.empty()) return false;
             uint32_t worst = 0;
             for (size_t ei = 0; ei < node.edges.size(); ++ei) {
-                uint32_t cv = out_vals[node.edges[ei].child];
+                const size_t c_idx = id_to_idx[node.edges[ei].child];
+                uint32_t cv = out_vals[c_idx];
                 if (cv >= INF) return false;
-                uint32_t cand = static_cast<uint32_t>(costs[u][ei]) + cv;
+                uint32_t cand = static_cast<uint32_t>(costs[u_idx][ei]) + cv;
                 if (cand > worst) worst = cand;
             }
-            out_vals[u] = worst;
+            out_vals[u_idx] = worst;
         } else {
             return false;
         }
@@ -279,48 +348,75 @@ MudaaiCandidateExtractionResult MudaaiCandidateExtractor::extract(
         root_key = rules::apply_move(root_key, *mv);
     }
 
-    const size_t n = cert.dag.nodes.size();
-    std::vector<uint8_t> visited(n, 0);
-    std::vector<ExactBoardKey> node_keys(n);
-    std::vector<NodeId> dfs_order;
-    dfs_order.reserve(n);
-
-    auto dfs = [&](auto&& self, NodeId u, const ExactBoardKey& k) -> bool {
-        visited[u] = 1;
-        node_keys[u] = k;
-        dfs_order.push_back(u);
-        for (const auto& e : cert.dag.nodes[u].edges) {
-            if (e.child >= n) return false;
-            if (!visited[e.child]) {
-                auto mv = rules::parse_usi_move(e.move);
-                if (!mv.has_value()) return false;
-                ExactBoardKey ck = rules::apply_move(k, *mv);
-                if (!self(self, e.child, ck)) return false;
-            }
-        }
-        return true;
-    };
-
-    if (!dfs(dfs, cert.dag.root, root_key)) {
-        res.status = VerificationStatus::INVALID;
-        res.failure_kind = VerificationFailureKind::ILLEGAL_MOVE;
-        res.message = "failed to reconstruct board states during candidate extraction";
+    std::vector<size_t> id_to_idx;
+    size_t root_idx = 0;
+    if (!build_id_to_idx(cert.dag, id_to_idx, root_idx, &res.failure_kind, &res.message)) {
+        res.status = failure_status(res.failure_kind);
         return res;
     }
 
+    const size_t n = cert.dag.nodes.size();
+    std::vector<uint8_t> visited(n, 0);
+    std::vector<ExactBoardKey> node_keys(n);
+    std::vector<size_t> dfs_order_idx;
+    dfs_order_idx.reserve(n);
+
+    struct ExtractFrame {
+        size_t u_idx;
+        size_t next_edge;
+    };
+    std::vector<ExtractFrame> dfs_stack;
+    dfs_stack.reserve(std::min<size_t>(n, 4096));
+    visited[root_idx] = 1;
+    node_keys[root_idx] = root_key;
+    dfs_order_idx.push_back(root_idx);
+    dfs_stack.push_back({root_idx, 0});
+
+    while (!dfs_stack.empty()) {
+        const size_t u_idx = dfs_stack.back().u_idx;
+        const size_t ei = dfs_stack.back().next_edge;
+        const auto& edges = cert.dag.nodes[u_idx].edges;
+        if (ei < edges.size()) {
+            dfs_stack.back().next_edge = ei + 1;
+            const auto& e = edges[ei];
+            if (e.child >= n || id_to_idx[e.child] >= n) {
+                res.status = VerificationStatus::INVALID;
+                res.failure_kind = VerificationFailureKind::NODE_ID_OUT_OF_RANGE;
+                res.message = "edge child id out of range during candidate extraction";
+                return res;
+            }
+            const size_t c_idx = id_to_idx[e.child];
+            if (!visited[c_idx]) {
+                auto mv = rules::parse_usi_move(e.move);
+                if (!mv.has_value()) {
+                    res.status = VerificationStatus::INVALID;
+                    res.failure_kind = VerificationFailureKind::ILLEGAL_MOVE;
+                    res.message = "failed to reconstruct board states during candidate extraction";
+                    return res;
+                }
+                visited[c_idx] = 1;
+                node_keys[c_idx] = rules::apply_move(node_keys[u_idx], *mv);
+                dfs_order_idx.push_back(c_idx);
+                dfs_stack.push_back({c_idx, 0});
+            }
+        } else {
+            dfs_stack.pop_back();
+        }
+    }
+
     // Deterministic order: DFS discovery order of nodes, USI lexicographical order within a node
-    for (NodeId u : dfs_order) {
-        const auto& node = cert.dag.nodes[u];
+    for (size_t u_idx : dfs_order_idx) {
+        const auto& node = cert.dag.nodes[u_idx];
         if (node.kind != DagNodeKind::DEFEND_AND) continue;
         std::vector<MudaaiCandidate> local_cands;
         for (size_t ei = 0; ei < node.edges.size(); ++ei) {
             const auto& e = node.edges[ei];
             auto mv = rules::parse_usi_move(e.move);
             if (!mv.has_value()) continue;
-            InterposeKind ik = classify_interposition(node_keys[u], *mv);
+            InterposeKind ik = classify_interposition(node_keys[u_idx], *mv);
             if (ik == InterposeKind::NONE) continue;
             MudaaiCandidate cand;
-            cand.node_id = u;
+            cand.node_id = node.id;
             cand.edge_index = ei;
             cand.child_id = e.child;
             cand.move_usi = e.move;
@@ -371,8 +467,20 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
     MudaaiCertificationResult res;
     const auto start = std::chrono::steady_clock::now();
 
-    std::vector<NodeId> post_order;
-    if (!compute_topo_order(graph, post_order)) {
+    std::vector<size_t> id_to_idx;
+    size_t root_idx = 0;
+    VerificationFailureKind id_fk = VerificationFailureKind::NONE;
+    std::string id_msg;
+    if (!build_id_to_idx(graph, id_to_idx, root_idx, &id_fk, &id_msg)) {
+        res.status = failure_status(id_fk);
+        res.failure_kind = id_fk;
+        res.message = id_msg;
+        res.degraded_safely = true;
+        return res;
+    }
+
+    std::vector<size_t> post_order_idx;
+    if (!compute_topo_order(graph, id_to_idx, root_idx, post_order_idx)) {
         res.status = VerificationStatus::INVALID;
         res.failure_kind = VerificationFailureKind::CYCLE_DETECTED;
         res.message = "weighted game graph contains a cycle or invalid node id";
@@ -387,7 +495,7 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
     }
 
     std::vector<uint32_t> cur_vals;
-    if (!eval_graph_values(graph, post_order, costs, cur_vals)) {
+    if (!eval_graph_values(graph, id_to_idx, post_order_idx, costs, cur_vals)) {
         res.status = VerificationStatus::INVALID;
         res.failure_kind = VerificationFailureKind::INVALID_TERMINAL;
         res.message = "failed to evaluate initial graph values";
@@ -395,8 +503,8 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
         return res;
     }
 
-    res.original_root_value = cur_vals[graph.root];
-    res.certified_root_value = cur_vals[graph.root];
+    res.original_root_value = cur_vals[root_idx];
+    res.certified_root_value = cur_vals[root_idx];
     res.candidates_total = candidates.size();
 
     for (const auto& cand : candidates) {
@@ -413,11 +521,16 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
 
         ++res.candidates_evaluated;
 
-        if (cand.node_id >= n || cand.edge_index >= graph.nodes[cand.node_id].edges.size()) {
+        if (cand.node_id >= n) {
             ++res.contractions_rejected;
             continue;
         }
-        const auto& u_node = graph.nodes[cand.node_id];
+        const size_t u_idx = id_to_idx[cand.node_id];
+        if (u_idx >= n || cand.edge_index >= graph.nodes[u_idx].edges.size()) {
+            ++res.contractions_rejected;
+            continue;
+        }
+        const auto& u_node = graph.nodes[u_idx];
         if (u_node.kind != DagNodeKind::DEFEND_AND) {
             ++res.contractions_rejected;
             continue;
@@ -427,22 +540,22 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
             ++res.contractions_rejected;
             continue;
         }
-        if (costs[cand.node_id][cand.edge_index] == 0) {
+        if (costs[u_idx][cand.edge_index] == 0) {
             continue;
         }
 
-        // Trial single-edge contraction (1 -> 0) and sequential re-evaluation on current graph state
-        std::vector<std::vector<uint8_t>> trial_costs = costs;
-        trial_costs[cand.node_id][cand.edge_index] = 0;
+        // In-place trial single-edge contraction (1 -> 0) and sequential re-evaluation
+        costs[u_idx][cand.edge_index] = 0;
 
         std::vector<uint32_t> trial_vals;
-        if (!eval_graph_values(graph, post_order, trial_costs, trial_vals)) {
+        if (!eval_graph_values(graph, id_to_idx, post_order_idx, costs, trial_vals)) {
+            costs[u_idx][cand.edge_index] = 1;
             ++res.contractions_rejected;
             continue;
         }
 
-        const bool local_ok = (trial_vals[cand.node_id] == cur_vals[cand.node_id]);
-        const bool global_ok = (trial_vals[graph.root] == cur_vals[graph.root]);
+        const bool local_ok = (trial_vals[u_idx] == cur_vals[u_idx]);
+        const bool global_ok = (trial_vals[root_idx] == cur_vals[root_idx]);
 
         if (local_ok && global_ok) {
             MudaaiContractionStep step;
@@ -450,19 +563,19 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
             step.edge_index = cand.edge_index;
             step.child_id = u_node.edges[cand.edge_index].child;
             step.move_usi = cand.move_usi.empty() ? u_node.edges[cand.edge_index].move : cand.move_usi;
-            step.root_value_before = cur_vals[graph.root];
-            step.root_value_after = trial_vals[graph.root];
-            step.node_value_before = cur_vals[cand.node_id];
-            step.node_value_after = trial_vals[cand.node_id];
+            step.root_value_before = cur_vals[root_idx];
+            step.root_value_after = trial_vals[root_idx];
+            step.node_value_before = cur_vals[u_idx];
+            step.node_value_after = trial_vals[u_idx];
             step.local_preserved = true;
             step.global_preserved = true;
 
-            costs = std::move(trial_costs);
             cur_vals = std::move(trial_vals);
             res.steps.push_back(std::move(step));
             ++res.contractions_applied;
         } else {
-            // Non-deletion principle: reject contraction when value is not preserved
+            // Non-deletion principle: restore cost 1 when value is not preserved
+            costs[u_idx][cand.edge_index] = 1;
             ++res.contractions_rejected;
         }
     }
@@ -477,7 +590,7 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
         return res;
     }
 
-    res.certified_root_value = cur_vals[graph.root];
+    res.certified_root_value = cur_vals[root_idx];
     res.final_edge_costs = std::move(costs);
     res.status = VerificationStatus::VALID;
     res.failure_kind = VerificationFailureKind::NONE;
@@ -488,8 +601,16 @@ VerificationResult MudaaiCertifier::verify_contraction_chain(
     const WeightedGameGraph& graph,
     const std::vector<MudaaiContractionStep>& steps,
     uint32_t expected_root_value) {
-    std::vector<NodeId> post_order;
-    if (!compute_topo_order(graph, post_order)) {
+    std::vector<size_t> id_to_idx;
+    size_t root_idx = 0;
+    VerificationFailureKind id_fk = VerificationFailureKind::NONE;
+    std::string id_msg;
+    if (!build_id_to_idx(graph, id_to_idx, root_idx, &id_fk, &id_msg)) {
+        return VerificationResult::make_failure(id_fk, id_msg);
+    }
+
+    std::vector<size_t> post_order_idx;
+    if (!compute_topo_order(graph, id_to_idx, root_idx, post_order_idx)) {
         return VerificationResult::make_failure(
             VerificationFailureKind::CYCLE_DETECTED,
             "graph contains a cycle during contraction chain verification");
@@ -502,46 +623,52 @@ VerificationResult MudaaiCertifier::verify_contraction_chain(
     }
 
     std::vector<uint32_t> vals;
-    if (!eval_graph_values(graph, post_order, costs, vals)) {
+    if (!eval_graph_values(graph, id_to_idx, post_order_idx, costs, vals)) {
         return VerificationResult::make_failure(
             VerificationFailureKind::INVALID_TERMINAL,
             "failed to evaluate initial graph values");
     }
-    if (vals[graph.root] != expected_root_value) {
+    if (vals[root_idx] != expected_root_value) {
         return VerificationResult::make_failure(
             VerificationFailureKind::BOUND_VIOLATION,
             "initial root value mismatch");
     }
 
     for (const auto& step : steps) {
-        if (step.node_id >= n || step.edge_index >= graph.nodes[step.node_id].edges.size()) {
+        if (step.node_id >= n) {
             return VerificationResult::make_failure(
                 VerificationFailureKind::NODE_ID_OUT_OF_RANGE,
                 "contraction step references out-of-range node or edge");
         }
-        if (graph.nodes[step.node_id].kind != DagNodeKind::DEFEND_AND ||
-            graph.nodes[step.node_id].path_dependent) {
+        const size_t u_idx = id_to_idx[step.node_id];
+        if (u_idx >= n || step.edge_index >= graph.nodes[u_idx].edges.size()) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::NODE_ID_OUT_OF_RANGE,
+                "contraction step references out-of-range node or edge");
+        }
+        if (graph.nodes[u_idx].kind != DagNodeKind::DEFEND_AND ||
+            graph.nodes[u_idx].path_dependent) {
             return VerificationResult::make_failure(
                 VerificationFailureKind::FORBIDDEN_NODE_KIND,
                 "contraction step targets non-DEFEND_AND or path_dependent node");
         }
-        if (costs[step.node_id][step.edge_index] != 1) {
+        if (costs[u_idx][step.edge_index] != 1) {
             return VerificationResult::make_failure(
                 VerificationFailureKind::EXTRA_OR_DUPLICATE_BRANCH,
                 "duplicate contraction step on already-zeroed edge");
         }
 
-        uint32_t prev_root = vals[graph.root];
-        uint32_t prev_node = vals[step.node_id];
-        costs[step.node_id][step.edge_index] = 0;
+        uint32_t prev_root = vals[root_idx];
+        uint32_t prev_node = vals[u_idx];
+        costs[u_idx][step.edge_index] = 0;
 
-        if (!eval_graph_values(graph, post_order, costs, vals)) {
+        if (!eval_graph_values(graph, id_to_idx, post_order_idx, costs, vals)) {
             return VerificationResult::make_failure(
                 VerificationFailureKind::INVALID_TERMINAL,
                 "failed to evaluate graph after contraction step");
         }
-        if (vals[step.node_id] != prev_node || vals[graph.root] != prev_root ||
-            vals[graph.root] != expected_root_value) {
+        if (vals[u_idx] != prev_node || vals[root_idx] != prev_root ||
+            vals[root_idx] != expected_root_value) {
             return VerificationResult::make_failure(
                 VerificationFailureKind::BOUND_VIOLATION,
                 "contraction step violated ExactPrice preservation");

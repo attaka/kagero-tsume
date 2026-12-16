@@ -1,0 +1,242 @@
+{
+  "lock_version": "phase2.artifact_lock.v2",
+  "generated_at": "2026-12-15T15:23:18.733642+00:00",
+  "generated_by": "GMN-03 (Acting Lead - Final Reconciliation)",
+  "reconciliation_baselines": {
+    "kagero_main": "f986517c68f9a5089cdf40c1bc4143fe39a44e6e",
+    "gmn00_freeze_candidate": "b4d88dc8be74c35c0d031b3e0f5e3eceb0409e25",
+    "gmn00_freeze_record": "5faf98828b2c7b3aeae359be2da163f0b1fcb76f",
+    "kagero_current_branch_head": "fd690fbd33af6566ed69b32d5eaa02f8e870cc96",
+    "gmn01_final_theory": "169b25a9ebefaafbb44e9b428c623df25b88f617",
+    "gmn02_oracle_final": "9ad2e9f1bd02b73e4ba969381a3d1c1dd691a69c",
+    "gmn04_adversarial_final": "fe41c063ce161d1380956f62c92b223c569cb048",
+    "rust_tsume_baseline": "c3ead9db8dbfbaad260372dae2ccf8c79a2583d2"
+  },
+  "tracked_canonical_specs_b4d88dc": [
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PROOF_MODEL.md",
+      "exists": true,
+      "size_bytes": 25535,
+      "sha256": "937d2051cf1c92c103dd8d8c50e1f79d59bd6c8fe45144a1c0d0c6c9799fa734",
+      "mtime_utc": "2026-12-15T13:15:24.821896+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/CERTIFICATE_FORMAT.md",
+      "exists": true,
+      "size_bytes": 11077,
+      "sha256": "3e5f96bed49aef6f5b820da97a568aa11675c5c58ce86e6352f58c7e079ccd46",
+      "mtime_utc": "2026-12-15T13:20:15.672803+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_SPEC.md",
+      "exists": true,
+      "size_bytes": 11705,
+      "sha256": "25dbcbc9c53f34193f8e3b6705a3d9aaaa760ef67b1a858bb272050dca0a181a",
+      "mtime_utc": "2026-12-15T13:19:00.238038+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_IMPLEMENTATION_PLAN.md",
+      "exists": true,
+      "size_bytes": 4414,
+      "sha256": "a2e8db0070fb809686e8b01e2b7103b81f230cbb62bd19c1a9006374b42ff8b1",
+      "mtime_utc": "2026-12-15T13:17:53.886781+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_TCB.md",
+      "exists": true,
+      "size_bytes": 4888,
+      "sha256": "b083c691cd146817a741a1321daf0659636d0efb89aa2520d1a5e0ca2467abc8",
+      "mtime_utc": "2026-12-15T13:17:48.592852+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_TEST_PLAN.md",
+      "exists": true,
+      "size_bytes": 7882,
+      "sha256": "7b1b9fbd7745246be7269e3116d515fa93268e9967b6f3cc71e1637c09b454a8",
+      "mtime_utc": "2026-12-15T13:16:55.967908+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_REQUIREMENTS_TRACEABILITY.md",
+      "exists": true,
+      "size_bytes": 6284,
+      "sha256": "ad1441a589d3297f4bc521c5aa4a028680869c82d9aec4e169a5ac6ee9049e81",
+      "mtime_utc": "2026-12-15T13:16:57.469143+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_ADVERSARIAL_TESTS.md",
+      "exists": true,
+      "size_bytes": 25700,
+      "sha256": "5e52a8329b7dba5afa4963b5ae3116cf8a205bb8dc2138994aaaed5ba5df720e",
+      "mtime_utc": "2026-12-15T13:17:44.131915+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_FINAL_BLOCKERS.md",
+      "exists": true,
+      "size_bytes": 5286,
+      "sha256": "b0f957c5b02cf4eb053291bf841e7ba5e1686765eaa367d83aecc48eb4c908a1",
+      "mtime_utc": "2026-12-15T13:20:00.267544+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_FREEZE_CANDIDATE.md",
+      "exists": true,
+      "size_bytes": 7010,
+      "sha256": "eb3aa6e29f3636584465d31c8ce90d70db53e082a9f2fecfda0619e941e3aed6",
+      "mtime_utc": "2026-12-15T13:17:17.547998+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_FREEZE_CHECKLIST.md",
+      "exists": true,
+      "size_bytes": 3268,
+      "sha256": "d0c5154f0491c98d02442cffd3f6495c99e17b56114586859e3610d6fa7fea8d",
+      "mtime_utc": "2026-12-15T13:19:58.960713+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_INDEPENDENT_REVIEW_SUMMARY.md",
+      "exists": true,
+      "size_bytes": 4287,
+      "sha256": "d28cef69f3ab54dc7564598ab9fac88189c94108b485c9f60fa96a5c56168c71",
+      "mtime_utc": "2026-12-15T13:19:57.820937+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_FREEZE_RECORD.md",
+      "exists": true,
+      "size_bytes": 1551,
+      "sha256": "d9b0f22b0d8950fa17668f1e509d8982bbc016982f3daeec95f39e116a75ce9c",
+      "mtime_utc": "2026-12-15T15:16:36.181606+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/phase2_adversarial_dataset/manifest.json",
+      "exists": true,
+      "size_bytes": 26138,
+      "sha256": "e9428e17301a1cefce371cbf4445e54fd3211ecbe31bbdac52135b124409dfc1",
+      "mtime_utc": "2026-12-15T13:16:16.727283+00:00"
+    }
+  ],
+  "gmn01_theory_169b25a": [
+    {
+      "path": "/Users/ataka/kagero-tsume/PHASE2_MATHEMATICAL_FINAL_ACCEPTANCE.md",
+      "exists": true,
+      "size_bytes": 5766,
+      "sha256": "44a03836a0d2b21e4be63821bd5563d2e9754a4bb57169d137434c06b82471d7",
+      "mtime_utc": "2026-12-15T13:12:10.669083+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/SPEC_DIFF_FINAL_AUDIT.md",
+      "exists": true,
+      "size_bytes": 5750,
+      "sha256": "4895b82c8e137681d813a54c1a96c9755df04d1f112c4d98b2d7b011d792a013",
+      "mtime_utc": "2026-12-15T13:12:08.274643+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/formal/KageroPhase2.lean",
+      "exists": true,
+      "size_bytes": 9498,
+      "sha256": "67e6c89b2d9a0a576bf93039978a7c80a53e6f7ff11a8c2b69bbaeb360187ee2",
+      "mtime_utc": "2026-12-15T13:06:40.816705+00:00"
+    }
+  ],
+  "gmn02_oracle_9ad2e9f": [
+    {
+      "path": "/Users/ataka/kagero-tsume-oracle/oracle/docs/ORACLE_CERTIFICATE_SPEC.md",
+      "exists": true,
+      "size_bytes": 7914,
+      "sha256": "d70c6c4aba3f5340f129dacdd6147621aede10a41a1728ae184300be5751f212",
+      "mtime_utc": "2026-12-15T13:04:35.525547+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume-oracle/oracle/docs/CROSS_ENGINE_ORACLE_SPEC.md",
+      "exists": true,
+      "size_bytes": 8982,
+      "sha256": "1a17811321d9c099508b3bdd8a29cf9828a3d066029eb931e1f66a078cef7006",
+      "mtime_utc": "2026-12-15T13:05:30.467216+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume-oracle/oracle/verifier/cert_checker.py",
+      "exists": true,
+      "size_bytes": 18245,
+      "sha256": "69f25f04610159b3fe87df7dc40c0d6f5e53a849289f5f8c367cea48f76bb390",
+      "mtime_utc": "2026-12-15T12:50:36.382905+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume-oracle/oracle/verifier/independent_shogi.py",
+      "exists": true,
+      "size_bytes": 13288,
+      "sha256": "abdc89c32c4213f124e749dab7d6cc8123317a64e66c7407a648d186a068362f",
+      "mtime_utc": "2026-12-15T12:50:33.935522+00:00"
+    }
+  ],
+  "gmn04_adversarial_fe41c063": [
+    {
+      "path": "/Users/ataka/kagero-tsume-adv/docs/FINAL_ADVERSARIAL_REVIEW.md",
+      "exists": true,
+      "size_bytes": 7695,
+      "sha256": "0983a704675b1b336173cda2577573b9fd87d3bc88a5e7d5d955267760c4b993",
+      "mtime_utc": "2026-12-15T13:05:22.129449+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume-adv/docs/SPEC_DECISION_RECOMMENDATIONS.md",
+      "exists": true,
+      "size_bytes": 11671,
+      "sha256": "9aa2a8b977f79e6db5da16efd1519d81c49c0ea3e820c2dd3b4fd096d26b23be",
+      "mtime_utc": "2026-12-15T13:04:26.237868+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume-adv/docs/MUTATION_TEST_MATRIX.md",
+      "exists": true,
+      "size_bytes": 8377,
+      "sha256": "7b93df0f91eb607339c22c53be205e85599ceea7dcad6146c690882a55536499",
+      "mtime_utc": "2026-12-15T13:04:27.945768+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume-adv/docs/ADVERSARIAL_ACCEPTANCE_CRITERIA.md",
+      "exists": true,
+      "size_bytes": 10352,
+      "sha256": "18c00c6858791883b154c969680961b48591b76a0efa6789f9e44ade7efc7521",
+      "mtime_utc": "2026-12-15T13:05:19.898466+00:00"
+    }
+  ],
+  "gmn03_interop_and_rc1_reconciliation": [
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/interop/CORE_PROFILE.md",
+      "exists": true,
+      "size_bytes": 4909,
+      "sha256": "843f552b66b67e304083ff5cddde49a4c16f0fd6afc4e68920a09b13f0395e5f",
+      "mtime_utc": "2026-12-15T12:37:09.365840+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/interop/CERTIFICATE_SPEC.md",
+      "exists": true,
+      "size_bytes": 5921,
+      "sha256": "03ac6c8b7f00633a7028cede62ad2a37dc1a3f276c6a282e307f83644274820f",
+      "mtime_utc": "2026-12-15T12:37:14.219952+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/interop/CERTIFICATE_COMPATIBILITY_MATRIX.md",
+      "exists": true,
+      "size_bytes": 5898,
+      "sha256": "d920e616be7cda1ae93bf37e05be8b9df1ae6613fff4a93f902ecdfbec4fa4a7",
+      "mtime_utc": "2026-12-15T13:15:31.995065+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/interop/DIFFERENTIAL_TEST_REPORT.md",
+      "exists": true,
+      "size_bytes": 7090,
+      "sha256": "102f0a45576d0806a91110c8b1ca7142665c22ab60267f52e181b4c15f99d8d1",
+      "mtime_utc": "2026-12-15T13:15:31.995777+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_HANDOVER.md",
+      "exists": true,
+      "size_bytes": 11898,
+      "sha256": "a1401580fa91e8bbbc5a41da1d8f54801fa859809d63bb14adacf516b329fb64",
+      "mtime_utc": "2026-12-15T12:59:35.444225+00:00"
+    },
+    {
+      "path": "/Users/ataka/kagero-tsume/docs/PHASE2_RC1_CHANGELOG.md",
+      "exists": true,
+      "size_bytes": 4453,
+      "sha256": "e1cb8bb6a677c87fc8dbec4fb9c443c7118bc5f1373ebcff49a97f23e8374b2f",
+      "mtime_utc": "2026-12-15T13:10:32.107278+00:00"
+    }
+  ]
+}

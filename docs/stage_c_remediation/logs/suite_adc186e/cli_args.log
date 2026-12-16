@@ -1,0 +1,5 @@
+$ python3 /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-t68f00n3/kt/tests/test_cli_args.py --bin /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-t68f00n3/bin/kagero_tsume_plain --skip-self-test
+test_cli_args: 54/54 PASSED
+
+[exit=0 elapsed_ms=433.6]
+

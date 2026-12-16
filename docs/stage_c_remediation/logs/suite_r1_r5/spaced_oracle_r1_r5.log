@@ -1,0 +1,11 @@
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -pedantic -o tsume_oracle src/tsume_oracle.cpp
+=== test_phase2b with spaced/symbol KAGERO_ORACLE_BIN ===
+adversarial_dataset_65: 65/65 PASSED
+native_direct_10: 10/10 PASSED
+json_resource_limits: 5/5 PASSED
+oracle_differential_moves: 10/10 PASSED
+test_phase2b: ALL PASSED
+[TEST_SUMMARY] suite=test_phase2b build_mode=PLAIN assertions_checked=237
+=== test_phase2f with spaced/symbol KAGERO_ORACLE_BIN ===
+test_phase2f: PASS=51 FAIL=0
+[TEST_SUMMARY] suite=test_phase2f build_mode=PLAIN assertions_checked=51 pass=51 fail=0

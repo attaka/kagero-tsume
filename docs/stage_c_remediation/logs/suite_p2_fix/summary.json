@@ -1,0 +1,379 @@
+{
+  "kt_commit": "4e2c90d19be70079804b1ce4dc74d67814d11f08",
+  "oracle_commit": "22f8c05751878d9e8d7901675fa65cbfeb981ff2",
+  "adv_commit": "409d58efa74bbc1add999fde2584ae417834ca6a",
+  "counts": {
+    "PASS": 31,
+    "FAIL": 0,
+    "UNKNOWN": 2,
+    "TIMEOUT": 0,
+    "SKIP": 0,
+    "NOT_RUN": 0
+  },
+  "items": [
+    {
+      "id": "REPRO_LOCK",
+      "status": "PASS",
+      "detail": "verify_repro_lock: total_files=173 mismatches=0",
+      "log": "logs/repro_lock.log"
+    },
+    {
+      "id": "CLI_ARGS",
+      "status": "PASS",
+      "detail": "test_cli_args: 78/78 PASSED",
+      "log": "logs/cli_args.log"
+    },
+    {
+      "id": "BUILD_PLAIN",
+      "status": "PASS",
+      "detail": "self-test 52/52 + phase2a..2f assertions={'2a': 179, '2b': 237, '2c': 44, '2d': 81, '2e': 36, '2f': 51}",
+      "log": "logs/build_plain.log",
+      "assertions": {
+        "2a": 179,
+        "2b": 237,
+        "2c": 44,
+        "2d": 81,
+        "2e": 36,
+        "2f": 51
+      }
+    },
+    {
+      "id": "BUILD_PGO",
+      "status": "PASS",
+      "detail": "make pgo + --self-test 52/52 + phase2a..2f assertions={'2a': 179, '2b': 237, '2c': 44, '2d': 81, '2e': 36, '2f': 51}",
+      "log": "logs/build_pgo.log",
+      "assertions": {
+        "2a": 179,
+        "2b": 237,
+        "2c": 44,
+        "2d": 81,
+        "2e": 36,
+        "2f": 51
+      }
+    },
+    {
+      "id": "BUILD_NDEBUG",
+      "status": "PASS",
+      "detail": "parity={'2a': (179, 179), '2b': (237, 237), '2c': (44, 44), '2d': (81, 81), '2e': (36, 36), '2f': (51, 51)} bad_inject_ndebug_rc=1",
+      "log": "logs/build_ndebug.log",
+      "parity": {
+        "2a": [
+          179,
+          179
+        ],
+        "2b": [
+          237,
+          237
+        ],
+        "2c": [
+          44,
+          44
+        ],
+        "2d": [
+          81,
+          81
+        ],
+        "2e": [
+          36,
+          36
+        ],
+        "2f": [
+          51,
+          51
+        ]
+      }
+    },
+    {
+      "id": "ORACLE_SPECIAL_PATH",
+      "status": "PASS",
+      "detail": "spaced/symbol KAGERO_ORACLE_BIN ('tsume oracle;a$b!') phase2b+2f assertions={'2b': 237, '2f': 51}",
+      "log": "logs/oracle_special_path.log",
+      "assertions": {
+        "2b": 237,
+        "2f": 51
+      }
+    },
+    {
+      "id": "SAN_ASAN_UBSAN",
+      "status": "PASS",
+      "detail": "Phase 2A-2F ASan+UBSan",
+      "log": "logs/san_asan_ubsan.log"
+    },
+    {
+      "id": "SAN_TSAN",
+      "status": "PASS",
+      "detail": "Phase 2A-2F TSan",
+      "log": "logs/san_tsan.log"
+    },
+    {
+      "id": "STRESS_4T_8T",
+      "status": "PASS",
+      "detail": "1T/4T/8T verdict+shortest+cert checked across Plain, ASan+UBSan, TSan",
+      "log": "logs/stress_4t_8t.log"
+    },
+    {
+      "id": "CERT_REPRO",
+      "status": "PASS",
+      "detail": "cert_repro_updated (RULING-06 API) Plain + ASan+UBSan",
+      "log": "logs/cert_repro.log"
+    },
+    {
+      "id": "C03_PROBE",
+      "status": "PASS",
+      "detail": "probe_c03_ghi_and_verify (R3+R5 guards/probes) Plain + ASan+UBSan",
+      "log": "logs/c03_probe.log"
+    },
+    {
+      "id": "MUTATIONS_35",
+      "status": "PASS",
+      "detail": "35/35 KILLED",
+      "log": "logs/mutations_35.log"
+    },
+    {
+      "id": "CDX_NEG_TESTS",
+      "status": "PASS",
+      "detail": "[TEST_SUMMARY] suite=test_cdx_negative_cases build_mode=PYTHON assertions_checked=18",
+      "log": "logs/cdx_neg_tests.log"
+    },
+    {
+      "id": "AGY-03",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] AGY-03",
+      "log": "logs/probe_AGY-03.log"
+    },
+    {
+      "id": "AGY-04",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] AGY-04",
+      "log": "logs/probe_AGY-04.log"
+    },
+    {
+      "id": "AGY-06",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] AGY-06",
+      "log": "logs/probe_AGY-06.log"
+    },
+    {
+      "id": "AGY-10",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] AGY-10",
+      "log": "logs/probe_AGY-10.log"
+    },
+    {
+      "id": "AGY-11",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] AGY-11",
+      "log": "logs/probe_AGY-11.log"
+    },
+    {
+      "id": "AGY-12",
+      "status": "PASS",
+      "detail": "lean KageroPhase2.lean exit=0 (C++ refinement separated per GMN-00 AGY-12 ruling)",
+      "log": "logs/agy_12_lean.log"
+    },
+    {
+      "id": "RULING-01",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-01",
+      "log": "logs/probe_RULING-01.log"
+    },
+    {
+      "id": "RULING-02",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-02",
+      "log": "logs/probe_RULING-02.log"
+    },
+    {
+      "id": "RULING-03",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-03",
+      "log": "logs/probe_RULING-03.log"
+    },
+    {
+      "id": "RULING-04",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-04",
+      "log": "logs/probe_RULING-04.log"
+    },
+    {
+      "id": "RULING-05",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-05",
+      "log": "logs/probe_RULING-05.log"
+    },
+    {
+      "id": "RULING-06",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-06",
+      "log": "logs/probe_RULING-06.log"
+    },
+    {
+      "id": "RULING-07",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-07",
+      "log": "logs/probe_RULING-07.log"
+    },
+    {
+      "id": "RULING-08",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-08",
+      "log": "logs/probe_RULING-08.log"
+    },
+    {
+      "id": "RULING-09",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-09",
+      "log": "logs/probe_RULING-09.log"
+    },
+    {
+      "id": "RULING-10",
+      "status": "PASS",
+      "detail": "[PROBE_PASS] RULING-10",
+      "log": "logs/probe_RULING-10.log"
+    },
+    {
+      "id": "D27",
+      "status": "PASS",
+      "detail": "target=27 mate_status=PASS shortest_status=PASS solve={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 27, 'nodes': 1, 'wall_ms': 464.4, 'shortest_flag': None, 'strict_claim': 'strict_mate_upper_bound', 'cert_status': 'VALID', 'proven_upper_bound': 27, 'cert_binding': 'OK'} shortest={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 27, 'nodes': 266003, 'wall_ms': 359.3, 'shortest_flag': 'YES', 'strict_claim': 'strict_mate_exact', 'cert_status': 'VALID', 'proven_upper_bound': 27, 'cert_binding': 'OK'}",
+      "log": "logs/deep_D27.log",
+      "mate_status": "PASS",
+      "shortest_status": "PASS",
+      "modes": {
+        "solve": {
+          "status": "PASS",
+          "verdict": "MATE",
+          "reason": null,
+          "plies": 27,
+          "nodes": 1,
+          "wall_ms": 464.4,
+          "shortest_flag": null,
+          "strict_claim": "strict_mate_upper_bound",
+          "cert_status": "VALID",
+          "proven_upper_bound": 27,
+          "cert_binding": "OK"
+        },
+        "shortest": {
+          "status": "PASS",
+          "verdict": "MATE",
+          "reason": null,
+          "plies": 27,
+          "nodes": 266003,
+          "wall_ms": 359.3,
+          "shortest_flag": "YES",
+          "strict_claim": "strict_mate_exact",
+          "cert_status": "VALID",
+          "proven_upper_bound": 27,
+          "cert_binding": "OK"
+        }
+      }
+    },
+    {
+      "id": "D35",
+      "status": "UNKNOWN",
+      "detail": "target=35 mate_status=PASS shortest_status=UNKNOWN solve={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 33, 'nodes': 1, 'wall_ms': 4635.4, 'shortest_flag': None, 'strict_claim': 'strict_mate_upper_bound', 'cert_status': 'VALID', 'proven_upper_bound': 33, 'cert_binding': 'OK'} shortest={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 31, 'nodes': 3000000, 'wall_ms': 4151.7, 'shortest_flag': 'NO', 'strict_claim': 'strict_mate_upper_bound', 'cert_status': 'VALID', 'proven_upper_bound': 31, 'cert_binding': 'OK'}",
+      "log": "logs/deep_D35.log",
+      "mate_status": "PASS",
+      "shortest_status": "UNKNOWN",
+      "modes": {
+        "solve": {
+          "status": "PASS",
+          "verdict": "MATE",
+          "reason": null,
+          "plies": 33,
+          "nodes": 1,
+          "wall_ms": 4635.4,
+          "shortest_flag": null,
+          "strict_claim": "strict_mate_upper_bound",
+          "cert_status": "VALID",
+          "proven_upper_bound": 33,
+          "cert_binding": "OK"
+        },
+        "shortest": {
+          "status": "PASS",
+          "verdict": "MATE",
+          "reason": null,
+          "plies": 31,
+          "nodes": 3000000,
+          "wall_ms": 4151.7,
+          "shortest_flag": "NO",
+          "strict_claim": "strict_mate_upper_bound",
+          "cert_status": "VALID",
+          "proven_upper_bound": 31,
+          "cert_binding": "OK"
+        }
+      }
+    },
+    {
+      "id": "D43",
+      "status": "PASS",
+      "detail": "target=43 mate_status=PASS shortest_status=PASS solve={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 55, 'nodes': 96714, 'wall_ms': 2857.1, 'shortest_flag': None, 'strict_claim': 'strict_mate_upper_bound', 'cert_status': None, 'proven_upper_bound': None, 'cert_binding': None} shortest={'status': 'PASS', 'verdict': 'MATE', 'reason': None, 'plies': 49, 'nodes': 1036491, 'wall_ms': 1042.7, 'shortest_flag': 'YES', 'strict_claim': 'strict_mate_exact', 'cert_status': None, 'proven_upper_bound': None, 'cert_binding': None}",
+      "log": "logs/deep_D43.log",
+      "mate_status": "PASS",
+      "shortest_status": "PASS",
+      "modes": {
+        "solve": {
+          "status": "PASS",
+          "verdict": "MATE",
+          "reason": null,
+          "plies": 55,
+          "nodes": 96714,
+          "wall_ms": 2857.1,
+          "shortest_flag": null,
+          "strict_claim": "strict_mate_upper_bound",
+          "cert_status": null,
+          "proven_upper_bound": null,
+          "cert_binding": null
+        },
+        "shortest": {
+          "status": "PASS",
+          "verdict": "MATE",
+          "reason": null,
+          "plies": 49,
+          "nodes": 1036491,
+          "wall_ms": 1042.7,
+          "shortest_flag": "YES",
+          "strict_claim": "strict_mate_exact",
+          "cert_status": null,
+          "proven_upper_bound": null,
+          "cert_binding": null
+        }
+      }
+    },
+    {
+      "id": "D59",
+      "status": "UNKNOWN",
+      "detail": "target=59 mate_status=UNKNOWN shortest_status=UNKNOWN solve={'status': 'UNKNOWN', 'verdict': 'UNKNOWN', 'reason': 'node_limit', 'plies': None, 'nodes': 3000000, 'wall_ms': 2673.8, 'shortest_flag': None, 'strict_claim': None, 'cert_status': None, 'proven_upper_bound': None, 'cert_binding': None} shortest={'status': 'UNKNOWN', 'verdict': 'UNKNOWN', 'reason': 'node_limit', 'plies': None, 'nodes': 3000000, 'wall_ms': 2668.2, 'shortest_flag': None, 'strict_claim': None, 'cert_status': None, 'proven_upper_bound': None, 'cert_binding': None}",
+      "log": "logs/deep_D59.log",
+      "mate_status": "UNKNOWN",
+      "shortest_status": "UNKNOWN",
+      "modes": {
+        "solve": {
+          "status": "UNKNOWN",
+          "verdict": "UNKNOWN",
+          "reason": "node_limit",
+          "plies": null,
+          "nodes": 3000000,
+          "wall_ms": 2673.8,
+          "shortest_flag": null,
+          "strict_claim": null,
+          "cert_status": null,
+          "proven_upper_bound": null,
+          "cert_binding": null
+        },
+        "shortest": {
+          "status": "UNKNOWN",
+          "verdict": "UNKNOWN",
+          "reason": "node_limit",
+          "plies": null,
+          "nodes": 3000000,
+          "wall_ms": 2668.2,
+          "shortest_flag": null,
+          "strict_claim": null,
+          "cert_status": null,
+          "proven_upper_bound": null,
+          "cert_binding": null
+        }
+      }
+    }
+  ]
+}

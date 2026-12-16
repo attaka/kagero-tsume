@@ -1,0 +1,22 @@
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/kagero_tsume_plain --sfen l3S1nb1/g3S4/2g3kSr/2+P1n3+P/1+pPn1L+p2/2n1+P+P3/2KGGs3/R2+p+p4/B2L5 b l9p 1 --nodes 3000000 --threads 1 --tt-mb 32 --time-ms 8000
+Verdict : MATE (verified=YES, plies=55) claim=strict_mate_upper_bound surplus=YES surplus_r=2
+PV (JP) : ▲８七玉 △８八桂成 ▲同角 △７七桂成 ▲同角 △６六桂 ▲４三銀成 △同桂 ▲４二銀 △同玉 ▲９二飛成 △同香 ▲５四桂打 △５二玉 ▲４四桂打 △５三玉 ▲５二金打 △５四玉 ▲６五と △同玉 ▲６六金 △５四玉 ▲６五金 △同玉 ▲６八香 △同と ▲６六金 △５四玉 ▲５五歩打 △同桂 ▲同金 △４三玉 ▲５四金 △同玉 ▲６六桂打 △４三玉 ▲５五桂打 △３三玉 ▲３二桂成 △同角 ▲４三桂成 △同角 ▲５四桂 △６六歩打 ▲４三香成 △同玉 ▲４二桂成 △５四玉 ▲４三角打 △４四玉 ▲３四銀成 △同と ▲６六角 △５五歩打 ▲同角
+PV (USI): 7g8g 7f8h+ 9i8h 6e7g+ 8h7g 5d6f 5b4c+ 3a4c 5a4b 3c4b 9h9b+ 9a9b N*5d 4b5b N*4d 5b5c G*5b 5c5d 5f6e 5d6e 6g6f 6e5d 6f6e 5d6e 6i6h 5h6h 5g6f 6e5d P*5e 4c5e 6f5e 5d4c 5e5d 4c5d N*6f 5d4c N*5e 4c3c 4d3b+ 2a3b 5e4c+ 3b4c 6f5d P*6f 4e4c+ 3c4c 5d4b+ 4c5d B*4c 5d4d 2c3d+ 3e3d 7g6f P*5e 6f5e
+NoMudaai: plies=43 claim=operational_mudaai_length method=nominal_search surplus=NO (removed_pairs=0, cut_plies=12, nominal_nodes=2791193) surplus_r=0
+PV (NoMudaai JP) : ▲８七玉 △８八桂成 ▲同角 △７七桂成 ▲同角 △６六桂 ▲４三銀成 △同桂 ▲４二銀 △同玉 ▲９二飛成 △同香 ▲５四桂打 △５二玉 ▲４四桂打 △５三玉 ▲５二金打 △５四玉 ▲６五と △同玉 ▲６六金 △５四玉 ▲６五金 △同玉 ▲６八香 △同と ▲６六金 △５四玉 ▲５五歩打 △同桂 ▲同金 △４三玉 ▲５四金 △同玉 ▲６六桂打 △４三玉 ▲５五桂打 △３三玉 ▲３二桂成 △同角 ▲４三桂成 △同角 ▲５四桂
+PV (NoMudaai USI): 7g8g 7f8h+ 9i8h 6e7g+ 8h7g 5d6f 5b4c+ 3a4c 5a4b 3c4b 9h9b+ 9a9b N*5d 4b5b N*4d 5b5c G*5b 5c5d 5f6e 5d6e 6g6f 6e5d 6f6e 5d6e 6i6h 5h6h 5g6f 6e5d P*5e 4c5e 6f5e 5d4c 5e5d 4c5d N*6f 5d4c N*5e 4c3c 4d3b+ 2a3b 5e4c+ 3b4c 6f5d
+Stats   : nodes=96714 tt_hits=83838 mate1_hits=1460 mudaai_skips=0 tca_bumps=1587 loop_cuts=3442 inter_nodes=4417 inter_opened=12275/40187 search_ms=96.81 verify_ms=2.93 time=2846.47ms
+
+[exit=0 elapsed_ms=2852.6]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-7pjm02o6/bin/kagero_tsume_plain --sfen l3S1nb1/g3S4/2g3kSr/2+P1n3+P/1+pPn1L+p2/2n1+P+P3/2KGGs3/R2+p+p4/B2L5 b l9p 1 --nodes 3000000 --threads 1 --tt-mb 32 --time-ms 8000 --shortest --no-nominal
+Verdict : MATE (verified=YES, plies=49, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=3
+PV (JP) : ▲８七玉 △８八桂成 ▲同角 △７七桂成 ▲同角 △６六桂 ▲４三銀成 △同桂 ▲４二銀 △同玉 ▲９二飛成 △同香 ▲５四桂打 △５二玉 ▲４四桂打 △５三玉 ▲５二金打 △５四玉 ▲６五と △同玉 ▲６六金 △５四玉 ▲６五金 △同玉 ▲６八香 △同と ▲６六金 △５四玉 ▲５五歩打 △同桂 ▲同金 △４三玉 ▲５四金 △同玉 ▲６六桂打 △４三玉 ▲５五桂打 △３三玉 ▲３二桂成 △同角 ▲４三桂成 △同角 ▲５四桂 △６六歩打 ▲同角 △５五歩打 ▲同角 △４四歩打 ▲同角
+PV (USI): 7g8g 7f8h+ 9i8h 6e7g+ 8h7g 5d6f 5b4c+ 3a4c 5a4b 3c4b 9h9b+ 9a9b N*5d 4b5b N*4d 5b5c G*5b 5c5d 5f6e 5d6e 6g6f 6e5d 6f6e 5d6e 6i6h 5h6h 5g6f 6e5d P*5e 4c5e 6f5e 5d4c 5e5d 4c5d N*6f 5d4c N*5e 4c3c 4d3b+ 2a3b 5e4c+ 3b4c 6f5d P*6f 7g6f P*5e 6f5e P*4d 5e4d
+NoMudaai: plies=43 claim=operational_mudaai_length method=post_filter surplus=NO (removed_pairs=0, cut_plies=6, nominal_nodes=0) surplus_r=0
+PV (NoMudaai JP) : ▲８七玉 △８八桂成 ▲同角 △７七桂成 ▲同角 △６六桂 ▲４三銀成 △同桂 ▲４二銀 △同玉 ▲９二飛成 △同香 ▲５四桂打 △５二玉 ▲４四桂打 △５三玉 ▲５二金打 △５四玉 ▲６五と △同玉 ▲６六金 △５四玉 ▲６五金 △同玉 ▲６八香 △同と ▲６六金 △５四玉 ▲５五歩打 △同桂 ▲同金 △４三玉 ▲５四金 △同玉 ▲６六桂打 △４三玉 ▲５五桂打 △３三玉 ▲３二桂成 △同角 ▲４三桂成 △同角 ▲５四桂
+PV (NoMudaai USI): 7g8g 7f8h+ 9i8h 6e7g+ 8h7g 5d6f 5b4c+ 3a4c 5a4b 3c4b 9h9b+ 9a9b N*5d 4b5b N*4d 5b5c G*5b 5c5d 5f6e 5d6e 6g6f 6e5d 6f6e 5d6e 6i6h 5h6h 5g6f 6e5d P*5e 4c5e 6f5e 5d4c 5e5d 4c5d N*6f 5d4c N*5e 4c3c 4d3b+ 2a3b 5e4c+ 3b4c 6f5d
+Stats   : nodes=1036491 tt_hits=83860 mate1_hits=11210 mudaai_skips=0 tca_bumps=1587 loop_cuts=3442 inter_nodes=36410 inter_opened=103806/368860 search_ms=99.20 verify_ms=3.02 time=1030.76ms
+
+[exit=0 elapsed_ms=1037.9]
+

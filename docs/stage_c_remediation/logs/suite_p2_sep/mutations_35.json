@@ -1,0 +1,225 @@
+{
+  "kt_commit": "cb6230d5d1696a7d4a7f9169e95e3def507f6dbe",
+  "adv_commit": "409d58efa74bbc1add999fde2584ae417834ca6a",
+  "total_mutants": 35,
+  "counts": {
+    "KILLED": 35,
+    "SURVIVED": 0,
+    "INVALID": 0,
+    "CRASH": 0,
+    "TIMEOUT": 0,
+    "NOT_RUN": 0
+  },
+  "mutants": [
+    {
+      "mutant_id": "M01_SKIP_UCHIFUZUME",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-02A (mut got VALID/NONE vs exp INVALID/ILLEGAL_MOVE)"
+    },
+    {
+      "mutant_id": "M01_SKIP_SELF_CHECK",
+      "result": "KILLED",
+      "patterns_applied": 8,
+      "detail": "ADV-07D (mut got INVALID/MISSING_BRANCH vs exp INVALID/ILLEGAL_MOVE)"
+    },
+    {
+      "mutant_id": "M01_SKIP_CHECK_OBLIGATION",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-02F (mut got INVALID/INVALID_TERMINAL vs exp INVALID/ILLEGAL_MOVE)"
+    },
+    {
+      "mutant_id": "M02_SKIP_MISSING_EVASION",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-01A (mut got VALID/NONE vs exp INVALID/MISSING_BRANCH)"
+    },
+    {
+      "mutant_id": "M02_SKIP_MISSING_CHECK",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-01C (mut got VALID/NONE vs exp INVALID/MISSING_BRANCH)"
+    },
+    {
+      "mutant_id": "M02_ALLOW_DUP_BRANCH",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-01D (mut got VALID/NONE vs exp INVALID/EXTRA_OR_DUPLICATE_BRANCH)"
+    },
+    {
+      "mutant_id": "M02_ALLOW_EMPTY_ATTACK_ALL",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-01F (mut got INVALID/INVALID_TERMINAL vs exp INVALID/MISSING_BRANCH)"
+    },
+    {
+      "mutant_id": "M03_SKIP_PIECE_CONSERVATION",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-11J (mut got VALID/NONE vs exp INVALID/MALFORMED_HEADER_OR_SFEN)"
+    },
+    {
+      "mutant_id": "M04_SKIP_MATE_REVISIT",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-05A (mut got VALID/NONE vs exp INVALID/HISTORY_REVISIT)"
+    },
+    {
+      "mutant_id": "M04_IGNORE_PREFIX_HIST",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-05D (mut got INVALID/ILLEGAL_MOVE vs exp INVALID/HISTORY_REVISIT)"
+    },
+    {
+      "mutant_id": "M04_SKIP_PATH_DEP_CHECK",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-05B (mut got VALID/NONE vs exp INVALID/PATH_DEPENDENT_SHARING)"
+    },
+    {
+      "mutant_id": "M05_SKIP_CYCLE_MATE",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-09A (mut got VALID/NONE vs exp INVALID/CYCLE_DETECTED)"
+    },
+    {
+      "mutant_id": "M05_SKIP_CYCLE_LB",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-09B (mut got VALID/NONE vs exp INVALID/CYCLE_DETECTED)"
+    },
+    {
+      "mutant_id": "M05_SKIP_UNREACHABLE",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-09C (mut got VALID/NONE vs exp INVALID/UNREACHABLE_NODE)"
+    },
+    {
+      "mutant_id": "M06_BOARD_ONLY_KEY",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-04A (mut got VALID/NONE vs exp INVALID/STATE_MISMATCH)"
+    },
+    {
+      "mutant_id": "M06_SKIP_STATE_MISMATCH",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-04A (mut got VALID/NONE vs exp INVALID/STATE_MISMATCH)"
+    },
+    {
+      "mutant_id": "M06_INFERIOR_HAND_AS_REP",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-06C (mut got VALID/NONE vs exp INVALID/INVALID_TERMINAL)"
+    },
+    {
+      "mutant_id": "M07_ALLOW_OVERFLOW_U32",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-11H (mut got VALID/NONE vs exp INVALID/MALFORMED_HEADER_OR_SFEN)"
+    },
+    {
+      "mutant_id": "M07_ALLOW_NEGATIVE_BOUND",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-11K (mut got VALID/NONE vs exp INVALID/MALFORMED_HEADER_OR_SFEN)"
+    },
+    {
+      "mutant_id": "M08_SKIP_UB_CHECK",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-04C (mut got VALID/NONE vs exp INVALID/BOUND_VIOLATION)"
+    },
+    {
+      "mutant_id": "M08_SKIP_LB_CHECK",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-08C (mut got VALID/NONE vs exp INVALID/BOUND_VIOLATION)"
+    },
+    {
+      "mutant_id": "M09_IGNORE_VERSION",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "NAT-07 (mut got INVALID/MALFORMED_HEADER_OR_SFEN vs exp UNKNOWN/UNSUPPORTED_FORMAT_VERSION)"
+    },
+    {
+      "mutant_id": "M09_IGNORE_CLAIM",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-11B (mut got VALID/NONE vs exp INVALID/MALFORMED_HEADER_OR_SFEN)"
+    },
+    {
+      "mutant_id": "M09_IGNORE_KING_MODE",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-11C (mut got VALID/NONE vs exp INVALID/MALFORMED_HEADER_OR_SFEN)"
+    },
+    {
+      "mutant_id": "M09_ALLOW_FORBIDDEN_KIND",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-03A (mut got VALID/NONE vs exp INVALID/FORBIDDEN_NODE_KIND)"
+    },
+    {
+      "mutant_id": "M09_IGNORE_DUP_NODE_ID",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-11G (mut got INVALID/INVALID_TERMINAL vs exp INVALID/MALFORMED_HEADER_OR_SFEN)"
+    },
+    {
+      "mutant_id": "M09_IGNORE_BUDGET",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-10A (mut got VALID/NONE vs exp UNKNOWN/VERIFY_NODE_LIMIT)"
+    },
+    {
+      "mutant_id": "M10_SKIP_BE_NOT_MATED",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "NAT-BE-01 (mut got VALID/NONE vs exp INVALID/INVALID_TERMINAL)"
+    },
+    {
+      "mutant_id": "M10_SKIP_BE_TERM_ORDER",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "NAT-BE-01 (mut got VALID/NONE vs exp INVALID/INVALID_TERMINAL)"
+    },
+    {
+      "mutant_id": "M11_SKIP_EVAL_ORDER_VER_FIRST",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "NAT-07 (mut got INVALID/MALFORMED_HEADER_OR_SFEN vs exp UNKNOWN/UNSUPPORTED_FORMAT_VERSION)"
+    },
+    {
+      "mutant_id": "M11_SKIP_UNKNOWN_FIELD_REJECT",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "NAT-04 (mut got VALID/NONE vs exp INVALID/MALFORMED_HEADER_OR_SFEN)"
+    },
+    {
+      "mutant_id": "M12_SKIP_CORE_V1_EMPTY_HIST",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "NAT-09-COREV1 (mut got VALID/NONE vs exp UNKNOWN/UNSUPPORTED_PROFILE)"
+    },
+    {
+      "mutant_id": "M12_CONFLATE_PSTART_ATTACKER",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "NAT-09 (mut got INVALID/MALFORMED_HEADER_OR_SFEN vs exp VALID/NONE)"
+    },
+    {
+      "mutant_id": "M13_ALLOW_MISSING_HEADER_FIELDS",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "NAT-03 (mut got VALID/NONE vs exp INVALID/MALFORMED_HEADER_OR_SFEN)"
+    },
+    {
+      "mutant_id": "M13_ALLOW_MALFORMED_DAG_OR_JSON",
+      "result": "KILLED",
+      "patterns_applied": 1,
+      "detail": "ADV-11D (mut got VALID/NONE vs exp INVALID/NODE_ID_OUT_OF_RANGE)"
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+adversarial_dataset_47: 47/47 PASSED
+Error: KAGERO_NATIVE_DIRECT_DIR or KAGERO_ADV_DIR must be set (host path fallback removed)

@@ -53,6 +53,7 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
 - 探索制限を理由とする誤った `NO_MATE` が発生しないこと。
 - 既存の回帰テストが全件成功すること。
 - 新規不具合に対応した回帰テストが追加されていること。
+- **状態**：完了・ローカル `main` マージ済み（`70e47bd`、Step 0 決定的タイムアウトテスト修正 `f986517`、全 52 件 PASS・ASan/UBSan/TSan PASS・`formal-52` 退行ゼロ・独立レビュー `APPROVE`）。
 
 ---
 
@@ -60,17 +61,20 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
 
 - **優先度**：P1
 - **目的**：探索結果を独立して検証可能な証明へ変換する。
+- **詳細仕様書**：
+  - 数学的証明モデル：`docs/PROOF_MODEL.md`
+  - 証明書型・シリアライズ仕様：`docs/CERTIFICATE_FORMAT.md`
+  - 全体仕様・段階的実装計画：`docs/PHASE2_SPEC.md`
+  - 検証・テスト計画：`docs/PHASE2_TEST_PLAN.md`
 
-### 実施項目
-- 以下の証明形式を設計・実装する：
-  - 強制詰み証明（`MateCertificate`）
-  - 不詰み証明（`NoMateCertificate`）
-  - 手数上界証明（`ValueUpperBoundCertificate`）
-  - 手数下界証明（`ValueLowerBoundCertificate`）
-  - 証明DAG（`ProofDag`）
-- 最短手数の確定には、手数上界と手数下界の双方の証明を必須とする。
-- 探索時の TT や内部状態に依存せず、初期局面・規則・証明書から結果を再検証できる独立検証器を実装する。
-- 証明書の仕様については RT との互換性を検討し、可能な限り共通化する。
+### 段階的実装計画（`2A`〜`2G`）
+- **2A**：数学的仕様と型契約（`MateCertificate`, `NoMateCertificate`, `ValueUpperBoundCertificate`, `ValueLowerBoundCertificate`, `ProofDag`, `VerificationResult`）
+- **2B**：TT 非依存の独立検証器＋TCB 単体検証（合法手再生成・網羅性・履歴契約・ゼロトラスト DAG 共有検証・リソース中断 `UNKNOWN` 分離）
+- **2C**：詰み証明書生成（強制詰み・手数上界証明書の抽出と統合検証）
+- **2D**：有界不詰み・手数境界証明（`ValueLowerBoundCertificate` 抽出と上界 $\text{Mate}_{\le n}$＋下界 $\text{NoMate}_{\le n-2}$ による最短確定）
+- **2E**：無制限不詰み証明（閉じた位置不変・玉方不変戦略 `NoMateCertificate` の抽出と独立検証）
+- **2F**：`ProofDag` 共有・JSON 永続化・外部検証 API（`--export-cert` / `--verify-cert`）
+- **2G**：C++ オラクル＋RT 相互照合・22種攻撃的改ざんテスト・Sanitizer・`formal-52` 比較・独立レビュー
 
 ### 完了条件
 - 詰み証明を外部へ出力できること。

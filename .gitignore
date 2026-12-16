@@ -1,5 +1,7 @@
 kagero_tsume
 build/
+build_test/
+web/
 *.o
 *.dSYM/
 bench/manifests/
@@ -7,6 +9,8 @@ bench/results/
 *.csv
 *.tsv
 *manifest*.json
+!docs/phase2_adversarial_dataset/manifest.json
+!docs/phase2_adversarial_dataset/native_direct/native_manifest.json
 results_*.json
 .DS_Store
 .vscode/

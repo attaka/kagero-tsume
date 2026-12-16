@@ -1,0 +1,67 @@
+$ make CXX=clang++ pgo
+clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Isrc -fprofile-instr-generate=kagero_%p.profraw -o kagero_tsume.profgen src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp
+LLVM_PROFILE_FILE="kagero_%p.profraw" ./kagero_tsume.profgen --bench > /dev/null
+xcrun llvm-profdata merge -output=kagero.profdata kagero_*.profraw
+clang++ -O3 -std=c++20 -mcpu=apple-m2 -flto=thin -Wall -Wextra -Werror -pthread -Wno-profile-instr-unprofiled -Isrc -fprofile-instr-use=kagero.profdata -o kagero_tsume src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp
+rm -f kagero_tsume.profgen kagero_*.profraw kagero.profdata
+
+[exit=0 elapsed_ms=23467.1]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/pgo_build/kagero_tsume --self-test
+=== Kagero-Tsume v0.6.3 (M2 NEON + #222 Nominal + REQ-003 Eval) Self-Test & Benchmark ===
+[PASS] T01_1ply_atamakin          MATE    plies=1  ver=OK nodes=1      ms=0.19    ▲２二金打
+[PASS] T02_uchifuzume_illegal     NO_MATE plies=0  ver=-- nodes=31     ms=0.13  
+[PASS] T03_tsukifuzume_legal      MATE    plies=1  ver=OK nodes=1      ms=0.01    ▲２二歩成
+[PASS] T04_1ply_double_check      MATE    plies=1  ver=OK nodes=1      ms=0.01    ▲１二角成
+[PASS] T05_3ply_sacrifice         MATE    plies=3  ver=OK nodes=6      ms=9.47    ▲１二金打 △同銀 ▲２二金打
+[PASS] T06_3ply_rook_battery      MATE    plies=3  ver=OK nodes=51     ms=4.15    ▲２二金打 △同銀 ▲同銀成
+[PASS] T07_3ply_avoid_uchifuzume  MATE    plies=3  ver=OK nodes=54     ms=2.34    ▲２二飛打 △３一玉 ▲３二飛成
+[PASS] T08_5ply_knight_gold       MATE    plies=5  ver=OK nodes=291    ms=2.58    ▲２一金打 △同玉 ▲３三桂打 △１一玉 ▲２一金打
+[PASS] T09_5ply_pin_mate          MATE    plies=5  ver=OK nodes=27     ms=2.04    ▲２二歩成 △同玉 ▲２三金打 △２一玉 ▲２二金打
+[PASS] T10_7ply_silver_recap      MATE    plies=7  ver=OK nodes=385    ms=2.57    ▲２二金打 △同銀 ▲同歩成 △同玉 ▲２三銀打 △２一玉 ▲２二金打
+[PASS] T11_9ply_rook_gold         MATE    plies=9  ver=OK nodes=3203   ms=6.31    ▲１二金打 △同金 ▲同歩成 △同玉 ▲１四飛打 △２三玉 ▲２四金打 △２二玉 ▲３二金打
+[PASS] T12_no_mate_open_king      NO_MATE plies=0  ver=-- nodes=18     ms=0.02  
+[PASS] T13_perpetual_loop         NO_MATE plies=0  ver=-- nodes=1127   ms=1.14  
+[PASS] T14_9ply_rook_sacrifice    MATE    plies=9  ver=OK nodes=643    ms=3.68    ▲１二金打 △同金 ▲同歩成 △同銀 ▲同飛成 △同玉 ▲１三金打 △１一玉 ▲１二金打
+[PASS] T15_11ply_rook_gold        MATE    plies=11 ver=OK nodes=6731   ms=8.51    ▲１二金打 △同金 ▲同歩成 △同玉 ▲１四飛打 △２三玉 ▲２四金打 △２二玉 ▲２三金打 △３一玉 ▲３二歩成
+[PASS] T16_no_mate_with_gold      NO_MATE plies=0  ver=-- nodes=6344   ms=4.52  
+[PASS] T17_distant_m1_ph_1T       NO_MATE plies=3  ver=OK nodes=75     ms=0.06  
+[PASS] T18_distant_m1_ph_4T       NO_MATE plies=3  ver=OK nodes=128    ms=0.29  
+[PASS] T19_bdom_distant_m1_1T     NO_MATE plies=3  ver=OK
+[PASS] T20_bdom_distant_m1_4T     NO_MATE plies=3  ver=OK
+[PASS] T21_nominal_3to1_1T        MATE    plies=1  ver=OK
+[PASS] T22_nominal_3to1_4T        MATE    plies=1  ver=OK
+[PASS] T23_staged_inter_only_1T   MATE    plies=3  ver=OK
+[PASS] T24_staged_inter_only_4T   MATE    plies=3  ver=OK
+[PASS] T25_staged_inter_refute_1T NO_MATE plies=0  ver=OK
+[PASS] T26_staged_inter_refute_4T NO_MATE plies=0  ver=OK
+[PASS] T27_instant_mudaai_sh_1T   MATE    plies=3  ver=OK
+[PASS] T28_instant_mudaai_sh_4T   MATE    plies=3  ver=OK
+[PASS] T29_split_tt_pressure_1T   MATE    plies=9  ver=OK
+[PASS] T30_split_tt_pressure_4T   MATE    plies=9  ver=OK
+[PASS] T31_sakui_hendo_1T         MATE    plies=3  ver=OK
+[PASS] T32_sakui_hendo_4T         MATE    plies=3  ver=OK
+[PASS] T33_bounded_staged_1T      MATE    plies=11 ver=OK
+[PASS] T34_bounded_staged_4T      MATE    plies=11 ver=OK
+[PASS] T35_nominal_used_inter_1T  MATE    plies=5  ver=OK
+[PASS] T36_nominal_used_inter_4T  MATE    plies=5  ver=OK
+[PASS] T37_pv_minimax_anc_1T      MATE    plies=5  ver=OK
+[PASS] T38_pv_minimax_anc_4T      MATE    plies=5  ver=OK
+[PASS] T39_depth_limit_unk_1T     UNKNOWN reason=depth_limit
+[PASS] T40_depth_limit_unk_4T     UNKNOWN reason=depth_limit
+[PASS] T41_indep_proof_no_tt_pol  PASS   
+[PASS] T42_budget_time_stop_1T    PASS   
+[PASS] T43_budget_time_stop_4T    PASS   
+[PASS] T44_verify_fail_downgrade  UNKNOWN reason=verification_failed
+[PASS] T45_stage2_abort_keep_mate MATE    claim=strict_mate_upper_bound
+[PASS] T46_uniqueness_unknown_br  PASS   
+[PASS] T47_movelist_cap_spill     PASS    checks=54 spill=605
+[PASS] T48_bounded_ply0_hand_1T   PASS   
+[PASS] T49_bounded_ply0_hand_4T   PASS   
+[PASS] T50_sfen_strict_valid      PASS   
+[PASS] T51_usi_state_stop_life    PASS   
+[PASS] T52_4path_parity_stack     PASS   
+Summary: 52/52 passed | total_nodes=18914 tt_hits=12867 mudaai_skips=159 tca_bumps=123 total_time=47.67ms (396769 nps)
+
+[exit=0 elapsed_ms=380.8]
+

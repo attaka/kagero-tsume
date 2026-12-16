@@ -1,0 +1,32 @@
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/kagero_tsume_plain --sfen 7n1/1lpppppp1/1l7/1l7/1l7/1p7/2K+N+N+N+P+P1/1PPPPPPPP/5k1GR b 3G4SP2B 1 --nodes 3000000 --threads 1 --tt-mb 32 --time-ms 8000 --export-cert /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/d35_solve.json --force
+Verdict : MATE (verified=YES, plies=33) claim=strict_mate_upper_bound surplus=YES surplus_r=1
+PV (JP) : ▲３九金 △５九玉 ▲４九金 △６九玉 ▲５九金 △７九玉 ▲６九金 △８九玉 ▲７九金 △９八玉 ▲８九金 △９七玉 ▲９八歩打 △９六玉 ▲９七金打 △９五玉 ▲９六金打 △９四玉 ▲９五銀打 △９三玉 ▲９四銀打 △９二玉 ▲９三銀打 △８一玉 ▲８二銀成 △同玉 ▲９三角打 △７三玉 ▲８二角打 △７四玉 ▲６四金打 △７五玉 ▲６六銀打
+PV (USI): 2i3i 4i5i 3i4i 5i6i 4i5i 6i7i 5i6i 7i8i 6i7i 8i9h 7i8i 9h9g P*9h 9g9f G*9g 9f9e G*9f 9e9d S*9e 9d9c S*9d 9c9b S*9c 9b8a 9c8b+ 8a8b B*9c 8b7c B*8b 7c7d G*6d 7d7e S*6f
+NoMudaai: plies=31 claim=operational_mudaai_length method=nominal_search surplus=NO (removed_pairs=0, cut_plies=0, nominal_nodes=3321931) surplus_r=0
+PV (NoMudaai JP) : ▲３九金 △５九玉 ▲４九金 △６九玉 ▲５九金 △７九玉 ▲６九金 △８九玉 ▲７九金打 △９八玉 ▲８九角打 △９七玉 ▲９八銀打 △９六玉 ▲９七歩打 △９五玉 ▲９六銀打 △９四玉 ▲８五銀 △同香 ▲９五銀打 △同玉 ▲９六香打 △８四玉 ▲９三角打 △７三玉 ▲７四銀打 △６四玉 ▲６五金打 △５三玉 ▲５四金打
+PV (NoMudaai USI): 2i3i 4i5i 3i4i 5i6i 4i5i 6i7i 5i6i 7i8i G*7i 8i9h B*8i 9h9g S*9h 9g9f P*9g 9f9e S*9f 9e9d 9f8e 8d8e S*9e 9d9e L*9f 9e8d B*9c 8d7c S*7d 7c6d G*6e 6d5c G*5d
+Stats   : nodes=1 tt_hits=1 mate1_hits=0 mudaai_skips=0 tca_bumps=0 loop_cuts=0 inter_nodes=0 inter_opened=0/0 search_ms=0.00 verify_ms=0.06 time=2251.90ms
+CertOut : /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/d35_solve.json (kind=mate, status=VALID, bytes=5386)
+
+[exit=0 elapsed_ms=4635.4]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/kagero_tsume_plain --verify-cert /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/d35_solve.json
+{"status":"VALID","failure_kind":"NONE","certificate_kind":"mate","verified_nodes":92,"verified_edges":45,"proven_upper_bound":33,"proven_lower_bound":0,"message":""}
+
+[exit=0 elapsed_ms=4.6]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/kagero_tsume_plain --sfen 7n1/1lpppppp1/1l7/1l7/1l7/1p7/2K+N+N+N+P+P1/1PPPPPPPP/5k1GR b 3G4SP2B 1 --nodes 3000000 --threads 1 --tt-mb 32 --time-ms 8000 --shortest --no-nominal --export-cert /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/d35_shortest.json --force
+Verdict : MATE (verified=YES, plies=31, shortest=NO) claim=strict_mate_upper_bound surplus=YES surplus_r=2
+PV (JP) : ▲３九金 △５九玉 ▲４九金 △６九玉 ▲５九金 △７九玉 ▲６九金 △８九玉 ▲７九金 △９八玉 ▲８九金 △９七玉 ▲９八歩打 △９六玉 ▲９七金打 △９五玉 ▲９六銀打 △９四玉 ▲８五銀 △同香 ▲９五金打 △同玉 ▲９六香打 △８四玉 ▲７五銀打 △同玉 ▲６六銀打 △７四玉 ▲６五銀打 △７三玉 ▲７四金打
+PV (USI): 2i3i 4i5i 3i4i 5i6i 4i5i 6i7i 5i6i 7i8i 6i7i 8i9h 7i8i 9h9g P*9h 9g9f G*9g 9f9e S*9f 9e9d 9f8e 8d8e G*9e 9d9e L*9f 9e8d S*7e 8d7e S*6f 7e7d S*6e 7d7c G*7d
+NoMudaai: plies=31 claim=operational_mudaai_length method=same_as_strict surplus=YES (removed_pairs=0, cut_plies=0, nominal_nodes=0) surplus_r=2
+Stats   : nodes=3000000 tt_hits=1 mate1_hits=45385 mudaai_skips=0 tca_bumps=0 loop_cuts=0 inter_nodes=86781 inter_opened=159139/330817 search_ms=0.00 verify_ms=0.09 time=2085.26ms
+CertOut : /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/d35_shortest.json (kind=value_upper_bound, status=VALID, bytes=7510)
+
+[exit=0 elapsed_ms=4151.7]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/kagero_tsume_plain --verify-cert /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/d35_shortest.json
+{"status":"VALID","failure_kind":"NONE","certificate_kind":"value_upper_bound","verified_nodes":132,"verified_edges":65,"proven_upper_bound":31,"proven_lower_bound":0,"message":""}
+
+[exit=0 elapsed_ms=3.6]
+

@@ -1,0 +1,16 @@
+=== CLI --verify-cert nonexistent.json ===
+Kagero-Tsume (陽炎詰) v0.6.3 (M2 NEON + #222 Nominal + REQ-003 Eval) - C++20 Tsume-Shogi Solver
+Usage:
+  kagero_tsume --self-test
+  kagero_tsume --bench
+  kagero_tsume --sfen "<SFEN>" [--shortest] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]
+  kagero_tsume --usi
+EXIT=0
+=== CLI --unknown-flag ===
+Kagero-Tsume (陽炎詰) v0.6.3 (M2 NEON + #222 Nominal + REQ-003 Eval) - C++20 Tsume-Shogi Solver
+Usage:
+  kagero_tsume --self-test
+  kagero_tsume --bench
+  kagero_tsume --sfen "<SFEN>" [--shortest] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--threads N] [--tt-mb MB] [--nodes N]
+  kagero_tsume --usi
+EXIT=0

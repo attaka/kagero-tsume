@@ -1,0 +1,12 @@
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/kagero_tsume_plain --sfen 4k4/9/9/9/9/9/9/9/9 b B4G2S9P2rb2s4n4l9p 1 --nodes 3000000 --threads 1 --tt-mb 32 --time-ms 8000
+Verdict : UNKNOWN (reason=node_limit)
+Stats   : nodes=3000000 tt_hits=2563083 mate1_hits=24770 mudaai_skips=573 tca_bumps=226612 loop_cuts=191809 inter_nodes=165751 inter_opened=262822/1777689 search_ms=2666.47 verify_ms=0.00 time=2666.49ms
+
+[exit=0 elapsed_ms=2673.8]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-73_p1nul/bin/kagero_tsume_plain --sfen 4k4/9/9/9/9/9/9/9/9 b B4G2S9P2rb2s4n4l9p 1 --nodes 3000000 --threads 1 --tt-mb 32 --time-ms 8000 --shortest --no-nominal
+Verdict : UNKNOWN (reason=node_limit)
+Stats   : nodes=3000000 tt_hits=2563083 mate1_hits=24770 mudaai_skips=573 tca_bumps=226612 loop_cuts=191809 inter_nodes=165751 inter_opened=262822/1777689 search_ms=2660.64 verify_ms=0.00 time=2660.66ms
+
+[exit=0 elapsed_ms=2668.2]
+

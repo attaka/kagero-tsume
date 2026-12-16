@@ -1,0 +1,43 @@
+$ /Users/ataka/.elan/bin/lean formal/KageroPhase2.lean
+'KageroPhase2.wpos_mono' does not depend on any axioms
+'KageroPhase2.histB_implies_pos' does not depend on any axioms
+'KageroPhase2.wpos_to_histB_inv' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.pos_implies_histB_empty' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.root_equiv_empty' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_08_nomate_soundness' does not depend on any axioms
+'KageroPhase2.thm_08_nomate_hist_soundness' does not depend on any axioms
+'KageroPhase2.thm_05_hand_dominance_pos' does not depend on any axioms
+'KageroPhase2.thm_dag_01_counterexample' depends on axioms: [propext, Quot.sound]
+'KageroPhase2.thm_01_path1_wins' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_01_path2_loses' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_17_unchecked_bound_exhausted_unsound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_17_guarded_lb_hist_soundness' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_17_guarded_lb_root_soundness' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_17_unguarded_lb_hist_requires_d_plus_1' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_17_unguarded_lb_root_requires_d_plus_1' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_23_price_wins_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_23_local_preservation_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.sim_unit_not_1' depends on axioms: [propext]
+'KageroPhase2.sim_zero1_not_1' depends on axioms: [propext]
+'KageroPhase2.sim_zero2_not_1' depends on axioms: [propext]
+'KageroPhase2.sim_zeroBoth_wins_1' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_23_s5_path_monotone_subset' depends on axioms: [propext]
+'KageroPhase2.price_wins_height_mono' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_27_local_subtree_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_27_global_value_preservation' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_27_seq_composition' does not depend on any axioms
+'KageroPhase2.thm_27_non_confluence' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_33_exact_price_unique' does not depend on any axioms
+'KageroPhase2.thm_33_global_exact_preservation' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_33_seq_exact_preservation' does not depend on any axioms
+'KageroPhase2.thm_34_shortest_pos_unique' does not depend on any axioms
+'KageroPhase2.thm_34_cook_free_unique_move' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_34_order_independent_sakui_cert' does not depend on any axioms
+'KageroPhase2.thm_40_bridge_mated_iff' depends on axioms: [propext]
+'KageroPhase2.thm_40_bridge_root_equiv' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_40_bridge_satbound_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'KageroPhase2.thm_40_bridge_nomate_sound' does not depend on any axioms
+'KageroPhase2.thm_40_bridge_hand_dominance_pos' depends on axioms: [propext, Quot.sound]
+
+[exit=0 elapsed_ms=2736.1]
+

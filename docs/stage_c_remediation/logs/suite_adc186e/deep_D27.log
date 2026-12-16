@@ -1,0 +1,20 @@
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-t68f00n3/bin/kagero_tsume_plain --sfen 3n5/1lpp5/1l7/1l7/1l7/1p7/2K+P+N+N+P+P+P/1PPPPPPPP/5k1GR b 3G4SP 1 --nodes 3000000 --threads 1 --tt-mb 32 --time-ms 8000
+Verdict : MATE (verified=YES, plies=27) claim=strict_mate_upper_bound surplus=YES surplus_r=1
+PV (JP) : ▲３九金 △５九玉 ▲４九金 △６九玉 ▲５九金 △７九玉 ▲６九金 △８九玉 ▲７九金 △９八玉 ▲９九銀打 △９七玉 ▲９八銀打 △９六玉 ▲９七銀打 △９五玉 ▲９六銀打 △９四玉 ▲９五金打 △９三玉 ▲９四歩打 △９二玉 ▲９三金打 △８一玉 ▲９二金打 △７一玉 ▲８二金
+PV (USI): 2i3i 4i5i 3i4i 5i6i 4i5i 6i7i 5i6i 7i8i 6i7i 8i9h S*9i 9h9g S*9h 9g9f S*9g 9f9e S*9f 9e9d G*9e 9d9c P*9d 9c9b G*9c 9b8a G*9b 8a7a 9b8b
+NoMudaai: plies=27 claim=operational_mudaai_length method=nominal_search surplus=NO (removed_pairs=0, cut_plies=0, nominal_nodes=346702) surplus_r=0
+PV (NoMudaai JP) : ▲３九金 △５九玉 ▲４九金 △６九玉 ▲５九金 △７九玉 ▲６九金 △８九玉 ▲７九金 △９八玉 ▲８九金 △９七玉 ▲９八銀打 △９六玉 ▲９七銀打 △９五玉 ▲９六銀打 △９四玉 ▲９五銀打 △９三玉 ▲９四金打 △９二玉 ▲９三歩打 △８一玉 ▲９二金打 △７一玉 ▲８一金打
+PV (NoMudaai USI): 2i3i 4i5i 3i4i 5i6i 4i5i 6i7i 5i6i 7i8i 6i7i 8i9h 7i8i 9h9g S*9h 9g9f S*9g 9f9e S*9f 9e9d S*9e 9d9c G*9d 9c9b P*9c 9b8a G*9b 8a7a G*8a
+Stats   : nodes=6000 tt_hits=25 mate1_hits=5 mudaai_skips=0 tca_bumps=0 loop_cuts=1628 inter_nodes=0 inter_opened=0/0 search_ms=3.31 verify_ms=0.17 time=236.61ms
+
+[exit=0 elapsed_ms=244.0]
+
+$ /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-t68f00n3/bin/kagero_tsume_plain --sfen 3n5/1lpp5/1l7/1l7/1l7/1p7/2K+P+N+N+P+P+P/1PPPPPPPP/5k1GR b 3G4SP 1 --nodes 3000000 --threads 1 --tt-mb 32 --time-ms 8000 --shortest --no-nominal
+Verdict : MATE (verified=YES, plies=27, shortest=YES) claim=strict_mate_exact surplus=YES surplus_r=1
+PV (JP) : ▲３九金 △５九玉 ▲４九金 △６九玉 ▲５九金 △７九玉 ▲６九金 △８九玉 ▲７九金 △９八玉 ▲９九銀打 △９七玉 ▲９八銀打 △９六玉 ▲９七銀打 △９五玉 ▲９六銀打 △９四玉 ▲９五金打 △９三玉 ▲９四歩打 △９二玉 ▲９三金打 △８一玉 ▲９二金打 △７一玉 ▲８二金
+PV (USI): 2i3i 4i5i 3i4i 5i6i 4i5i 6i7i 5i6i 7i8i 6i7i 8i9h S*9i 9h9g S*9h 9g9f S*9g 9f9e S*9f 9e9d G*9e 9d9c P*9d 9c9b G*9c 9b8a G*9b 8a7a 9b8b
+NoMudaai: plies=27 claim=operational_mudaai_length method=same_as_strict surplus=YES (removed_pairs=0, cut_plies=0, nominal_nodes=0) surplus_r=1
+Stats   : nodes=272002 tt_hits=37 mate1_hits=6557 mudaai_skips=0 tca_bumps=0 loop_cuts=1628 inter_nodes=2334 inter_opened=2463/12777 search_ms=3.16 verify_ms=0.04 time=177.49ms
+
+[exit=0 elapsed_ms=184.3]
+

@@ -1,0 +1,39 @@
+$ python3 /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/kt/tools/stage_c/test_cdx_negative_cases.py --kt-root /var/folders/pw/7z8fgl790zqbj1zrvs2dp51w0000gn/T/stage-c-suite-n1rkxmiq/kt --kt-repo /Users/ataka/kagero-tsume-stage-c-fix --oracle-repo /Users/ataka/kagero-tsume-oracle --adv-repo /Users/ataka/kagero-tsume --stress-repo /Users/ataka/kagero-tsume --audit-repo /Users/ataka/kagero-tsume
+[FAIL    ] BUILD_PLAIN     : self-test 52/52 + phase2a..2f assertions={'2a': -1, '2b': -1, '2c': -1, '2d': -1, '2e': -1, '2f': -1}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 1,
+  "UNKNOWN": 0,
+  "TIMEOUT": 0,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+[FAIL    ] BUILD_PLAIN     : self-test 52/52 + phase2a..2f assertions={'2a': -1, '2b': -1, '2c': -1, '2d': -1, '2e': -1, '2f': -1}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 1,
+  "UNKNOWN": 0,
+  "TIMEOUT": 0,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+[FAIL    ] D27             : target=27 solve={'status': 'FAIL', 'verdict': 'MATE', 'reason': None, 'plies': 1, 'nodes': 1, 'wall_ms': 1.0, 'cert_status': None} shortest={'status': 'FAIL', 'verdict': 'MATE', 'reason': None, 'plies': 1, 'nodes': 1, 'wall_ms': 1.0, 'cert_status': None}
+
+=== Stage C Re-Verification Suite Summary ===
+{
+  "PASS": 0,
+  "FAIL": 1,
+  "UNKNOWN": 0,
+  "TIMEOUT": 0,
+  "SKIP": 0,
+  "NOT_RUN": 0
+}
+test_cdx_negative_cases: ALL PASSED
+[TEST_SUMMARY] suite=test_cdx_negative_cases build_mode=PYTHON assertions_checked=13
+
+[exit=0 elapsed_ms=2009.6]
+

@@ -1,0 +1,129 @@
+# Kagero-Tsume Phase 2 証明書設計・シリアライズ仕様（CERTIFICATE_FORMAT — 改訂候補）
+
+本書は、Phase 2 で導入する証明書型・検証結果型・シリアライズ形式（`kagero.cert.v1`）・および外部相互運用規格 `tsume.cert.v1` との分離契約を定義する。
+
+---
+
+## 1. 規格の分離と 3 層アーキテクチャ（`BLK-06`）
+
+**`kagero.cert.v1`**（Phase 2 内部独立検証用）と **`tsume.cert.v1`**（RT 等の外部システムとの相互運用交換用、定義は `docs/interop/CERTIFICATE_SPEC.md`）は**別個の規格**として管理する。両規格は共通の 3 層モデルに立脚する：
+
+1. **命題層（Proposition Layer）**: `claim` と `claim_scope`（位置ゲームの命題か、非空 `initial_history_moves` に条件付けられた命題か）。
+2. **証明規則層（Proof Rule Layer）**: `ruleset`（`king_mode`, `defender_hand_mode`, `history_contract`, `mudaai_mode`, `uchifuzume`）と許可ノード種別・証明義務。
+3. **ペイロード表現層（Payload Representation Layer）**: Kagero は `ProofDag` アリーナ形式（`kagero.cert.v1`）、RT は `ProofDag` / `DisproofCertificate` / `PositionalDefenderStrategy` 等。
+
+### 相互変換性に関する 4 概念の厳格区別（必須契約からの隔離）
+1. **同一命題を証明可能であること**: `core.v1` 上で両系が同じ数学的命題を証明対象とすること（`[PROVEN]`）。
+2. **証明書を構造保存変換可能であること**: 例えば `NoMate`（`THM-08`）や履歴整合 `Mate` DAG は構造保存変換が可能（`[PROVEN]`）。一方、`REPETITION` 葉を含む Kagero の `ValueLowerBoundCertificate` は RT の位置的不変包絡へ**構造保存変換不能**。
+3. **証明書を再探索なしに変換可能であること**: RT の `PositionalDefenderStrategy` から Kagero の `ProofDag` への変換は再探索なしでも定義可能だが、`REPETITION` 葉付き Kagero DAG から RT への逆変換は再探索なしでは不能。
+4. **多項式サイズで変換可能であること**: RT の持駒包絡から Kagero `ProofDag` への展開は持駒組合せ数に対して**最悪指数サイズ**となり多項式サイズ変換は**未証明**（`[UNPROVEN]`）。
+
+したがって、**RT 固有の持駒包絡型証明と Kagero 固有の履歴依存 DAG の相互変換は Phase 2 の必須契約に含めない**。未対応形式・未対応変換を受信した場合は必ず **`UNKNOWN (UNSUPPORTED_*)`** を返す。
+
+---
+
+## 2. 共通メタデータ契約（`CertificateHeader`）
+
+| フィールド | 型 | 必須 | 説明 |
+| --- | --- | :---: | --- |
+| `format_version` | `string` | 必須 | `"kagero.cert.v1"` 固定。未知のバージョンは `UNKNOWN (UNSUPPORTED_FORMAT_VERSION)`。 |
+| `certificate_kind` | `enum` | 必須 | `"mate"` / `"no_mate"` / `"value_upper_bound"` / `"value_lower_bound"` |
+| `ruleset` | `object` | 必須 | `{ "king_mode": "single_king" \| "dual_king", "defender_hand_mode": "remaining" \| "explicit", "history_contract": "contract_a" \| "contract_b", "mudaai_mode": "none_base_model", "uchifuzume": "forbidden" }` |
+| `initial_sfen` | `string` | 必須 | 履歴の起点局面 $P_{\text{start}}$ の正規 SFEN。 |
+| `initial_history_moves` | `string[]` | 必須 | $P_{\text{start}} \to P_0$ の順方向 USI 着手列（通常 `[]`）。 |
+| `attacker` | `enum` | 必須 | `"black"` / `"white"`。$P_0$ の手番と一致必須。 |
+| `bound_plies` | `uint32 \| null` | 条件必須 | `value_upper_bound`: **奇数 $1 \le U \le \text{UINT32\_MAX} - 2$**（`UINT32_MAX - 1` は偶数のため実質上限は `UINT32_MAX - 2`）。<br>`value_lower_bound`: 非負整数 $0 \le d \le \text{UINT32\_MAX} - 1$。<br>`mate` / `no_mate`: `null` 必須。違反（偶数・0・超過・非 `null`）は `INVALID (MALFORMED_HEADER_OR_SFEN)`。 |
+| `claim` | `string` | 必須 | `"forced_mate"` / `"unbounded_no_mate"` / `"mate_upper_bound"` / `"mate_lower_bound"`（`certificate_kind` と 1 対 1 一致必須） |
+| `claim_scope` | `enum` | 必須 | `"positional_and_history"`（`initial_history_moves == []` 時のみ必須）または `"conditional_on_initial_history"`（`initial_history_moves != []` 時のみ必須）。 |
+
+> **ヘッダ整合・スキーマ・評価順序規則（`BLK-01`, `BLK-03`, `BLK-06`）**:
+> - **未知 JSON フィールド禁止**: `kagero.cert.v1` はヘッダ・`ruleset`・`dag`・各ノード／辺における未知フィールド（`additionalProperties: false`）を全面禁止し、検出時は `INVALID (MALFORMED_HEADER_OR_SFEN)` とする（`tsume.cert.v1` の `producer` は任意オブジェクトで型検査のみ・正当性根拠不使用）。
+> - **評価順序の固定**: 検証器は必ず **(1) JSON 構文・`format_version`**（未知バージョンは `UNKNOWN: UNSUPPORTED_FORMAT_VERSION`）→ **(2) 未知フィールド検査・`profile` / `ruleset`**（未知/未対応組合せは `UNKNOWN: UNSUPPORTED_PROFILE`）→ **(3) ヘッダ構文・SFEN・`claim_scope`・`bound_plies` 整合**（不整合は `INVALID: MALFORMED_HEADER_OR_SFEN`）→ **(4) DAG 構造・`ProofDag` 規則**（未知規則種別は `UNKNOWN: UNSUPPORTED_PROOF_RULE`）・**局面遷移** の順に評価する。
+> - **`claim_scope` 一意化**: `initial_history_moves` 非空で `claim_scope == "positional_and_history"`、空で `claim_scope == "conditional_on_initial_history"`、または `no_mate` で `initial_history_moves != []` の証明書はいずれも一貫して **`INVALID (MALFORMED_HEADER_OR_SFEN)`** を返す。
+> - **`explicit` プロファイル**: `defender_hand_mode == "explicit"` や未知プロファイルは **`UNKNOWN (UNSUPPORTED_PROFILE)`** を返す（`INVALID` と混同しない）。
+
+---
+
+## 3. 証明書型と各証明規則の証明義務
+
+### 3.1 `ProofDag` 基盤構造
+```cpp
+using NodeId = uint32_t;
+
+enum class DagNodeKind : uint8_t {
+    MATED = 0,           // 玉方手番・王手状態・Legal_def(P) == ∅
+    ATTACK_OR = 1,       // 攻方手番: 単一選択手 (mv, child)
+    DEFEND_AND = 2,      // 玉方手番: 全合法応手網羅 edges[(mv, child)]
+    NO_CHECKS = 3,       // 攻方手番: Legal_atk(P) == ∅
+    REPETITION = 4,      // 履歴契約下の既出局面再到達（value_lower_bound 専用）
+    BOUND_EXHAUSTED = 5, // 残り手数 0 到達（value_lower_bound 専用）
+    ATTACK_ALL = 6,      // 攻方手番（不詰み側）: 全合法王手網羅 edges[(mv, child)], edges.size() >= 1
+    DEFEND_CHOICE = 7    // 玉方手番（不詰み側）: 単一逃れ手選択 (mv, child)
+};
+```
+共通不変条件：
+1. `nodes` 非空、`root < nodes.size()`、全 `edge.child < nodes.size()`（`INVALID: NODE_ID_OUT_OF_RANGE`）。
+2. 全ノード `0..N-1` が `root` から到達可能（`INVALID: UNREACHABLE_NODE`）。
+3. 初回到達時 `ExactBoardKey` を `node_state[v]` に束縛し、全流入エッジで一致（`INVALID: STATE_MISMATCH`）。
+4. **`path_dependent`（ノード JSON フィールド、`2B-01` 案 A 正式裁定）**:
+   - `value_lower_bound`: **`path_dependent`（bool）を必須**とする（欠落・非 bool は `INVALID: MALFORMED_HEADER_OR_SFEN`）。
+   - `mate` / `value_upper_bound` / `no_mate`: **`path_dependent` は省略可（省略時は既定値 `false`、記載時は bool 厳格検証、非 bool は `INVALID: MALFORMED_HEADER_OR_SFEN`）**とする。
+   - **Fail-Closed 保証**: 検証器は常に全ノードの実依存集合 $\mathrm{Dep}(v)$ をボトムアップで独立再計算し、$\mathrm{Dep}(v) \neq \emptyset$ かつ `!path_dependent` または入次数 $> 1$ のノードを無条件で `INVALID: PATH_DEPENDENT_SHARING` として拒否するため、省略時の `false` 補完が誤受理（False Accept）を引き起こすことは構造上不可能である。
+
+### 3.2 各証明書型の証明義務一覧
+| 証明書型 | 許可ノード | 固有の証明義務（違反時は `INVALID`） |
+| --- | --- | --- |
+| **`MateCertificate`** | `MATED`, `ATTACK_OR`, `DEFEND_AND` | 1. 非循環（`CYCLE_DETECTED`）。<br>2. `DEFEND_AND` は `Legal_def(P) != ∅` かつ重複なく全件一致（`MISSING_BRANCH` / `EXTRA_OR_DUPLICATE_BRANCH`）。<br>3. 全経路で `AncUnion(v) ∩ Reach(v) == ∅`（`HISTORY_REVISIT`）。 |
+| **`ValueUpperBoundCertificate`** | 同上 | `MateCertificate` の全義務 ＋ ボトムアップ最長パス長 $h(\text{root}) \le U$（`BOUND_VIOLATION`）。 |
+| **`ValueLowerBoundCertificate`** | `ATTACK_ALL`, `DEFEND_CHOICE`, `NO_CHECKS`, `REPETITION`, `BOUND_EXHAUSTED` | 1. 非循環。<br>2. `ATTACK_ALL` は **`edges.size() >= 1` を先に検査（`edges.size() == 0` は `MISSING_BRANCH`）** した上で `Legal_atk(P) != ∅` かつ全合法王手一致（空虚真禁止）。<br>3. `BOUND_EXHAUSTED` は攻方手番、または `Legal_def(P) != ∅` の玉方手番のみ（詰み偽装は `INVALID_TERMINAL`）。<br>4. `REPETITION` は到達時 `P ∈ Rec(π)`。<br>5. `path_dependent`（bool）必須、検証器算出 `Dep(v)` と整合、かつ `Dep(v) != ∅` の共有禁止（`PATH_DEPENDENT_SHARING`）。<br>6. `SatBound` 案 1 による `proven_lb(root) >= Finite(d)`（`BOUND_VIOLATION`、`oracle.cert.v1` 変換オフセット `0`）。 |
+| **`NoMateCertificate`** | `ATTACK_ALL`, `DEFEND_CHOICE`, `NO_CHECKS` | 1. `initial_history_moves == []`。<br>2. `MATED`, `BOUND_EXHAUSTED`, `REPETITION` 全面禁止（`FORBIDDEN_NODE_KIND`）。<br>3. `ATTACK_ALL` は `edges.size() >= 1` かつ全合法王手一致。<br>4. サイクル・合流を許容しつつ全流入エッジの `STATE_MISMATCH` なし。 |
+
+---
+
+## 4. `VerificationResult`（`INVALID` と `UNKNOWN` の厳格分離）
+
+```cpp
+enum class VerificationStatus : uint8_t {
+    VALID = 0,
+    INVALID = 1, // 証明義務違反を確定的に検出
+    UNKNOWN = 2  // 未対応規格・未対応プロファイル・予算枯渇・抽出不能
+};
+
+enum class VerificationFailureKind : uint8_t {
+    NONE = 0,
+    // INVALID 系（証明義務違反）
+    MALFORMED_HEADER_OR_SFEN,
+    ILLEGAL_MOVE,
+    MISSING_BRANCH,
+    EXTRA_OR_DUPLICATE_BRANCH,
+    INVALID_TERMINAL,
+    BOUND_VIOLATION,
+    CYCLE_DETECTED,
+    HISTORY_REVISIT,
+    PATH_DEPENDENT_SHARING,
+    NODE_ID_OUT_OF_RANGE,
+    UNREACHABLE_NODE,
+    STATE_MISMATCH,
+    FORBIDDEN_NODE_KIND,
+    // UNKNOWN 系（非対応・予算超過 — INVALID と厳格分離）
+    UNSUPPORTED_FORMAT_VERSION,
+    UNSUPPORTED_PROFILE,
+    UNSUPPORTED_PROOF_RULE,
+    VERIFY_NODE_LIMIT,
+    VERIFY_TIME_LIMIT,
+    VERIFY_MEMORY_LIMIT,
+    VERIFY_EXTERNAL_STOP,
+    VERIFY_BOUND_OVERFLOW
+};
+```
+
+> **重要（`BLK-06`）**:
+> - 旧仕様では `UNSUPPORTED_FORMAT_VERSION` が `INVALID` 相当と混在し得たため、改訂版では**未知バージョン・未知プロファイル・未知証明規則・予算枯渇・算術表現上限超過をすべて `VerificationStatus::UNKNOWN` 側へ明確に分離**する。
+> - `UNSUPPORTED_PROFILE` は `profile` 名または `ruleset` フィールド組合せが未対応の場合、`UNSUPPORTED_PROOF_RULE` は `ProofDag` 内の個別ノード／証明規則種別が未対応の場合に返す。
+> - `SatBound` の飽和算術で表現上限（`UINT32_MAX - 1` への `sat_add1`）に達した場合は、飽和値のまま継続評価せず**即座に `UNKNOWN (VERIFY_BOUND_OVERFLOW)`** を返す。
+
+---
+
+## 5. 正準 JSON (`kagero.cert.v1`) と `tsume.cert.v1` の関係
+
+`kagero.cert.v1` は Phase 2 本体（`2A`〜`2F`）の一次検証形式であり、`claim_scope` を必須フィールドとして保持する。`tsume.cert.v1`（`docs/interop/CERTIFICATE_SPEC.md`）への変換出力は Phase 2F 以降の外部アダプタとして実装し、未対応プロファイル（`dual_king`, `explicit`, `contract_a`）や未証明変換（`payload.positional_envelope.v1`）に対しては `UNKNOWN` を返す。

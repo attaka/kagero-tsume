@@ -1,0 +1,3 @@
+[FAIL] uchifuzume_mate1_preserved
+test_phase2f: PASS=50 FAIL=1
+[TEST_SUMMARY] suite=test_phase2f build_mode=NDEBUG assertions_checked=51 pass=50 fail=1

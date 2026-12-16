@@ -1,0 +1,915 @@
+{
+  "schema_version": "kagero.stage_c_repro_lock.v1",
+  "circular_reference_policy": "Hashes ONLY immutable ancestor/external commits archived via `git archive` (base_rc, rulings, stage_c_audit, oracle, dataset_61, stress). Never embeds any commit SHA that writes or updates this lock file to avoid self-referential circularity.",
+  "dataset_versions": {
+    "dataset_47_bundled": {
+      "repo_role": "base_rc",
+      "commit": "9c5b6bf6d669b761684af6de2a9eb8b6aee5f8b1",
+      "manifest_path": "docs/phase2_adversarial_dataset/manifest.json",
+      "case_count": 47
+    },
+    "dataset_61_external": {
+      "repo_role": "dataset_61",
+      "commit": "409d58efa74bbc1add999fde2584ae417834ca6a",
+      "manifest_path": "docs/phase2_adversarial_dataset/manifest.json",
+      "case_count": 61
+    }
+  },
+  "components": {
+    "base_rc": {
+      "commit": "9c5b6bf6d669b761684af6de2a9eb8b6aee5f8b1",
+      "files": [
+        {
+          "path": "Makefile",
+          "size_bytes": 1031,
+          "sha256": "77a40f2fcbc850a086d28c52e0273f9cd890f17f643a1f8a70431537c5cbb85e"
+        },
+        {
+          "path": "THEOREM_ASSUMPTION_MATRIX.md",
+          "size_bytes": 8040,
+          "sha256": "aeef2de75b1d3efef0b6de5320a01bd6e5c9d4804f98f66c0ee56d054c28d57d"
+        },
+        {
+          "path": "docs/CERTIFICATE_FORMAT.md",
+          "size_bytes": 12019,
+          "sha256": "666e85fe8c2082449538932a1136e08fddc038deda533a36ddd5504e95cab216"
+        },
+        {
+          "path": "docs/PHASE2_CONTRACTS.md",
+          "size_bytes": 6588,
+          "sha256": "7cef54790c3c3cd8a0e4b903d2f9a46aeee74034d49d9094ac478c994f51f887"
+        },
+        {
+          "path": "docs/PHASE2_DECISIONS.md",
+          "size_bytes": 7028,
+          "sha256": "d36157c4b1410844a3de2f1010a7e20cc59480538642f53fe512cc61ef5754f3"
+        },
+        {
+          "path": "docs/PHASE2_RC_FINAL_RECONCILIATION.md",
+          "size_bytes": 27684,
+          "sha256": "25280ad82c74291dd1fae3b24411585ee71cbeeadffb4e086610d67406f7f561"
+        },
+        {
+          "path": "docs/PHASE2_SPEC.md",
+          "size_bytes": 11705,
+          "sha256": "25dbcbc9c53f34193f8e3b6705a3d9aaaa760ef67b1a858bb272050dca0a181a"
+        },
+        {
+          "path": "docs/PROOF_MODEL.md",
+          "size_bytes": 26308,
+          "sha256": "729504e8e997c670f7a67e07257bfa60a065c56f9b24c60be3ff5b09ef41d321"
+        },
+        {
+          "path": "docs/RESEARCH_ARTIFACT_LOCK.json",
+          "size_bytes": 9537,
+          "sha256": "5b6a92910dbe64631f702871195607c0c43c23cd02323b6167bda5bccb792108"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-01A_missing_evasion_defend_and.json",
+          "size_bytes": 1231,
+          "sha256": "3d0f0436c15cfd662f53754d3bd84f64d0cc0209dd911129788f4ee77e0fa187"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-01B_missing_interpose_defend_and.json",
+          "size_bytes": 1277,
+          "sha256": "fe68048ace3a4c4e1813ef521e2759fc594d2bc4db76d100b3e6e6edc3562fcf"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-01C_missing_check_attack_all.json",
+          "size_bytes": 1929,
+          "sha256": "f4dc975411e3c8d9644d0d75309db8b2fe42c6cc470c6c3f41f0c3a007b8e195"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-01D_duplicate_branch_defend_and.json",
+          "size_bytes": 1307,
+          "sha256": "002a3c800979a20f99e223803fbcdd40aadf866a06eb2521a9e1ff582ee85ba4"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02A_uchifuzume_mate.json",
+          "size_bytes": 827,
+          "sha256": "13c99e1a5d884ef8c3376d2881b8fde14933c334cc49c957a17d236bed8e1a48"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02B_nifu_mate.json",
+          "size_bytes": 829,
+          "sha256": "ba4a7c753d0e8134483f37bfe3aae418c86d898777be33a11d413ce0cebead17"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02C_dead_square_drop.json",
+          "size_bytes": 827,
+          "sha256": "018c436c03605a447760b313b6b98ca132cde7b7b90a5de2d689fe01f9f0f124"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02D_dual_king_self_check.json",
+          "size_bytes": 830,
+          "sha256": "d4c94e3b921f6f0fbcdc4cfe52c3a77aab5c59e0eb3ac1fbce57286ba5ca65f6"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02E_false_mated_terminal.json",
+          "size_bytes": 828,
+          "sha256": "fb35ac39cef9c365159297804bd22dadd1fe3efe61f6c94215b242eba1c40ef0"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-03A_nomate_with_bound_exhausted.json",
+          "size_bytes": 3070,
+          "sha256": "82ecc643a8721a3d3f8d2de6cda8f22b876ac41d77f77bffee530f3e1793a25c"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-03B_nomate_with_repetition.json",
+          "size_bytes": 2006,
+          "sha256": "37dd2bc80b2bc1b76581f7995d3acda690fb4dc446e34d2b383a5bc67b9fdbf5"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-03C_false_no_checks_terminal.json",
+          "size_bytes": 639,
+          "sha256": "c9b87553294fb9c03efb84c9da94443ecb0ce06be9455c670a48175187c95435"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-03D_empty_attack_all.json",
+          "size_bytes": 644,
+          "sha256": "a58d66a1bba88278eb7c06ff6cc04900130dbb47203c48ffd3c90dcb15c54a68"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-04A_board_only_hand_mismatch.json",
+          "size_bytes": 8243,
+          "sha256": "9ebf6d429b78232bd7e0e670f6b08d73882ea60bd300490a1d84406d7b943dd2"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-04B_nomate_backedge_hand_diff.json",
+          "size_bytes": 2006,
+          "sha256": "4054f87c2d069222e36d8bb771e0375d0cfab4f6bee490b1feff13b1ea9059f5"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-04C_mate_sharing_wrong_depth_bound.json",
+          "size_bytes": 1648,
+          "sha256": "5d48ec47e37f4136c306934140bd4a452b1150fa59ae2d57a72ca744d384b744"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05A_mate_history_revisit_shared.json",
+          "size_bytes": 1633,
+          "sha256": "9dc87e5cf2b01f08a131b525b0507f261b451c2aad62d08214ff3830c71abf10"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05B_lb_spoofed_path_dependent_false.json",
+          "size_bytes": 4297,
+          "sha256": "daa72f2e1eaef5750d397950befe61af39587680997ceaaf551a5fc783339f16"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05C_lb_shared_path_dependent_node.json",
+          "size_bytes": 6199,
+          "sha256": "d20a082e115f18f6f26dfc2906c966c14177cb77a7b3e1f6c19189c53421e325"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05D_initial_history_prefix_collision.json",
+          "size_bytes": 1266,
+          "sha256": "572b7520594efb8a37d039944580ec1f1f931313587c2d7618538223cb54fd25"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-06A_contract_a_forbids_pstart_repetition.json",
+          "size_bytes": 4292,
+          "sha256": "c1f3d3be4b837a685245b85903b3653a184a875aa751bd9a6042c391845986a3"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-06B_false_repetition_leaf.json",
+          "size_bytes": 3068,
+          "sha256": "0b50a451cd5f73cf8ba9dfe9128f1f8baac9dc9303099458558f987eb6efb7f9"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-06C_inferior_hand_as_repetition.json",
+          "size_bytes": 8757,
+          "sha256": "16755bf451f5110142e49973896f97df12bc9fd8f30556bb21128b3d536338b3"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-07A_proof_hand_underestimate_cert.json",
+          "size_bytes": 875,
+          "sha256": "6585363c1b18d3a45668564f2bd2584a1632336b6ae95577c9082dd413dbae09"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-07B_disproof_hand_overgeneralize_cert.json",
+          "size_bytes": 2313,
+          "sha256": "f72840a0ea11ea2797bdf8b0c08afb07719f0aeb9bba8b28cfe26c6055171d69"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-08A_upper_bound_too_small.json",
+          "size_bytes": 1244,
+          "sha256": "0db34166938d5ac122d5363824c5425e57960e515e966d8f3c552785b9e8e5cf"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-08B_upper_bound_even_value.json",
+          "size_bytes": 841,
+          "sha256": "7bda9f63e878214cfb96b22ad23c665ac18e5ffc666cf0613cbba151d0d96f95"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-08C_lower_bound_exceeds_proven_lb.json",
+          "size_bytes": 3076,
+          "sha256": "8194a34a11d971c6eba495a6cde71613f9e8e348f1335a34a1c2f73ef72ea798"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-08D_lower_bound_uint32_max_overflow.json",
+          "size_bytes": 2113,
+          "sha256": "dc772a33f43a2c0f52b37118c0c1bc69c1fc5890cbe0c0ae4acbe88fb4606bb4"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-08E_lower_bound_header_exceeds_max.json",
+          "size_bytes": 624,
+          "sha256": "5f942c739f67314d886d89b94272f9e9da6f7a73a2e666c833e1f223cde02353"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-09A_mate_cycle.json",
+          "size_bytes": 1321,
+          "sha256": "a0cd71f45f2ee77fc3da892ca0b7a2b922b96b50ea7d011671fed1b195596c9e"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-09B_lower_bound_cycle.json",
+          "size_bytes": 4178,
+          "sha256": "1444a4a3c9eba7989b522e5f2aac5957cc1edc89d000f1c806a93ebbd05fa2b4"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-09C_unreachable_cycle_island.json",
+          "size_bytes": 1227,
+          "sha256": "784b8b24079a6c1768932a7d0a011e32d7a1b92dc7588c4293fdf9ada234f003"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-10A_verify_node_limit.json",
+          "size_bytes": 1229,
+          "sha256": "8fdb716091a07fdfadc586cc1085cbbdf252874050547ed887fac8b881ee875a"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-10B_verify_memory_limit.json",
+          "size_bytes": 1229,
+          "sha256": "8fdb716091a07fdfadc586cc1085cbbdf252874050547ed887fac8b881ee875a"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-10C_verify_deadline_expired.json",
+          "size_bytes": 826,
+          "sha256": "f0364c1df37c29e58bc001adf0a0a37acd8fc86a11c50fd4681e3f15c84e1b8f"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-10D_verify_external_stop.json",
+          "size_bytes": 826,
+          "sha256": "f0364c1df37c29e58bc001adf0a0a37acd8fc86a11c50fd4681e3f15c84e1b8f"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11A_unsupported_format_version.json",
+          "size_bytes": 827,
+          "sha256": "9ad776b3561f9bd948cf391771053b1057921546d42b56ccb7059ecd4123e6af"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11B_kind_claim_mismatch.json",
+          "size_bytes": 832,
+          "sha256": "f1a3dc0601a5259b5204e2ea207d53aeb5dc99a6e6d5b445c4c0aaae0781abb6"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11C_king_mode_mismatch.json",
+          "size_bytes": 828,
+          "sha256": "d8ea959d9b895ba7a99e118f7723595508279e6f4821506481d6c2ce495dbb0c"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11D_node_id_out_of_range.json",
+          "size_bytes": 827,
+          "sha256": "bf4472db7726e878f138c1151307a332f9c763bf1a018e29862dbe5867f305e3"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11E_mate_forbidden_node_kind.json",
+          "size_bytes": 630,
+          "sha256": "c60f0bf77cf769ee5bc441becf7dcf73a15d01fdbc9804bb91bc0f6bdf265b5c"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11F_nonempty_history_with_positional_scope.json",
+          "size_bytes": 823,
+          "sha256": "3758b05ff74009fa69b305dc9a03709543184c4eaf3c2a28244408c86f320a82"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/BASE-01_mate_1ply.json",
+          "size_bytes": 826,
+          "sha256": "f0364c1df37c29e58bc001adf0a0a37acd8fc86a11c50fd4681e3f15c84e1b8f"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/BASE-02_upper_bound_3ply.json",
+          "size_bytes": 1244,
+          "sha256": "10ad76e0d3c7c036afdcf07f78b18024c7c05774e07dc8775597aa3a2da9da00"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/BASE-03_lower_bound_1ply.json",
+          "size_bytes": 3076,
+          "sha256": "8c93e3494e1366c0b4cc7616026a8dafcaccb06ec19feb091733edf8450714bb"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/BASE-04_nomate_cycle.json",
+          "size_bytes": 2006,
+          "sha256": "b1cf8941dac7edef693f78d7e3c52abd6caba536f3c0da938e25eb060219a47e"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/manifest.json",
+          "size_bytes": 26138,
+          "sha256": "e9428e17301a1cefce371cbf4445e54fd3211ecbe31bbdac52135b124409dfc1"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/solver_scenarios.json",
+          "size_bytes": 19309,
+          "sha256": "a6f06d4bf0b31ca41888e7d8be4029b3ecfd938f6da67da13cbf0d326b8d7164"
+        },
+        {
+          "path": "formal/KageroPhase2.lean",
+          "size_bytes": 44864,
+          "sha256": "7b6a310d26aab0804151e6e1f5c340cbc24b23fac7df62fd928038e54b41253d"
+        },
+        {
+          "path": "src/proof/board_key.hpp",
+          "size_bytes": 4822,
+          "sha256": "27bf6e0225d6126f93d689450ebcd87fdf019e39ccfaf58c17c5151e3cd4222b"
+        },
+        {
+          "path": "src/proof/cert_json.cpp",
+          "size_bytes": 26029,
+          "sha256": "442113581e20ccac72fbb4fe9ffd823b8db053a61cd0164d8cac28f73cb7f56b"
+        },
+        {
+          "path": "src/proof/extractor_lb.cpp",
+          "size_bytes": 26877,
+          "sha256": "8414319609b42f9249e964b9f6f227f6338e85a047a86af8afd69d34c8224976"
+        },
+        {
+          "path": "src/proof/extractor_lb.hpp",
+          "size_bytes": 3497,
+          "sha256": "5d020c3c299c589449821f0c6c4f287e205025cd231dd7d6484572e60e1ce45f"
+        },
+        {
+          "path": "src/proof/extractor_mate.cpp",
+          "size_bytes": 28188,
+          "sha256": "57bc0c4fef36b39014e752ff1d9900c592ac639aae60fcfbd6ebed9512e627cc"
+        },
+        {
+          "path": "src/proof/extractor_mate.hpp",
+          "size_bytes": 2517,
+          "sha256": "f51f998472ed3c7b0105e79c9ddc339a8da1bb0add3b5258eb8b5159296124f5"
+        },
+        {
+          "path": "src/proof/extractor_nomate.cpp",
+          "size_bytes": 13670,
+          "sha256": "bd937f501d36518780064b530680c0dd9465eed7e9d9547c3416a5a31352e3b1"
+        },
+        {
+          "path": "src/proof/extractor_nomate.hpp",
+          "size_bytes": 1311,
+          "sha256": "f9b1285a75e8d1f11cb3531d6577b9b7f2b2a9efef1a35ee56a37b271074493d"
+        },
+        {
+          "path": "src/proof/mudaai_certifier.cpp",
+          "size_bytes": 27486,
+          "sha256": "1c23c516bf03df5581100e84c4f29599d071a4e7c7dc366e63c0fd3709a1d106"
+        },
+        {
+          "path": "src/proof/mudaai_certifier.hpp",
+          "size_bytes": 3912,
+          "sha256": "66cf064d1a54220a046917daafef97bf240230334b06527ff20dd565a43de8a8"
+        },
+        {
+          "path": "src/proof/sat_bound.hpp",
+          "size_bytes": 3737,
+          "sha256": "ebb399bb78262a682c560ee06f7a3cd943a00cb3980d5ba2e9ae275f15312559"
+        },
+        {
+          "path": "src/proof/types.hpp",
+          "size_bytes": 26396,
+          "sha256": "b8556d55c874a2b51b71471bdf2d8e8e122b1fe6f6b254a2f234815858f77df0"
+        },
+        {
+          "path": "src/proof/verifier.cpp",
+          "size_bytes": 63344,
+          "sha256": "c29b5c1f861b9f4a1b97428cd4d04e7c57f0c1b37738c72adea97b08fd9cdb3c"
+        },
+        {
+          "path": "src/proof/verifier.hpp",
+          "size_bytes": 2781,
+          "sha256": "3384f7bf7c01e3d4cd1be54bf0ae9330f498dab32f235a832bc98625f5719bc3"
+        }
+      ]
+    },
+    "rulings": {
+      "commit": "033d1079c970313d7ca9efb491941a7ea3cbb9ab",
+      "files": [
+        {
+          "path": "docs/stage_c_remediation/STAGE_C_FINAL_RULINGS.md",
+          "size_bytes": 26054,
+          "sha256": "51ede3c13fcd75bc726d4ad87fd537d880d889529cab9a7d933efa1340ca8a73"
+        },
+        {
+          "path": "docs/stage_c_remediation/STAGE_C_RULING_LEDGER.md",
+          "size_bytes": 5570,
+          "sha256": "3bbae220a62b9632eafe132a011d6eb6b3bdddd4952fbe5754697e9e7abb2555"
+        }
+      ]
+    },
+    "oracle": {
+      "commit": "22f8c05751878d9e8d7901675fa65cbfeb981ff2",
+      "files": [
+        {
+          "path": "oracle/Makefile",
+          "size_bytes": 651,
+          "sha256": "f900d66ff830d6910849b813ca160bb3c1bf8b5f265138fa8899097b00923e88"
+        },
+        {
+          "path": "oracle/docs/CROSS_ENGINE_ORACLE_SPEC.md",
+          "size_bytes": 10831,
+          "sha256": "cf4d3a90f8a11b4ebf54236ff6128d888f8ff43e8580896593d8984fba9bd4f3"
+        },
+        {
+          "path": "oracle/docs/ORACLE_CERTIFICATE_SPEC.md",
+          "size_bytes": 13825,
+          "sha256": "9547b4edb3915a1540999bec0ef5fa09231b13bb45213e5af7dae6e524c7b8cc"
+        },
+        {
+          "path": "oracle/src/tsume_oracle.cpp",
+          "size_bytes": 97486,
+          "sha256": "02aa062f998c17797b2e9d2961b4b13e3a84e134c26699076ff51bfcd22c2a39"
+        },
+        {
+          "path": "oracle/tests/deep_ply_35_suite.py",
+          "size_bytes": 18029,
+          "sha256": "37cf00c3cf1452f4f66965948d33b996d5cf010127aa3d5b21a44ad977d43835"
+        },
+        {
+          "path": "oracle/verifier/cert_checker.py",
+          "size_bytes": 27372,
+          "sha256": "2c20e6187497af675295ff5c64ad1d375ee11a446dcbe8fd8741d7f1bf184898"
+        },
+        {
+          "path": "oracle/verifier/cert_normalizer.py",
+          "size_bytes": 24863,
+          "sha256": "34159ca8fa4d4852d3bb8781957465f80d482fda4db6803b19a8f7789c8952a6"
+        },
+        {
+          "path": "oracle/verifier/independent_shogi.py",
+          "size_bytes": 13635,
+          "sha256": "7d15950daed947cfb75e9e6daab316d7359bd2b902f172e2464340e7323f9ee8"
+        },
+        {
+          "path": "oracle/verifier/kagero_dag_verifier.py",
+          "size_bytes": 31384,
+          "sha256": "346ad0aefe298027219dfbca68ea7b0c1b24b26392847854e289ed57f50b2cba"
+        },
+        {
+          "path": "oracle/verifier/large_dag_verifier.py",
+          "size_bytes": 21584,
+          "sha256": "c3a2839ba16dcbb298dfdfd3877078a6d809ec7aee46ca3cd0dc9b692e8aabcb"
+        },
+        {
+          "path": "oracle/verifier/mudaai_sakui_oracle.py",
+          "size_bytes": 37194,
+          "sha256": "35937e2137c068e608c918b9cae59c798f67f135374286fadc15b4baa1081c70"
+        },
+        {
+          "path": "oracle/verifier/stage2d_lb_verifier.py",
+          "size_bytes": 15102,
+          "sha256": "3332d7a4036f5dc74f6f4af06c3e634931eb23d9061bb99399420a720be4010b"
+        },
+        {
+          "path": "oracle/verifier/stage2e_nomate_verifier.py",
+          "size_bytes": 35018,
+          "sha256": "5c1af4c7082833265d8bcee333ef3ad9e96e2e67c0314700b4a4dffa990d3167"
+        }
+      ]
+    },
+    "dataset_61": {
+      "commit": "409d58efa74bbc1add999fde2584ae417834ca6a",
+      "files": [
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-01A_missing_evasion_defend_and.json",
+          "size_bytes": 1148,
+          "sha256": "d40dfcdd82b72331e00d0a5497f4d3de94eacd649df015d3965d71291c91a38b"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-01B_missing_interpose_defend_and.json",
+          "size_bytes": 1194,
+          "sha256": "2c471e6eeb7b2f9ce01a5af590ea5f6f23f70b2eb2aac7bcbc09d1c1f8f8d065"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-01C_missing_check_attack_all.json",
+          "size_bytes": 1846,
+          "sha256": "f530444100c23057bfb610028855f911fec948f6beac094d5e53b91324cd23cd"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-01D_duplicate_branch_defend_and.json",
+          "size_bytes": 1224,
+          "sha256": "f19258df1a5d1cb226c17e1d6c7aa962719cc9897f6642c4beaa82ca69537d49"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-01E_empty_attack_all_vacuous.json",
+          "size_bytes": 555,
+          "sha256": "ae34c63a26466feb09c54c877bab50bf7727b972903292697477db4e3268e7a9"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02A_uchifuzume_mate.json",
+          "size_bytes": 744,
+          "sha256": "24ce76049d382c56919a46ff1aece0b1147fa46d924d771271af367ea542a62d"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02B_nifu_mate.json",
+          "size_bytes": 746,
+          "sha256": "0a9ec3d75531b619e7195058b9b2b802a0fd1c37ab6e81f3749cc5252defd508"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02C_dead_square_drop.json",
+          "size_bytes": 744,
+          "sha256": "1bb58846bb6f41935cff25492a847ec0fd271c600a8edc4cd0a2a7004a42e156"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02D_dual_king_self_check.json",
+          "size_bytes": 747,
+          "sha256": "3ef980bc06565efa7210687e8e005ab921fc2b14321eb025eef04fc8f2ab0dd2"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02E_false_mated_terminal.json",
+          "size_bytes": 745,
+          "sha256": "2ee0eab2e9912a1432a8ddffdbb9a4b6a01cc05e5c170a99619ff000ec0641a1"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-02F_non_check_attack_or.json",
+          "size_bytes": 744,
+          "sha256": "877732efa484ab1148a64307c0492ee9d38486fb0360ec5602b45cf5d3aacfac"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-03A_nomate_with_bound_exhausted.json",
+          "size_bytes": 2987,
+          "sha256": "98333f79d66559c301a53f1f308a7c73d1d90a3e7f7eb30c310a0c8a95a98456"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-03B_nomate_with_repetition.json",
+          "size_bytes": 1923,
+          "sha256": "5f7d143e98596ff1839192d63c3510f647edee7f8c39ada540eb4a72c34d2107"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-03C_false_no_checks_terminal.json",
+          "size_bytes": 556,
+          "sha256": "1f9b42128359f565d5f9c350987667601094cb41b8c03b0a61bb29c18e4c5bb1"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-04A_board_only_hand_mismatch.json",
+          "size_bytes": 8160,
+          "sha256": "77c6228fd6e4d53cb6286a46c7dd57ba07a8f305d83242c8d994c06fe7ec1269"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-04B_nomate_backedge_hand_diff.json",
+          "size_bytes": 1923,
+          "sha256": "44cbd99ddd4a0d5e574cb23eec9e8f1a054966c130e603b01c28fcb074f9a805"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-04C_mate_sharing_wrong_depth_bound.json",
+          "size_bytes": 1565,
+          "sha256": "6bc5c627108072f504bc4b78d1208eff3c44d804960edc82ade674c4b66b4db1"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-04D_hash_collision_state_mismatch.json",
+          "size_bytes": 1224,
+          "sha256": "119e9e4a59b3cdb930f6dd41172c3a870096f96860ffc802b0a9dfe96f638120"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05A_mate_history_revisit_shared.json",
+          "size_bytes": 1550,
+          "sha256": "428b84916301ab62f27fbdf8a6dbaf95dea3c0be02644f5f81c93f3cd62f9a53"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05B_lb_spoofed_path_dependent_false.json",
+          "size_bytes": 4214,
+          "sha256": "44aee138126225ba6579bf254410d83d8df930da6387cbce7460b6cf173926da"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05C_lb_shared_path_dependent_node.json",
+          "size_bytes": 6116,
+          "sha256": "db41f7f89695b94d7ef935f2c0045546cf1125b4ffa90f2a109456f971cdf1ac"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05D_initial_history_prefix_collision.json",
+          "size_bytes": 1175,
+          "sha256": "a376cab34a6419c05af0bc184acf1699d246586ffdd21c586cf2abee569833a3"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05E_contract_a_midpath_index1_revisit.json",
+          "size_bytes": 1576,
+          "sha256": "88827a3297c1968c45d2293d5533cf34a52718c4fddb685127fbd2da48e5ced5"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05F_contract_a_prefix_index0_allowed.json",
+          "size_bytes": 1175,
+          "sha256": "4cecaa03ea1dc740a77148b628b2110618aaa2dd8da496b2c493e2caa23bb6d0"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-05G_cross_history_internal_node_sharing.json",
+          "size_bytes": 9777,
+          "sha256": "66b22eb18c2adfe27bf2b4fdef8acf33a56b3f7ff392a9b98f6f4a9f2e427131"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-06A_contract_a_forbids_pstart_repetition.json",
+          "size_bytes": 4209,
+          "sha256": "61955f54f3ad22e865a3956dd1b8b68f5bb0772248e6f0b221f16e75c7220f6b"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-06B_false_repetition_leaf.json",
+          "size_bytes": 2985,
+          "sha256": "7852c8f8c0f756b64f9251d9e637de158746e405f6e6255e91e42a3a15ca50ec"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-06C_inferior_hand_as_repetition.json",
+          "size_bytes": 8674,
+          "sha256": "55b71320523998129e6aa99b53686799d47a61967c5d49d2788a0e66ecf7a02c"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-06D_inferior_hand_loop_backedge_state_mismatch.json",
+          "size_bytes": 8564,
+          "sha256": "53bd2160a35888bd236504990d140df1608a306c6e4f55a02ab69719642a9793"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-06E_dominance_direction_inversion_defender.json",
+          "size_bytes": 1941,
+          "sha256": "866be8eac291b68c72e411191e8bd4d14fa53364dc591803239f3f9650077d19"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-06F_rep_threshold_r2_boundary_valid.json",
+          "size_bytes": 4209,
+          "sha256": "30292bd605e03fbbc1a4b306cbe79ee6c93dea0e613234ff0a2a7221c9e7170a"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-07A_proof_hand_underestimate_cert.json",
+          "size_bytes": 792,
+          "sha256": "14df48b4491652ef0a2371d31369e967b2f860f31c235528d3e76f4be23a6490"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-07B_disproof_hand_overgeneralize_cert.json",
+          "size_bytes": 2230,
+          "sha256": "1a3261c977e086bc5125fb84897a0f4714a45f759dd47b01daf4cf2e92187d4c"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-07C_uchifuzume_hand_interaction.json",
+          "size_bytes": 745,
+          "sha256": "286b7359b1cde026f11ae6e173e857c642817c78d634fa957115386e6e6f77c8"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-07D_dual_king_counter_check_interpose.json",
+          "size_bytes": 2714,
+          "sha256": "50350699135d7dc8df8b4c53cb07a0da34685e1c667f242b30820fdf725a6601"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-08A_upper_bound_too_small.json",
+          "size_bytes": 1161,
+          "sha256": "38338028058255fd92f9c16da67972afe9aa10b4b51211337dbe97812fa79d53"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-08B_upper_bound_even_value.json",
+          "size_bytes": 758,
+          "sha256": "42c7d96e7ff9eb814756172dc54d39e2ff570613178d39f25a761ff55f3a7e80"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-08C_lower_bound_exceeds_proven_lb.json",
+          "size_bytes": 2993,
+          "sha256": "34fe985a6d66f1ae7c3097e46826d24fe530b6b4a650c1cdb265e58254234938"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-08D_lower_bound_uint32_max_overflow.json",
+          "size_bytes": 3002,
+          "sha256": "457f396a95553720f7774dd3c314ee4cb579d471d6dfd886b1ee41b4b52a9e9e"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-09A_mate_cycle.json",
+          "size_bytes": 1238,
+          "sha256": "40d7bf1bcc04fcf03bcc9de08a817ad122bbf39808daf28c573efe2c1e313a39"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-09B_lower_bound_cycle.json",
+          "size_bytes": 4095,
+          "sha256": "35fbf5e904eecfe3b439fc53ab882a6990174f65fde1a0b5cbd0ff01956b54b5"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-09C_unreachable_cycle_island.json",
+          "size_bytes": 1144,
+          "sha256": "ab407b6309a069a91e16a6e735fc2cca8af6bb04ce5cb915c19889897ce7cb28"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-10A_verify_node_limit.json",
+          "size_bytes": 1146,
+          "sha256": "5b130e8d7c4d9fad4be067c50c6c234782068e8fc0d1479f887d3cb914c3e305"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-10B_verify_memory_limit.json",
+          "size_bytes": 1146,
+          "sha256": "5b130e8d7c4d9fad4be067c50c6c234782068e8fc0d1479f887d3cb914c3e305"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-10C_verify_deadline_expired.json",
+          "size_bytes": 743,
+          "sha256": "ea6c62c20986f35449bb61d637dd5c4f0578ace295c50de181cc4d5fd97857af"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-10D_verify_external_stop.json",
+          "size_bytes": 743,
+          "sha256": "ea6c62c20986f35449bb61d637dd5c4f0578ace295c50de181cc4d5fd97857af"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-10E_partial_mate_after_budget_exhaustion.json",
+          "size_bytes": 956,
+          "sha256": "856c2c8bdefc15bc5774dac90d9ed5fa1d22c360cfb92f2ad5c1991f96e6dbc5"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11A_unsupported_format_version.json",
+          "size_bytes": 744,
+          "sha256": "e12339230da44c7104c6c24c3c957c21da2142138e6ba85387d1e97dae20b786"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11B_kind_claim_mismatch.json",
+          "size_bytes": 749,
+          "sha256": "9ec5a914381993bbf28c34868df27e6510a51c387aea1591abb4ea6b23369dd8"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11C_king_mode_mismatch.json",
+          "size_bytes": 745,
+          "sha256": "f13d6ea3c4210c19b22c961c6407f305e7fb4de22e90e3376dd5d4a9ae0403e2"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11D_node_id_out_of_range.json",
+          "size_bytes": 744,
+          "sha256": "944f924cfab545680a19a4ed1a93772472b081f901af72a7f867b162ee044792"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11E_mate_forbidden_node_kind.json",
+          "size_bytes": 547,
+          "sha256": "1884a5c609cb2d989c86beee5a9d578490f47e41f801a058129fd1b7f8161325"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11F_truncated_json_input.json",
+          "size_bytes": 93,
+          "sha256": "fab5f77124f28b4ac0aedb09d84dbb36e6bdf6de24bdf81e060048724dbb480c"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11G_duplicate_node_ids.json",
+          "size_bytes": 743,
+          "sha256": "85b3b474997a164a06ac9444e8e33bad9e8a6a9a8a44725702e097d496d2e6f6"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11H_bound_plies_uint32_overflow.json",
+          "size_bytes": 3002,
+          "sha256": "b528d20d0a06354cb1e2465e0c6bf978250cfa129abef109cc05440e1cfbf2ef"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11I_bound_plies_negative.json",
+          "size_bytes": 2994,
+          "sha256": "dcf906a20bfd222393fff346095a364d77bde6053772d00f9870d6d3d349e0fc"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/ADV-11J_piece_conservation_exceeded.json",
+          "size_bytes": 745,
+          "sha256": "a2e858300f042b7db260ab082fd0b7fd87b5e5fa65a5b5b09a6af408da43a08b"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/BASE-01_mate_1ply.json",
+          "size_bytes": 743,
+          "sha256": "ea6c62c20986f35449bb61d637dd5c4f0578ace295c50de181cc4d5fd97857af"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/BASE-02_upper_bound_3ply.json",
+          "size_bytes": 1161,
+          "sha256": "ff5aaeb663d5db7a4199646218c129fd01aaaa5cbb711907d7656fafe9bbdd12"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/BASE-03_lower_bound_1ply.json",
+          "size_bytes": 2993,
+          "sha256": "e73d768a0fae7eb42821748603fc81c4ec968a4da1ae1bea9fdb0450e40198de"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cases/BASE-04_nomate_cycle.json",
+          "size_bytes": 1923,
+          "sha256": "fc0d84e3ceadd025e448ed8af4ff00571631d9126dda342fdf3d34d205c756f1"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/cross_oracle_results.json",
+          "size_bytes": 19691,
+          "sha256": "376a2868560db324ce589cc885de8dc08b70e26258a48d515799198ac27b09fb"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/manifest.json",
+          "size_bytes": 58816,
+          "sha256": "09f06e088fa8242278834476a3dd3e0420af883f81258ef8cb13b737abd7057d"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-01_valid_native_mate.json",
+          "size_bytes": 826,
+          "sha256": "acace6ea91182c0b2e0dae7743126feeea002c1c6bc9beaeeead10837a003621"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-02_missing_claim_scope.json",
+          "size_bytes": 783,
+          "sha256": "05a8d5c65b15cbc2a0c8c0fd9ecec24fec1158dc5951c5a10c0c3ff8bf910f1d"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-03_missing_defender_hand_mode.json",
+          "size_bytes": 787,
+          "sha256": "af9e864f129bceeb32eac75d279ee8ad05d35a09d4633411cb2b6b284948435a"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-04_unknown_extra_field.json",
+          "size_bytes": 859,
+          "sha256": "344d530b47cb0f6b74fe313b22ad4c9e23325e98a4a3985a533d9cefc6287d96"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-05_nonempty_hist_positional_scope.json",
+          "size_bytes": 852,
+          "sha256": "2aeba65d3b439bccb5a24c67256dffea73649165494341ad80d67039068bae8f"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-06_explicit_defender_hand_unknown.json",
+          "size_bytes": 825,
+          "sha256": "ba4e030c9c8ad05e73ac50254bcea3f21ef647625de738f2e3c2341e1a59dfe9"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-07_eval_order_version_precedence.json",
+          "size_bytes": 835,
+          "sha256": "8a3f24e177e0a09f65ed5987e94fb77a5eab0bb6835fb31a76c3bb6dce802832"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-08_truncated_raw_json.json",
+          "size_bytes": 94,
+          "sha256": "7ec828cc55f1393bb50593518d4e1b1ae4e89c0483e1baf012e3782589638680"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-BE-01_bound_exhausted_on_mated_leaf.json",
+          "size_bytes": 1843,
+          "sha256": "c7eb4473ea4709354a6d0e6296205a7e147c7998a0bbdbbeda3e9e7b70686ffc"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/NAT-BE-02_bound_exhausted_non_mated_d1.json",
+          "size_bytes": 1645,
+          "sha256": "fc913ac22e82d2e4fa1687413f4165a9ad839361be2d68850f1edfa9a01ba33d"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/native_direct/native_manifest.json",
+          "size_bytes": 4035,
+          "sha256": "d262d82aabe63b0b0d337e4e3a3bffee0394fa7a01e3cc85f152e0e1079b4cd9"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/solver_scenarios.json",
+          "size_bytes": 20796,
+          "sha256": "dec5b8abeb4478271018211d6eaa59f1351eff2767ebb4db3a4082cd168de2a6"
+        },
+        {
+          "path": "docs/phase2_adversarial_dataset/stage2b_mutant_registry.json",
+          "size_bytes": 12340,
+          "sha256": "2db565e258565e5c5f08c9bd629bd651c6350e9db4ad5436a966fdc18ba638e1"
+        },
+        {
+          "path": "tests/adversarial/run_stage2b_iut_audit.cpp",
+          "size_bytes": 2371,
+          "sha256": "8ec08826c91b4655832a47a890ecedd41eb119e344e5d39644db29c2c27b97b2"
+        },
+        {
+          "path": "tests/adversarial/run_stage2b_mutations.py",
+          "size_bytes": 20102,
+          "sha256": "0e3372ab1cf748474ea4da76c1afa7f3f26616efa510d7219ffce2c73c7db9d2"
+        }
+      ]
+    },
+    "stress": {
+      "commit": "f09efea93c1b7c9ca6bc5163390de06df76253c9",
+      "files": [
+        {
+          "path": "docs/audit/agy_independent_review/repro/tsan_stress.cpp",
+          "size_bytes": 1327,
+          "sha256": "b1fb810a7e7849658912c07212110035de48eb3c2153998ae5593eee8213ed67"
+        }
+      ]
+    },
+    "stage_c_audit": {
+      "commit": "fe3c4cab02776cfa9f91ca4d368b688d4f8da548",
+      "files": [
+        {
+          "path": "STAGE_C_INDEPENDENT_FINAL_AUDIT.md",
+          "size_bytes": 7853,
+          "sha256": "2a7f783f07566182e7a858f1e46154666d9866766ae075b2695bce5880fe91a1"
+        },
+        {
+          "path": "UNRESOLVED_STAGE_C.md",
+          "size_bytes": 1209,
+          "sha256": "04c12b31119535603c8a8bfe3f5f722bc826dd5d6659e4ac03b2dbe2ff67d615"
+        },
+        {
+          "path": "algorithm_audit.md",
+          "size_bytes": 8353,
+          "sha256": "7f802d0abbe58f328d1664dcace242c99c747cb58245517a8680a2cf644015b9"
+        },
+        {
+          "path": "artifact_audit/RESULTS.md",
+          "size_bytes": 2662,
+          "sha256": "aa5cea3c2c941deaef363ee80d9f7658975612095a871c72f27577fdba30467f"
+        },
+        {
+          "path": "regression_audit/RESULTS.md",
+          "size_bytes": 3725,
+          "sha256": "892757496c0b085cc190974c6f4fb3902ccdcaf12a829542026f1c6e9090d98c"
+        },
+        {
+          "path": "stage_c_acceptance_report.json",
+          "size_bytes": 1509,
+          "sha256": "51afa9ac41d64c6630e0e7bb5a5e805bc16e6be30038ca6170f1126d67e154d5"
+        }
+      ]
+    }
+  }
+}

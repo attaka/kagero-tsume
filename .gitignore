@@ -10,6 +10,7 @@ bench/results/
 *.tsv
 *manifest*.json
 !docs/phase2_adversarial_dataset/manifest.json
+!docs/phase2_adversarial_dataset/native_direct/native_manifest.json
 results_*.json
 .DS_Store
 .vscode/

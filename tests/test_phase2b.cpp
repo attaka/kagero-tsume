@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 using namespace kagero::proof;
@@ -331,16 +334,42 @@ static std::vector<std::string> run_oracle_list_moves(const std::string& sfen) {
     const std::string oracle_bin = (env_oracle && env_oracle[0] != '\0')
         ? std::string(env_oracle)
         : std::string("/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle");
-    std::string cmd = oracle_bin + " --list-moves --sfen \"" + sfen + "\"";
-    FILE* fp = popen(cmd.c_str(), "r");
-    assert(fp != nullptr);
+    int pipefd[2];
+    assert(pipe(pipefd) == 0);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        close(pipefd[0]);
+        if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(126);
+        close(pipefd[1]);
+        std::string arg0 = oracle_bin;
+        std::string arg1 = "--list-moves";
+        std::string arg2 = "--sfen";
+        std::string arg3 = sfen;
+        char* argv[] = {arg0.data(), arg1.data(), arg2.data(), arg3.data(), nullptr};
+        execv(oracle_bin.c_str(), argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
     char buf[4096];
     std::string out;
-    while (fgets(buf, sizeof(buf), fp) != nullptr) {
-        out += buf;
+    for (;;) {
+        ssize_t n = read(pipefd[0], buf, sizeof(buf));
+        if (n > 0) {
+            out.append(buf, static_cast<size_t>(n));
+        } else if (n == 0) {
+            break;
+        } else if (errno != EINTR) {
+            assert(false && "read from oracle pipe failed");
+        }
     }
-    int rc = pclose(fp);
-    assert(rc == 0);
+    close(pipefd[0]);
+    int status = 0;
+    pid_t w = -1;
+    do {
+        w = waitpid(pid, &status, 0);
+    } while (w < 0 && errno == EINTR);
+    assert(w == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     std::vector<std::string> moves;
     size_t pos = out.find("\"moves\":[");
     assert(pos != std::string::npos);

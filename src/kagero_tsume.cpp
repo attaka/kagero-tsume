@@ -2233,6 +2233,24 @@ public:
         path_.clear();
         tt_.new_search();
 
+        if (!cfg.verify_proof && (cfg.generate_proof_cert || cfg.generate_shortest_proof)) {
+            res.verdict = Verdict::UNKNOWN;
+            res.verified = false;
+            res.strict_claim = "unknown";
+            res.abort_reason = AbortReason::VERIFICATION_FAILED;
+            res.proof_status = proof::VerificationStatus::UNKNOWN;
+            res.proof_failure_kind = proof::VerificationFailureKind::UNSUPPORTED_PROFILE;
+            res.proof_message = "verify_proof=false cannot be combined with certificate generation (GMN-00 R3)";
+            res.lb_proof_status = proof::VerificationStatus::UNKNOWN;
+            res.lb_proof_failure_kind = proof::VerificationFailureKind::UNSUPPORTED_PROFILE;
+            res.lb_proof_message = res.proof_message;
+            res.shortest_proof_status = proof::ShortestProofStatus::UNDETERMINED_VERIFICATION_FAILED;
+            res.shortest_proof_message = res.proof_message;
+            res.stats = stats_;
+            res.stats.elapsed_ms = elapsed_ms(t0);
+            return res;
+        }
+
         if (pos.side != BLACK || pos.king_sq[WHITE] == SQ_NONE) {
             res.verdict = Verdict::UNKNOWN;
             return res;
@@ -2294,6 +2312,8 @@ public:
                     res.strict_claim = "unknown";
                     res.pv.clear();
                 }
+            } else {
+                res.strict_claim = "unverified_search_only";
             }
             if (cfg.generate_proof_cert || cfg.generate_shortest_proof) {
                 extract_and_verify_proof_cert(pos, cfg, res);
@@ -2333,6 +2353,7 @@ public:
                 }
             } else {
                 res.verdict = Verdict::MATE;
+                res.strict_claim = "unverified_search_only";
             }
             if (cfg.find_shortest && res.verified) {
                 int best_plies = res.verified_max_plies;
@@ -2630,6 +2651,12 @@ public:
                 out_status = proof::VerificationStatus::UNKNOWN;
                 out_fk = proof::VerificationFailureKind::VERIFY_NODE_LIMIT;
                 out_msg = "internal proof verification did not succeed";
+                return false;
+            }
+            if (kind == proof::CertificateKind::VALUE_UPPER_BOUND && !bound_plies.has_value()) {
+                out_status = proof::VerificationStatus::UNKNOWN;
+                out_fk = proof::VerificationFailureKind::VERIFY_NODE_LIMIT;
+                out_msg = "verified upper bound unavailable (verify_proof=false or no verified plies)";
                 return false;
             }
             proof::MateExtractionRequest req;

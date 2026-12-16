@@ -42,12 +42,20 @@ int main() {
         c_true.generate_proof_cert = true;
         auto r_true = s_true.solve(pos, c_true);
 
-        DfPnSolver s_false(1u << 14);
-        SolverConfig c_false;
-        c_false.verify_proof = false;
-        c_false.find_shortest = true;
-        c_false.generate_proof_cert = true;
-        auto r_false = s_false.solve(pos, c_false);
+        DfPnSolver s_unver(1u << 14);
+        SolverConfig c_unver;
+        c_unver.verify_proof = false;
+        c_unver.find_shortest = true;
+        c_unver.generate_proof_cert = false;
+        c_unver.generate_shortest_proof = false;
+        auto r_unver = s_unver.solve(pos, c_unver);
+
+        DfPnSolver s_bad(1u << 14);
+        SolverConfig c_bad;
+        c_bad.verify_proof = false;
+        c_bad.find_shortest = true;
+        c_bad.generate_proof_cert = true;
+        auto r_bad = s_bad.solve(pos, c_bad);
 
         std::cout << "[POS] sfen=\"" << sf << "\""
                   << " | vp=true: verdict=" << static_cast<int>(r_true.verdict)
@@ -55,24 +63,34 @@ int main() {
                   << " plies=" << r_true.verified_max_plies
                   << " claim=\"" << r_true.strict_claim << "\""
                   << " cert=" << to_string(r_true.proof_status)
-                  << " | vp=false: verdict=" << static_cast<int>(r_false.verdict)
-                  << " verified=" << r_false.verified
-                  << " pv_len=" << r_false.pv.size()
-                  << " plies=" << r_false.verified_max_plies
-                  << " claim=\"" << r_false.strict_claim << "\""
-                  << " cert=" << to_string(r_false.proof_status) << "\n";
+                  << " | vp=false(no_cert): verdict=" << static_cast<int>(r_unver.verdict)
+                  << " verified=" << r_unver.verified
+                  << " pv_len=" << r_unver.pv.size()
+                  << " plies=" << r_unver.verified_max_plies
+                  << " claim=\"" << r_unver.strict_claim << "\""
+                  << " | vp=false+cert: verdict=" << static_cast<int>(r_bad.verdict)
+                  << " reason=" << abort_reason_str(r_bad.abort_reason)
+                  << " status=" << to_string(r_bad.proof_status) << "/" << to_string(r_bad.proof_failure_kind) << "\n";
+
+        // R3 guard: verify_proof=false + generate_proof_cert=true must fail closed at entry regardless of position verdict
+        KAGERO_TEST_REQUIRE(r_bad.verdict == Verdict::UNKNOWN);
+        KAGERO_TEST_REQUIRE(!r_bad.verified);
+        KAGERO_TEST_REQUIRE(r_bad.abort_reason == AbortReason::VERIFICATION_FAILED);
+        KAGERO_TEST_REQUIRE(r_bad.proof_status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r_bad.proof_failure_kind == VerificationFailureKind::UNSUPPORTED_PROFILE);
+        KAGERO_TEST_REQUIRE(!r_bad.proof_cert.has_value());
 
         if (r_true.verdict == Verdict::MATE) {
             KAGERO_TEST_REQUIRE(r_true.verified && r_true.proof_status == VerificationStatus::VALID);
-            KAGERO_TEST_REQUIRE(r_false.verdict == Verdict::MATE);
-            KAGERO_TEST_REQUIRE(!r_false.verified);
-            KAGERO_TEST_REQUIRE(r_false.strict_claim == "unknown");
+            KAGERO_TEST_REQUIRE(r_unver.verdict == Verdict::MATE);
+            KAGERO_TEST_REQUIRE(!r_unver.verified);
+            KAGERO_TEST_REQUIRE(r_unver.strict_claim == "unverified_search_only");
         } else if (r_true.verdict == Verdict::NO_MATE) {
-            KAGERO_TEST_REQUIRE(r_false.verdict == Verdict::NO_MATE);
+            KAGERO_TEST_REQUIRE(r_unver.verdict == Verdict::NO_MATE);
         }
     }
 
-    // 2. Demonstrate verify_proof=false + generate_shortest_proof=true anomaly on 3-ply mate
+    // 2. R3 guard: verify_proof=false + generate_shortest_proof=true must fail closed at entry on 3-ply mate
     {
         Position pos;
         KAGERO_TEST_REQUIRE(pos.parse_sfen("7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1"));
@@ -82,17 +100,21 @@ int main() {
         cfg.find_shortest = true;
         cfg.generate_shortest_proof = true;
         auto r = s.solve(pos, cfg);
-        std::cout << "[VP_FALSE_SHORTEST] verdict=" << static_cast<int>(r.verdict)
+        std::cout << "[VP_FALSE_SHORTEST_GUARD] verdict=" << static_cast<int>(r.verdict)
                   << " verified=" << r.verified
-                  << " plies=" << r.verified_max_plies
-                  << " pv_size=" << r.pv.size()
+                  << " reason=" << abort_reason_str(r.abort_reason)
                   << " strict_claim=\"" << r.strict_claim << "\""
                   << " ub_status=" << to_string(r.proof_status) << "/" << to_string(r.proof_failure_kind)
                   << " lb_status=" << to_string(r.lb_proof_status)
                   << " shortest_status=" << to_string(r.shortest_proof_status) << "\n";
-        KAGERO_TEST_REQUIRE(r.verdict == Verdict::MATE);
-        KAGERO_TEST_REQUIRE(!r.verified && r.pv.empty() && r.verified_max_plies == 0);
-        KAGERO_TEST_REQUIRE(r.shortest_proof_status != ShortestProofStatus::SHORTEST_CERTIFIED);
+        KAGERO_TEST_REQUIRE(r.verdict == Verdict::UNKNOWN);
+        KAGERO_TEST_REQUIRE(!r.verified);
+        KAGERO_TEST_REQUIRE(r.abort_reason == AbortReason::VERIFICATION_FAILED);
+        KAGERO_TEST_REQUIRE(r.proof_status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.lb_proof_status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.shortest_proof_status == ShortestProofStatus::UNDETERMINED_VERIFICATION_FAILED);
+        KAGERO_TEST_REQUIRE(!r.proof_cert.has_value());
+        KAGERO_TEST_REQUIRE(!r.lb_proof_cert.has_value());
     }
 
     // 3. Poisoned ST_PROVEN entry: verify_proof=true fails closed to UNKNOWN(VERIFICATION_FAILED)

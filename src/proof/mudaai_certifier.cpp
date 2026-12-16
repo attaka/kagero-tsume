@@ -479,6 +479,7 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
         return res;
     }
 
+    const size_t n = graph.nodes.size();
     std::vector<size_t> post_order_idx;
     if (!compute_topo_order(graph, id_to_idx, root_idx, post_order_idx)) {
         res.status = VerificationStatus::INVALID;
@@ -487,8 +488,14 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
         res.degraded_safely = true;
         return res;
     }
+    if (post_order_idx.size() != n) {
+        res.status = VerificationStatus::INVALID;
+        res.failure_kind = VerificationFailureKind::UNREACHABLE_NODE;
+        res.message = "weighted game graph contains unreachable nodes";
+        res.degraded_safely = true;
+        return res;
+    }
 
-    const size_t n = graph.nodes.size();
     std::vector<std::vector<uint8_t>> costs(n);
     for (size_t u = 0; u < n; ++u) {
         costs[u].assign(graph.nodes[u].edges.size(), 1);
@@ -562,7 +569,7 @@ MudaaiCertificationResult MudaaiCertifier::certify_graph(
             step.node_id = cand.node_id;
             step.edge_index = cand.edge_index;
             step.child_id = u_node.edges[cand.edge_index].child;
-            step.move_usi = cand.move_usi.empty() ? u_node.edges[cand.edge_index].move : cand.move_usi;
+            step.move_usi = u_node.edges[cand.edge_index].move;
             step.root_value_before = cur_vals[root_idx];
             step.root_value_after = trial_vals[root_idx];
             step.node_value_before = cur_vals[u_idx];
@@ -609,14 +616,19 @@ VerificationResult MudaaiCertifier::verify_contraction_chain(
         return VerificationResult::make_failure(id_fk, id_msg);
     }
 
+    const size_t n = graph.nodes.size();
     std::vector<size_t> post_order_idx;
     if (!compute_topo_order(graph, id_to_idx, root_idx, post_order_idx)) {
         return VerificationResult::make_failure(
             VerificationFailureKind::CYCLE_DETECTED,
             "graph contains a cycle during contraction chain verification");
     }
+    if (post_order_idx.size() != n) {
+        return VerificationResult::make_failure(
+            VerificationFailureKind::UNREACHABLE_NODE,
+            "graph contains unreachable nodes during contraction chain verification");
+    }
 
-    const size_t n = graph.nodes.size();
     std::vector<std::vector<uint8_t>> costs(n);
     for (size_t u = 0; u < n; ++u) {
         costs[u].assign(graph.nodes[u].edges.size(), 1);
@@ -657,9 +669,30 @@ VerificationResult MudaaiCertifier::verify_contraction_chain(
                 VerificationFailureKind::EXTRA_OR_DUPLICATE_BRANCH,
                 "duplicate contraction step on already-zeroed edge");
         }
+        const auto& edge = graph.nodes[u_idx].edges[step.edge_index];
+        if (step.child_id != edge.child) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::STATE_MISMATCH,
+                "contraction step child_id does not match target edge");
+        }
+        if (step.move_usi != edge.move) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::STATE_MISMATCH,
+                "contraction step move_usi does not match target edge");
+        }
+        if (!step.local_preserved || !step.global_preserved) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::BOUND_VIOLATION,
+                "contraction step preservation flags must be true");
+        }
 
         uint32_t prev_root = vals[root_idx];
         uint32_t prev_node = vals[u_idx];
+        if (step.root_value_before != prev_root || step.node_value_before != prev_node) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::BOUND_VIOLATION,
+                "contraction step pre-values do not match evaluated graph");
+        }
         costs[u_idx][step.edge_index] = 0;
 
         if (!eval_graph_values(graph, id_to_idx, post_order_idx, costs, vals)) {
@@ -672,6 +705,11 @@ VerificationResult MudaaiCertifier::verify_contraction_chain(
             return VerificationResult::make_failure(
                 VerificationFailureKind::BOUND_VIOLATION,
                 "contraction step violated ExactPrice preservation");
+        }
+        if (step.root_value_after != vals[root_idx] || step.node_value_after != vals[u_idx]) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::BOUND_VIOLATION,
+                "contraction step post-values do not match evaluated graph");
         }
     }
 

@@ -98,30 +98,55 @@
 
 ---
 
+## R5：CDX 独立監査指摘（`CDX-01`〜`CDX-05`・`C-03` 補足）
+
+Codex 独立監査（対象 SHA `85f158c0a1f5d593ca344a463c9c4ed47a330366`、`REJECT` / `HOLD`）で検出された検証基盤欠陥および健全性確認事項を、以下のとおり Stage C 必須修正として取り込む。
+
+1. **`CDX-01`（P2・必須修正）— ロック完全性検証の欠落**:
+   - `verify_repro_lock.py` は構成一覧マニフェストをロック外（独立固定ハッシュ等、参考: `lock_completeness_candidate.patch`）で拘束し、必須ファイルの欠落・余剰がある場合は必ず非 0 終了すること。
+2. **`CDX-02`（P2・必須修正）— 0件実行の成功扱い**:
+   - `run_stage_c_suite.py` は実行件数 0 件・空 `--items`・未知項目・早期終了を PASS 扱いせず、即座に非 0 失敗とすること。
+3. **`CDX-03`（P2・必須修正）— assertion マーカー欠落時の偽 PASS**:
+   - ランナーは期待 assertion マーカーの存在・件数・処理完了を厳格検証し、欠落や異常出力時は必ず失敗に倒すこと。
+4. **`CDX-04`（P2・必須修正）— 変異試験の異常終了混同**:
+   - 変異実行プロセスが異常終了（例: exit `42`）・コンパイル不能・タイムアウト・`SKIP`/`UNKNOWN` となった場合、JSON 出力のみで `KILLED`/PASS 扱いすることを禁止し、真のテスト失敗（`KILLED`）と厳密分離すること。
+5. **`CDX-05`（P3・必須明示）— `D27` 手数・証明確認**:
+   - `D27` の追試では `MATE` 判定だけでなく、規範上の期待手数・検証範囲を明示し、独立証明検証（`VALID`）と手数を検査すること。
+6. **`C-03` 補足（証明期限超過・`NO_MATE`・履歴対プローブ）**:
+   - 証明期限超過時に内部 `MATE`（`verified=true`）と外部証明 `UNKNOWN` が併存する経路、および `NO_MATE` 経路を含め、全公開 API・CLI・USI 出力で「独立証明が `VALID` でない限り認証済み（`VALID` / `SHORTEST_CERTIFIED`）として外部公開されないこと」を保証すること。
+   - 異なる到達履歴で同一局面に至る合法対に対する独立探索・証明書比較プローブを `probe_c03_ghi_and_verify` へ追加すること。
+
+---
+
 ## 最終受入条件一覧（Stage C ゲート閉鎖・Stage D 移行条件）
 
 1. **C-01**: 和集合 75 ケース（63 ケース + `ADV-08D`/`11F` 非破壊分離 2 + `native_direct` 10）が Plain / ASan+UBSan / TSan / `-DNDEBUG` 全構成で `FAIL=0` であること。
 2. **C-02**: `--verify-cert`（`0/1/2`・STDOUT JSON・TT 非初期化）および `--export-cert`（`--force` なし時上書き拒否、`VALID` のみ原子保存）が本実装され、`test_cli_args.py` 全件通過すること。
 3. **C-03**: 拡張 `c03_minimal_safe_guard` 適用後、`probe_c03_ghi_and_verify` が通過し、`verify_proof=false` + 証明書生成併用が `UNKNOWN` へ fail-closed すること。
 4. **C-04 / C-05 / C-06**: `-DNDEBUG` 全スイートが Plain と同一検査件数で通過、35/35 変異 KILLED、1T/4T/8T 並列ストレス（ASan+UBSan / TSan 含む）全通過、`REPRO_LOCK` 171 ファイル一致。
-5. **D27 / D35 / D43 / D59**: `D27`, `D35`, `D43` が `MATE` + 検証通過、`D59` が `UNKNOWN (reason=node_limit)` で誤判定なく fail-closed すること。
-6. **独立再監査**: 上記をすべて満たす確定 SHA に対し、**CDX（Codex）が `git archive` 隔離環境で全項目を独立再実行し、`APPROVE` を発行すること**。
+5. **D27 / D35 / D43 / D59**: `D27`（手数・証明検証含む）, `D35`, `D43` が `MATE` + 検証通過、`D59` が `UNKNOWN (reason=node_limit)` で誤判定なく fail-closed すること。
+6. **CDX-01〜04 検証基盤修正**: `CDX-01`（ロック完全性）・`CDX-02`（0件/未知項目拒否）・`CDX-03`（assertion マーカー厳格検査）・`CDX-04`（変異異常終了分離）が修正され、対応する負試験がすべて確実に失敗すること。
+7. **独立再監査**: 上記をすべて満たす確定 SHA に対し、**CDX（Codex）が `git archive` 隔離環境で全 30 項目・CLI 55 件の一括完走を含め独立再実行し、`APPROVE` を発行すること**。
 
 ---
 
 ## AGY 向け確定実装指示
 
-ブランチ `fix/stage-c-audit-remediation`（現在 `85f158c`）上に、以下の 3 点を実装して新コミットを作成せよ（`main` マージ・`git push`・TCB 既存期待値の緩和は禁止）：
+ブランチ `fix/stage-c-audit-remediation` 上に、以下をすべて実装して新コミットを作成せよ（`main` マージ・`git push`・TCB 既存期待値の緩和は禁止）：
 
 1. **`R1`（`C-01` データセット統合）**:
    - `docs/phase2_adversarial_dataset/` を 75 ケース構成（47件版 + 61件版和集合、うち `ADV-08D` は `ADV-08D` [`4294967294` + `simulate_sat_bound_overflow: true` → `UNKNOWN/VERIFY_BOUND_OVERFLOW`] と `ADV-08D_UINT32_MAX` [`4294967295` → `INVALID/MALFORMED_HEADER_OR_SFEN`] に分離、`ADV-11F` は 61件版 + `ADV-11F_POS_HIST` を併存）へ更新し、`tests/test_phase2b.cpp` の件数・検証対象を更新する。
 2. **`R2`（`C-02` CLI 本実装）**:
    - `src/kagero_tsume.cpp` `main()` に `--verify-cert <path>`（TT 非初期化、`0=VALID / 1=INVALID・JSON破損・読込失敗 / 2=UNKNOWN・引数不正`、STDOUT JSON 出力）と `--export-cert <path>`（`--sfen` 必須、`--cert-kind` 対応、`IndependentVerifier == VALID` 時のみ保存、既定上書き拒否・`--force` 時 `save_json_atomic`）を実装し、`tests/test_cli_args.py` に正常系・異常系（上書き拒否・破損 JSON・`VALID/INVALID/UNKNOWN` 終了コード）を追加する。
    - `docs/PHASE2_CONTRACTS.md` の該当 CLI 仕様（上書き規則含む）を整合させる。
-3. **`R3`（`C-03` 安全ガード拡張適用）**:
-   - `c03_minimal_safe_guard.patch` を適用し、加えて `cfg.verify_proof == false && (cfg.generate_proof_cert || cfg.generate_shortest_proof)` の併用を入口で即座に `Verdict::UNKNOWN` / `VerificationStatus::UNKNOWN` へ fail-closed させるガードを追加する。`tools/stage_c/probe_c03_ghi_and_verify.cpp` に回帰テストを追加する。
-4. **自己再検証**:
-   - 変更後の確定 SHA について `generate_repro_lock.py` を再生成し、`run_stage_c_suite.py --items all` を実行して全ログ・サマリを更新する。
+3. **`R3`（`C-03` 安全ガード拡張適用＋補足）**:
+   - `c03_minimal_safe_guard.patch` を適用し、加えて `cfg.verify_proof == false && (cfg.generate_proof_cert || cfg.generate_shortest_proof)` の併用を入口で即座に `Verdict::UNKNOWN` / `VerificationStatus::UNKNOWN` へ fail-closed させるガードを追加する。
+   - 証明期限超過時（内部 `MATE` / 外部 `UNKNOWN`）および `NO_MATE` 経路を含め、全公開 API・CLI・USI 出力で `IndependentVerifier != VALID` 時に認証済み表示されないことを検証する。
+   - `tools/stage_c/probe_c03_ghi_and_verify.cpp` に上記回帰および履歴対比較プローブを追加する。
+4. **`R5`（`CDX-01`〜`CDX-05` 修正）**:
+   - `verify_repro_lock.py`（ロック外マニフェスト固定による完全性検査）、`run_stage_c_suite.py`（0件・未知項目・早期終了・マーカー欠落の失敗化）、変異ハーネス（異常終了・コンパイル不能・タイムアウトと `KILLED` の厳密分離）、および `D27` 手数・証明検査を実装し、負試験4件が確実に失敗（FAIL）することを確認する。
+5. **自己再検証**:
+   - 変更後の確定 SHA について `generate_repro_lock.py` を再生成し、`run_stage_c_suite.py --items all`（30 項目・CLI 55 件一括完走、Plain / PGO / `-DNDEBUG` / ASan+UBSan / TSan）を実行して全ログ・サマリを更新する。
 
 ---
 
@@ -129,13 +154,13 @@
 
 AGY が上記実装を完了し確定 SHA を発行した後、CDX は `git archive <確定SHA>` による完全隔離環境にて以下を独立検証せよ：
 
-1. `verify_repro_lock.py` によるロックファイル全件 SHA-256 一致確認。
-2. `run_stage_c_suite.py --items all` の独立再実行（Plain / PGO / `-DNDEBUG` / ASan+UBSan / TSan）。
+1. `verify_repro_lock.py` によるロック完全性および全件 SHA-256 一致確認（構成削除時に失敗することを含む）。
+2. `run_stage_c_suite.py --items all` の同一実行完走（項目別 30 件・CLI 55 件、Plain / PGO / `-DNDEBUG` / ASan+UBSan / TSan）。
 3. **R1 検証**: `test_phase2b` が新マニフェスト全 65 ケース（和集合+分離）＋ `native_direct` 10 件の計 75 ケースを全構成で `FAIL=0` 通過すること、`ADV-08D` と `ADV-08D_UINT32_MAX` の両方が期待どおり分離判定されること。
 4. **R2 検証**: `--verify-cert` の `0/1/2` 終了コード・破損 JSON / 非存在ファイルでの `exit=1`・STDOUT JSON 妥当性、および `--export-cert` の上書き拒否（`--force` なし `exit=2`）と `--force` 原子保存を実バイナリで独立確認すること。
-5. **R3 検証**: `probe_c03_ghi_and_verify` で `verify_proof=false` 単独時の `"unverified_search_only"`、証明書生成併用時の fail-closed、および TT 汚染時の `VERIFICATION_FAILED` 降格を確認すること。
-6. **R4 検証**: `D27`/`D35`/`D43` の `MATE`＋検証通過、および `D59` の `UNKNOWN (reason=node_limit)` 正常終了を確認すること。
-7. 上記全項目通過および P0/P1 未解決 0 件の確認をもって Stage C 正式承認可否を判定する（承認前は Stage D / `main` マージ禁止）。
+5. **R3 検証**: `probe_c03_ghi_and_verify` で `verify_proof=false` 単独時の `"unverified_search_only"`、証明書生成併用時の fail-closed、TT 汚染時の `VERIFICATION_FAILED` 降格、証明期限超過・`NO_MATE` 時の非認証扱い、および履歴対プローブを確認すること。
+6. **R4 / R5 検証**: `D27`（手数・証明検証含む）/`D35`/`D43` の `MATE`＋検証通過、`D59` の `UNKNOWN (reason=node_limit)` 正常終了、および `CDX-01`〜`CDX-04` 負試験の失敗化・35 変異の異常終了非混同を確認すること。
+7. 上記全項目通過および P0/P1/P2 未解決 0 件の確認をもって Stage C 正式承認可否を判定する（承認前は Stage D / `main` マージ禁止）。
 
 ---
 

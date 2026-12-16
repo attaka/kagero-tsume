@@ -104,8 +104,74 @@ def check_cpp_suite_summary(rc: int, out: str, suite_name: str, expected_mode: s
     return rc == 0 and "ALL PASSED" in out and m_sum is not None and int(m_sum.group(1)) > 0
 
 
-def normalize_sfen(sfen: str) -> str:
-    return " ".join(sfen.strip().split())
+TOTAL_SHOGI_PIECES = {"P": 18, "L": 4, "N": 4, "S": 4, "G": 4, "B": 2, "R": 2}
+PIECE_ORDER = ("R", "B", "G", "S", "N", "L", "P")
+
+
+def canonical_remaining_position(sfen: str) -> Optional[Tuple[str, str, Tuple[int, ...], Tuple[int, ...]]]:
+    parts = sfen.strip().split()
+    if len(parts) < 3 or len(parts) > 4:
+        return None
+    board_str, turn_str, hand_str = parts[0], parts[1], parts[2]
+    if turn_str not in ("b", "w"):
+        return None
+    ranks = board_str.split("/")
+    if len(ranks) != 9:
+        return None
+    board_cnt = {p: 0 for p in PIECE_ORDER}
+    for rank in ranks:
+        files = 0
+        i = 0
+        while i < len(rank):
+            ch = rank[i]
+            if ch == "+":
+                i += 1
+                if i >= len(rank):
+                    return None
+                ch = rank[i]
+                if ch.upper() not in ("P", "L", "N", "S", "B", "R"):
+                    return None
+                board_cnt[ch.upper()] += 1
+                files += 1
+            elif "1" <= ch <= "9":
+                files += int(ch)
+            elif ch.upper() in TOTAL_SHOGI_PIECES or ch.upper() == "K":
+                if ch.upper() in board_cnt:
+                    board_cnt[ch.upper()] += 1
+                files += 1
+            else:
+                return None
+            i += 1
+        if files != 9:
+            return None
+
+    black_hand = {p: 0 for p in PIECE_ORDER}
+    explicit_white = {p: 0 for p in PIECE_ORDER}
+    if hand_str != "-":
+        num_buf = ""
+        for ch in hand_str:
+            if ch.isdigit():
+                num_buf += ch
+            elif ch.upper() in TOTAL_SHOGI_PIECES:
+                cnt = int(num_buf) if num_buf else 1
+                if cnt <= 0:
+                    return None
+                num_buf = ""
+                if ch.isupper():
+                    black_hand[ch] += cnt
+                else:
+                    explicit_white[ch.upper()] += cnt
+            else:
+                return None
+        if num_buf:
+            return None
+
+    rem_white = []
+    for p in PIECE_ORDER:
+        if board_cnt[p] + black_hand[p] + explicit_white[p] > TOTAL_SHOGI_PIECES[p]:
+            return None
+        rem_white.append(TOTAL_SHOGI_PIECES[p] - board_cnt[p] - black_hand[p])
+    return (board_str, turn_str, tuple(black_hand[p] for p in PIECE_ORDER), tuple(rem_white))
 
 
 def verify_exported_cert_binding(
@@ -124,7 +190,14 @@ def verify_exported_cert_binding(
         return False, f"invalid exported cert JSON: {exc}"
     if not isinstance(cert_obj, dict):
         return False, "exported cert JSON root is not object"
-    if normalize_sfen(str(cert_obj.get("initial_sfen", ""))) != normalize_sfen(expected_sfen):
+    ruleset = cert_obj.get("ruleset")
+    if not isinstance(ruleset, dict) or ruleset.get("defender_hand_mode") != "remaining":
+        return False, f"unexpected defender_hand_mode in cert ruleset: {ruleset!r}"
+    if cert_obj.get("attacker") != "black":
+        return False, f"unexpected attacker in cert: {cert_obj.get('attacker')!r}"
+    got_pos = canonical_remaining_position(str(cert_obj.get("initial_sfen", "")))
+    exp_pos = canonical_remaining_position(expected_sfen)
+    if got_pos is None or exp_pos is None or got_pos != exp_pos:
         return False, (
             f"cert initial_sfen mismatch: got={cert_obj.get('initial_sfen')!r} "
             f"expected={expected_sfen!r}"

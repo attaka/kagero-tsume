@@ -28,6 +28,7 @@ ALL_ITEMS = [
     "BUILD_PLAIN",
     "BUILD_PGO",
     "BUILD_NDEBUG",
+    "ORACLE_SPECIAL_PATH",
     "SAN_ASAN_UBSAN",
     "SAN_TSAN",
     "STRESS_4T_8T",
@@ -101,6 +102,67 @@ def check_cpp_suite_summary(rc: int, out: str, suite_name: str, expected_mode: s
         out,
     )
     return rc == 0 and "ALL PASSED" in out and m_sum is not None and int(m_sum.group(1)) > 0
+
+
+def normalize_sfen(sfen: str) -> str:
+    return " ".join(sfen.strip().split())
+
+
+def verify_exported_cert_binding(
+    cert_path: Path,
+    expected_sfen: str,
+    expected_kind: str,
+    expected_claim: str,
+    expected_plies: int,
+    verify_payload: Dict[str, Any],
+) -> Tuple[bool, str]:
+    if not cert_path.is_file():
+        return False, f"missing exported cert: {cert_path}"
+    try:
+        cert_obj = json.loads(cert_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return False, f"invalid exported cert JSON: {exc}"
+    if not isinstance(cert_obj, dict):
+        return False, "exported cert JSON root is not object"
+    if normalize_sfen(str(cert_obj.get("initial_sfen", ""))) != normalize_sfen(expected_sfen):
+        return False, (
+            f"cert initial_sfen mismatch: got={cert_obj.get('initial_sfen')!r} "
+            f"expected={expected_sfen!r}"
+        )
+    if cert_obj.get("initial_history_moves") != []:
+        return False, f"non-empty initial_history_moves: {cert_obj.get('initial_history_moves')!r}"
+    if cert_obj.get("certificate_kind") != expected_kind:
+        return False, (
+            f"cert certificate_kind mismatch: got={cert_obj.get('certificate_kind')!r} "
+            f"expected={expected_kind!r}"
+        )
+    if verify_payload.get("certificate_kind") != expected_kind:
+        return False, (
+            f"verifier certificate_kind mismatch: got={verify_payload.get('certificate_kind')!r} "
+            f"expected={expected_kind!r}"
+        )
+    if cert_obj.get("claim") != expected_claim:
+        return False, f"cert claim mismatch: got={cert_obj.get('claim')!r} expected={expected_claim!r}"
+    if verify_payload.get("status") != "VALID" or verify_payload.get("failure_kind") != "NONE":
+        return False, (
+            f"verifier rejected cert: status={verify_payload.get('status')!r} "
+            f"failure_kind={verify_payload.get('failure_kind')!r}"
+        )
+    if expected_kind == "mate":
+        if cert_obj.get("bound_plies") is not None:
+            return False, f"mate cert must have bound_plies=null, got {cert_obj.get('bound_plies')!r}"
+    elif expected_kind == "value_upper_bound":
+        if cert_obj.get("bound_plies") != expected_plies:
+            return False, (
+                f"ub cert bound_plies mismatch: got={cert_obj.get('bound_plies')!r} "
+                f"expected={expected_plies!r}"
+            )
+    if verify_payload.get("proven_upper_bound") != expected_plies:
+        return False, (
+            f"verifier proven_upper_bound mismatch: got={verify_payload.get('proven_upper_bound')!r} "
+            f"expected={expected_plies!r}"
+        )
+    return True, "OK"
 
 
 def extract_archive(repo: Path, commit: str, dest: Path) -> None:
@@ -364,7 +426,42 @@ def main() -> int:
                 rc1, _, _ = run_cmd(["make", "CXX=clang++", "pgo"], pgo_dir, lp)
                 rc2, out2, _ = run_cmd([str(pgo_dir / "kagero_tsume"), "--self-test"], pgo_dir, lp, append=True) if rc1 == 0 else (rc1, "", 0.0)
                 ok = (rc1 == 0 and rc2 == 0 and "Summary: 52/52 passed" in out2)
-                rec(item, "PASS" if ok else "FAIL", "make pgo + --self-test 52/52" if ok else f"pgo failed rc1={rc1} rc2={rc2}", lp)
+                pgo_counts: Dict[str, int] = {}
+                if ok:
+                    pgo_profgen = pgo_dir / "kagero_pgo_tests.profgen"
+                    pgo_profdata = pgo_dir / "pgo_tests.profdata"
+                    pgo_srcs = [str(pgo_dir / "src" / "kagero_tsume.cpp"), *sorted(str(p) for p in (pgo_dir / "src" / "proof").glob("*.cpp"))]
+                    rc_g, _, _ = run_cmd(
+                        [
+                            "clang++", "-O3", "-std=c++20", "-mcpu=apple-m2", "-flto=thin",
+                            "-Wall", "-Wextra", "-Werror", "-pthread",
+                            f"-I{pgo_dir / 'src'}", "-fprofile-instr-generate=kagero_t_%p.profraw",
+                            *pgo_srcs, "-o", str(pgo_profgen),
+                        ],
+                        pgo_dir, lp, append=True,
+                    )
+                    rc_b, _, _ = run_cmd([str(pgo_profgen), "--bench"], pgo_dir, lp, append=True) if rc_g == 0 else (rc_g, "", 0.0)
+                    raw_files = sorted(str(p) for p in pgo_dir.glob("kagero_t_*.profraw"))
+                    if rc_g == 0 and rc_b == 0 and raw_files:
+                        rc_m, _, _ = run_cmd(["xcrun", "llvm-profdata", "merge", "-output", str(pgo_profdata), *raw_files], pgo_dir, lp, append=True)
+                    else:
+                        rc_m = 1
+                    if rc_m == 0 and pgo_profdata.is_file():
+                        pgo_tdir = compile_phase2_tests(
+                            pgo_dir,
+                            bdir,
+                            "pgo",
+                            ["-O3", "-mcpu=apple-m2", "-flto=thin", "-Wno-profile-instr-unprofiled", f"-fprofile-instr-use={pgo_profdata}"],
+                        )
+                        for letter in "abcdef":
+                            rc_t, out_t, _ = run_cmd([str(pgo_tdir / f"test_phase2{letter}")], pgo_dir, lp, env_runtime, append=True)
+                            ok_t, cnt = check_phase2_output(letter, rc_t, out_t, "PLAIN")
+                            pgo_counts[f"2{letter}"] = cnt
+                            if not ok_t:
+                                ok = False
+                    else:
+                        ok = False
+                rec(item, "PASS" if ok else "FAIL", f"make pgo + --self-test 52/52 + phase2a..2f assertions={pgo_counts}", lp, {"assertions": pgo_counts})
 
             elif item == "BUILD_NDEBUG":
                 lp = logs_dir / "build_ndebug.log"
@@ -408,6 +505,50 @@ def main() -> int:
                 if rc_bc != 0 or rc_br == 0:
                     ok = False
                 rec(item, "PASS" if ok else "FAIL", f"parity={parity} bad_inject_ndebug_rc={rc_br}", lp, {"parity": parity})
+
+            elif item == "ORACLE_SPECIAL_PATH":
+                lp = logs_dir / "oracle_special_path.log"
+                sp_dir = td / "spaced dir"
+                sp_dir.mkdir(parents=True, exist_ok=True)
+                sp_oracle = sp_dir / "tsume oracle;a$b!"
+                shutil.copy2(oracle_bin, sp_oracle)
+                sp_oracle.chmod(0o755)
+                sp_bins = bdir / "phase2_special"
+                sp_bins.mkdir(parents=True, exist_ok=True)
+                ok_sp = True
+                sp_counts: Dict[str, int] = {}
+                for letter in ("b", "f"):
+                    sp_bin = sp_bins / f"test_phase2{letter}"
+                    rc_c, _, _ = run_cmd(
+                        [
+                            "clang++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+                            f"-I{kt_dir / 'src'}", f"-I{kt_dir / 'tests'}",
+                            str(kt_dir / "tests" / f"test_phase2{letter}.cpp"), *proof_srcs, "-o", str(sp_bin),
+                        ],
+                        kt_dir, lp, append=(letter == "f"),
+                    )
+                    if rc_c != 0:
+                        ok_sp = False
+                        sp_counts[f"2{letter}"] = -1
+                        continue
+                    rc_t, out_t, _ = run_cmd(
+                        [str(sp_bin)],
+                        kt_dir,
+                        lp,
+                        {"KAGERO_ORACLE_BIN": str(sp_oracle)},
+                        append=True,
+                    )
+                    ok_t, cnt = check_phase2_output(letter, rc_t, out_t, "PLAIN")
+                    sp_counts[f"2{letter}"] = cnt
+                    if not ok_t:
+                        ok_sp = False
+                rec(
+                    item,
+                    "PASS" if ok_sp else "FAIL",
+                    f"spaced/symbol KAGERO_ORACLE_BIN ('tsume oracle;a$b!') phase2b+2f assertions={sp_counts}",
+                    lp,
+                    {"assertions": sp_counts},
+                )
 
             elif item == "SAN_ASAN_UBSAN":
                 lp = logs_dir / "san_asan_ubsan.log"
@@ -580,72 +721,97 @@ def main() -> int:
                 sfen = deep_sfens[item]
                 target_plies = DEEP_IDS[item][1]
                 mode_outcomes: Dict[str, Any] = {}
-                overall_status = "PASS"
+                export_cert_modes = item in ("D27", "D35")
+                any_timeout = False
+                mate_ok = True
+                shortest_mode_ok = False
+                shortest_mode_unknown = False
                 for mode in ("solve", "shortest"):
                     cmd = [str(plain_bin), "--sfen", sfen, "--nodes", "3000000", "--threads", "1", "--tt-mb", "32", "--time-ms", "8000"]
                     cert_out: Optional[Path] = None
                     if mode == "shortest":
                         cmd += ["--shortest", "--no-nominal"]
-                    if item == "D27":
-                        cert_out = bdir / f"d27_{mode}.json"
+                    if export_cert_modes:
+                        cert_out = bdir / f"{item.lower()}_{mode}.json"
                         cmd += ["--export-cert", str(cert_out), "--force"]
                     rc, out, wall_ms = run_cmd(cmd, kt_dir, lp, timeout=60, append=(mode == "shortest"))
                     if rc == 124:
-                        overall_status = "TIMEOUT"
+                        any_timeout = True
+                        mate_ok = False
                         mode_outcomes[mode] = {"status": "TIMEOUT", "wall_ms": round(wall_ms, 1)}
                         continue
                     if rc != 0:
-                        overall_status = "FAIL"
+                        mate_ok = False
                         mode_outcomes[mode] = {"status": "FAIL", "exit": rc}
                         continue
                     vm = re.search(r"Verdict\s*:\s*(\S+)(.*)", out)
                     nm = re.search(r"Stats\s*:\s*nodes=(\d+)", out)
                     rm = re.search(r"reason=([A-Za-z0-9_]+)", out)
+                    sm = re.search(r"\bshortest=(YES|NO)\b", out)
+                    cm = re.search(r"\bclaim=([^\s)]+)", out)
                     verdict_tok = vm.group(1) if vm else "MISSING"
                     reason_tok = rm.group(1) if rm else None
+                    shortest_flag = sm.group(1) if sm else None
+                    strict_claim = cm.group(1) if cm else None
                     nodes_val = int(nm.group(1)) if nm else -1
                     plies_m = re.search(r"plies=(\d+)", out)
                     plies_val = int(plies_m.group(1)) if plies_m else None
                     cert_status: Optional[str] = None
+                    cert_binding: Optional[str] = None
+                    proven_ub: Optional[int] = None
+
                     if item == "D59":
                         if verdict_tok == "UNKNOWN" and reason_tok == "node_limit":
                             m_status = "UNKNOWN"
-                            if overall_status == "PASS":
-                                overall_status = "UNKNOWN"
                         else:
                             m_status = "FAIL"
-                            overall_status = "FAIL"
+                            mate_ok = False
                     elif verdict_tok == "MATE" and "verified=YES" in out and plies_val is not None and plies_val >= 1 and (plies_val % 2 == 1):
                         m_status = "PASS"
-                        if item == "D27":
+                        if item == "D27" and plies_val != target_plies:
+                            m_status = "FAIL"
+                            mate_ok = False
+                        if export_cert_modes:
                             assert cert_out is not None
-                            if plies_val != target_plies or (mode == "shortest" and "shortest=YES" not in out):
+                            vrc, vout, _ = run_cmd([str(plain_bin), "--verify-cert", str(cert_out)], kt_dir, lp, append=True)
+                            if vrc != 0:
                                 m_status = "FAIL"
-                                overall_status = "FAIL"
-                            elif not cert_out.is_file():
-                                m_status = "FAIL"
-                                overall_status = "FAIL"
+                                mate_ok = False
+                                cert_binding = f"verify_cli_rc={vrc}"
                             else:
-                                vrc, vout, _ = run_cmd([str(plain_bin), "--verify-cert", str(cert_out)], kt_dir, lp, append=True)
-                                if vrc != 0:
-                                    m_status = "FAIL"
-                                    overall_status = "FAIL"
-                                else:
-                                    try:
-                                        vp = json.loads(vout.strip())
-                                        cert_status = vp.get("status")
-                                        if cert_status != "VALID":
-                                            m_status = "FAIL"
-                                            overall_status = "FAIL"
-                                        elif mode == "shortest" and (vp.get("certificate_kind") != "value_upper_bound" or vp.get("proven_upper_bound") != target_plies):
-                                            m_status = "FAIL"
-                                            overall_status = "FAIL"
-                                    except Exception:
+                                try:
+                                    vp = json.loads(vout.strip())
+                                    cert_status = vp.get("status")
+                                    proven_ub = vp.get("proven_upper_bound")
+                                    exp_kind = "mate" if mode == "solve" else "value_upper_bound"
+                                    exp_claim = "forced_mate" if mode == "solve" else "mate_upper_bound"
+                                    bind_ok, bind_msg = verify_exported_cert_binding(
+                                        cert_out, sfen, exp_kind, exp_claim, plies_val, vp
+                                    )
+                                    cert_binding = bind_msg
+                                    if not bind_ok:
                                         m_status = "FAIL"
-                                        overall_status = "FAIL"
+                                        mate_ok = False
+                                except Exception as exc:
+                                    m_status = "FAIL"
+                                    mate_ok = False
+                                    cert_binding = f"verify_parse_error: {exc}"
+                        if mode == "shortest" and m_status == "PASS":
+                            if shortest_flag == "YES" and strict_claim == "strict_mate_exact":
+                                shortest_mode_ok = True
+                            elif shortest_flag == "NO" and strict_claim == "strict_mate_upper_bound":
+                                if item == "D27":
+                                    m_status = "FAIL"
+                                    mate_ok = False
+                                else:
+                                    shortest_mode_unknown = True
+                            else:
+                                m_status = "FAIL"
+                                mate_ok = False
                     else:
                         m_status = "FAIL"
-                        overall_status = "FAIL"
+                        mate_ok = False
+
                     mode_outcomes[mode] = {
                         "status": m_status,
                         "verdict": verdict_tok,
@@ -653,15 +819,60 @@ def main() -> int:
                         "plies": plies_val,
                         "nodes": nodes_val,
                         "wall_ms": round(wall_ms, 1),
+                        "shortest_flag": shortest_flag,
+                        "strict_claim": strict_claim,
                         "cert_status": cert_status,
+                        "proven_upper_bound": proven_ub,
+                        "cert_binding": cert_binding,
                     }
-                if item in ("D35", "D43"):
+
+                if item != "D59":
                     sp = mode_outcomes.get("solve", {}).get("plies")
                     shp = mode_outcomes.get("shortest", {}).get("plies")
                     if isinstance(sp, int) and isinstance(shp, int) and shp > sp:
-                        overall_status = "FAIL"
-                detail_str = f"target={target_plies} solve={mode_outcomes['solve']} shortest={mode_outcomes['shortest']}"
-                rec(item, overall_status, detail_str, lp, {"modes": mode_outcomes})
+                        mate_ok = False
+
+                if any_timeout:
+                    mate_status = "TIMEOUT"
+                    shortest_status = "TIMEOUT"
+                elif item == "D59":
+                    mate_status = "UNKNOWN" if mate_ok else "FAIL"
+                    shortest_status = "UNKNOWN" if mate_ok else "FAIL"
+                else:
+                    mate_status = "PASS" if mate_ok else "FAIL"
+                    if mate_status != "PASS":
+                        shortest_status = "FAIL"
+                    elif shortest_mode_ok:
+                        shortest_status = "PASS"
+                    elif shortest_mode_unknown:
+                        shortest_status = "UNKNOWN"
+                    else:
+                        shortest_status = "FAIL"
+
+                if "TIMEOUT" in (mate_status, shortest_status):
+                    overall_status = "TIMEOUT"
+                elif "FAIL" in (mate_status, shortest_status):
+                    overall_status = "FAIL"
+                elif "UNKNOWN" in (mate_status, shortest_status):
+                    overall_status = "UNKNOWN"
+                else:
+                    overall_status = "PASS"
+
+                detail_str = (
+                    f"target={target_plies} mate_status={mate_status} shortest_status={shortest_status} "
+                    f"solve={mode_outcomes.get('solve')} shortest={mode_outcomes.get('shortest')}"
+                )
+                rec(
+                    item,
+                    overall_status,
+                    detail_str,
+                    lp,
+                    {
+                        "mate_status": mate_status,
+                        "shortest_status": shortest_status,
+                        "modes": mode_outcomes,
+                    },
+                )
 
     if not results or len(results) != len(selected) or {r["id"] for r in results} != set(selected):
         print("ERROR: incomplete suite execution")

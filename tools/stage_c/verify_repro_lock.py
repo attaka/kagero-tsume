@@ -31,6 +31,17 @@ def archive_hashes(repo: Path, commit: str) -> Dict[str, Tuple[int, str]]:
     return out
 
 
+EXPECTED_COMPONENTS_MANIFEST_SHA256 = "eeff227741b4b09afaa862625e9fb884c46da8619a09054e1a29516419741a30"
+EXPECTED_COMPONENT_COUNTS = {
+    "base_rc": 73,
+    "rulings": 2,
+    "oracle": 13,
+    "dataset_61": 78,
+    "stress": 1,
+    "stage_c_audit": 6,
+}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--lock", type=Path, required=True)
@@ -48,6 +59,20 @@ def main() -> int:
     lock = json.loads(args.lock.read_text(encoding="utf-8"))
     if lock.get("schema_version") != "kagero.stage_c_repro_lock.v1":
         print(f"ERROR: unexpected lock schema_version: {lock.get('schema_version')}")
+        return 2
+
+    components = lock.get("components")
+    if not isinstance(components, dict) or set(components.keys()) != set(EXPECTED_COMPONENT_COUNTS.keys()):
+        print("ERROR: incomplete or unexpected component manifest")
+        return 2
+    for comp_name, exp_cnt in EXPECTED_COMPONENT_COUNTS.items():
+        comp_obj = components.get(comp_name)
+        if not isinstance(comp_obj, dict) or not isinstance(comp_obj.get("files"), list) or len(comp_obj["files"]) != exp_cnt:
+            print(f"ERROR: incomplete or unexpected component manifest ({comp_name})")
+            return 2
+    manifest_bytes = json.dumps(components, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if hashlib.sha256(manifest_bytes).hexdigest() != EXPECTED_COMPONENTS_MANIFEST_SHA256:
+        print("ERROR: incomplete or unexpected component manifest")
         return 2
 
     repos = {

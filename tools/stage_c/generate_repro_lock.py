@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Tuple
 
 DEFAULT_SHAS = {
     "base_rc": "9c5b6bf6d669b761684af6de2a9eb8b6aee5f8b1",
-    "rulings": "4ccf90de19a17227f8d14e824e4c4d1a8bd25b13",
+    "rulings": "18665b8dcce3366cde290e82d236f9019184f4e2",
     "stage_c_audit": "fe3c4cab02776cfa9f91ca4d368b688d4f8da548",
     "oracle": "22f8c05751878d9e8d7901675fa65cbfeb981ff2",
     "dataset_61": "409d58efa74bbc1add999fde2584ae417834ca6a",

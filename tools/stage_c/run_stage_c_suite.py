@@ -34,6 +34,7 @@ ALL_ITEMS = [
     "CERT_REPRO",
     "C03_PROBE",
     "MUTATIONS_35",
+    "CDX_NEG_TESTS",
     "AGY-03",
     "AGY-04",
     "AGY-06",
@@ -62,6 +63,44 @@ DEEP_IDS = {
     "D43": ("D43_z206", 43),
     "D59": ("D59_okamura_2004", 59),
 }
+
+EXPECTED_PHASE2_MIN_ASSERTIONS = {
+    "2a": 179,
+    "2b": 237,
+    "2c": 44,
+    "2d": 81,
+    "2e": 36,
+    "2f": 51,
+}
+
+
+def check_phase2_output(letter: str, rc: int, out: str, expected_mode: str) -> Tuple[bool, int]:
+    key = f"2{letter}"
+    min_cnt = EXPECTED_PHASE2_MIN_ASSERTIONS[key]
+    m_sum = re.search(
+        rf"\[TEST_SUMMARY\]\s+suite=test_phase2{letter}\s+build_mode={expected_mode}\s+assertions_checked=(\d+)",
+        out,
+    )
+    cnt = int(m_sum.group(1)) if m_sum else -1
+    ok = (rc == 0 and cnt >= min_cnt)
+    m_fail = re.search(r"\bfail=(\d+)", out)
+    if m_fail and int(m_fail.group(1)) != 0:
+        ok = False
+    if letter in ("a", "b"):
+        if "ALL PASSED" not in out:
+            ok = False
+    else:
+        if "FAIL=0" not in out:
+            ok = False
+    return ok, cnt
+
+
+def check_cpp_suite_summary(rc: int, out: str, suite_name: str, expected_mode: str = "PLAIN") -> bool:
+    m_sum = re.search(
+        rf"\[TEST_SUMMARY\]\s+suite={re.escape(suite_name)}\s+build_mode={expected_mode}\s+assertions_checked=(\d+)",
+        out,
+    )
+    return rc == 0 and "ALL PASSED" in out and m_sum is not None and int(m_sum.group(1)) > 0
 
 
 def extract_archive(repo: Path, commit: str, dest: Path) -> None:
@@ -164,14 +203,25 @@ def main() -> int:
     oracle_sha = subprocess.check_output(["git", "-C", str(args.oracle_repo), "rev-parse", f"{args.oracle_commit}^{{commit}}"], text=True).strip()
     adv_sha = subprocess.check_output(["git", "-C", str(args.adv_repo), "rev-parse", f"{args.adv_commit}^{{commit}}"], text=True).strip()
 
-    if args.items.strip().lower() == "all":
+    items_raw = args.items.strip()
+    if not items_raw:
+        print("ERROR: --items cannot be empty")
+        return 2
+    if items_raw.lower() == "all":
         selected = list(ALL_ITEMS)
     else:
-        selected = [s.strip() for s in args.items.split(",") if s.strip()]
+        raw_parts = items_raw.split(",")
+        if any(not p.strip() for p in raw_parts):
+            print(f"ERROR: malformed empty token in --items: {args.items!r}")
+            return 2
+        selected = [p.strip() for p in raw_parts]
         unknown = [s for s in selected if s not in ALL_ITEMS]
         if unknown:
             print(f"ERROR: unknown item IDs: {unknown}")
             return 2
+    if not selected:
+        print("ERROR: zero items selected")
+        return 2
 
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -284,19 +334,26 @@ def main() -> int:
                     ],
                     kt_dir, lp,
                 )
-                rec(item, "PASS" if rc == 0 else "FAIL", out.strip().splitlines()[-1] if out.strip() else f"exit={rc}", lp)
+                m_cli = re.search(r"test_cli_args:\s*(\d+)/(\d+)\s+PASSED", out)
+                ok_cli = (
+                    rc == 0
+                    and m_cli is not None
+                    and int(m_cli.group(1)) == int(m_cli.group(2))
+                    and int(m_cli.group(1)) >= 78
+                )
+                rec(item, "PASS" if ok_cli else "FAIL", out.strip().splitlines()[-1] if out.strip() else f"exit={rc}", lp)
 
             elif item == "BUILD_PLAIN":
                 lp = logs_dir / "build_plain.log"
                 rc_st, out_st, _ = run_cmd([str(plain_bin), "--self-test"], kt_dir, lp)
                 pdir = compile_phase2_tests(kt_dir, bdir, "plain", ["-O2"])
-                ok_all = (rc_st == 0 and "52/52" in out_st)
+                ok_all = (rc_st == 0 and "Summary: 52/52 passed" in out_st)
                 counts = {}
                 for letter in "abcdef":
                     rc_t, out_t, _ = run_cmd([str(pdir / f"test_phase2{letter}")], kt_dir, lp, env_runtime, append=True)
-                    m = re.search(r"assertions_checked=(\d+)", out_t)
-                    counts[f"2{letter}"] = int(m.group(1)) if m else -1
-                    if rc_t != 0:
+                    ok_t, cnt = check_phase2_output(letter, rc_t, out_t, "PLAIN")
+                    counts[f"2{letter}"] = cnt
+                    if not ok_t:
                         ok_all = False
                 rec(item, "PASS" if ok_all else "FAIL", f"self-test 52/52 + phase2a..2f assertions={counts}", lp, {"assertions": counts})
 
@@ -306,7 +363,7 @@ def main() -> int:
                 extract_archive(args.kt_repo, kt_sha, pgo_dir)
                 rc1, _, _ = run_cmd(["make", "CXX=clang++", "pgo"], pgo_dir, lp)
                 rc2, out2, _ = run_cmd([str(pgo_dir / "kagero_tsume"), "--self-test"], pgo_dir, lp, append=True) if rc1 == 0 else (rc1, "", 0.0)
-                ok = (rc1 == 0 and rc2 == 0 and "52/52" in out2)
+                ok = (rc1 == 0 and rc2 == 0 and "Summary: 52/52 passed" in out2)
                 rec(item, "PASS" if ok else "FAIL", "make pgo + --self-test 52/52" if ok else f"pgo failed rc1={rc1} rc2={rc2}", lp)
 
             elif item == "BUILD_NDEBUG":
@@ -324,15 +381,15 @@ def main() -> int:
                 rc_st, out_st, _ = run_cmd([str(nd_bin), "--self-test"], kt_dir, lp, append=True)
                 p_plain = compile_phase2_tests(kt_dir, bdir, "nd_ref_plain", ["-O2"])
                 p_nd = compile_phase2_tests(kt_dir, bdir, "ndebug", ["-O2", "-DNDEBUG"])
-                ok = (rc_c == 0 and rc_st == 0 and "52/52" in out_st)
+                ok = (rc_c == 0 and rc_st == 0 and "Summary: 52/52 passed" in out_st)
                 parity: Dict[str, Tuple[int, int]] = {}
                 for letter in "abcdef":
                     r1, o1, _ = run_cmd([str(p_plain / f"test_phase2{letter}")], kt_dir, lp, env_runtime, append=True)
                     r2, o2, _ = run_cmd([str(p_nd / f"test_phase2{letter}")], kt_dir, lp, env_runtime, append=True)
-                    c1 = int(m1.group(1)) if (m1 := re.search(r"assertions_checked=(\d+)", o1)) else -1
-                    c2 = int(m2.group(1)) if (m2 := re.search(r"assertions_checked=(\d+)", o2)) else -2
+                    ok1, c1 = check_phase2_output(letter, r1, o1, "PLAIN")
+                    ok2, c2 = check_phase2_output(letter, r2, o2, "NDEBUG")
                     parity[f"2{letter}"] = (c1, c2)
-                    if r1 != 0 or r2 != 0 or c1 <= 0 or c1 != c2:
+                    if not ok1 or not ok2 or c1 != c2:
                         ok = False
                 # 2. Intentional wrong-result injection under -DNDEBUG must fail
                 bad_dir = td / "bad_nd_tests"
@@ -357,8 +414,9 @@ def main() -> int:
                 p_san = compile_phase2_tests(kt_dir, bdir, "asan", ["-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"])
                 ok = True
                 for letter in "abcdef":
-                    rc_t, _, _ = run_cmd([str(p_san / f"test_phase2{letter}")], kt_dir, lp, env_runtime, append=True)
-                    if rc_t != 0:
+                    rc_t, out_t, _ = run_cmd([str(p_san / f"test_phase2{letter}")], kt_dir, lp, env_runtime, append=True)
+                    ok_t, _ = check_phase2_output(letter, rc_t, out_t, "PLAIN")
+                    if not ok_t:
                         ok = False
                 rec(item, "PASS" if ok else "FAIL", "Phase 2A-2F ASan+UBSan", lp)
 
@@ -367,8 +425,9 @@ def main() -> int:
                 p_tsan = compile_phase2_tests(kt_dir, bdir, "tsan", ["-O1", "-g", "-fsanitize=thread"])
                 ok = True
                 for letter in "abcdef":
-                    rc_t, _, _ = run_cmd([str(p_tsan / f"test_phase2{letter}")], kt_dir, lp, env_runtime, timeout=420, append=True)
-                    if rc_t != 0:
+                    rc_t, out_t, _ = run_cmd([str(p_tsan / f"test_phase2{letter}")], kt_dir, lp, env_runtime, timeout=420, append=True)
+                    ok_t, _ = check_phase2_output(letter, rc_t, out_t, "PLAIN")
+                    if not ok_t:
                         ok = False
                 rec(item, "PASS" if ok else "FAIL", "Phase 2A-2F TSan", lp)
 
@@ -390,8 +449,8 @@ def main() -> int:
                         ],
                         kt_dir, lp, append=True,
                     )
-                    rc_r, _, _ = run_cmd([str(sbin), "--rounds", "2"], kt_dir, lp, timeout=420, append=True) if rc_c == 0 else (rc_c, "", 0.0)
-                    if rc_c != 0 or rc_r != 0:
+                    rc_r, out_r, _ = run_cmd([str(sbin), "--rounds", "2"], kt_dir, lp, timeout=420, append=True) if rc_c == 0 else (rc_c, "", 0.0)
+                    if rc_c != 0 or not check_cpp_suite_summary(rc_r, out_r, "tsan_stress_verified"):
                         ok = False
                 rec(item, "PASS" if ok else "FAIL", "1T/4T/8T verdict+shortest+cert checked across Plain, ASan+UBSan, TSan", lp)
 
@@ -412,8 +471,8 @@ def main() -> int:
                         ],
                         kt_dir, lp, append=True,
                     )
-                    rc_r, _, _ = run_cmd([str(cbin)], kt_dir, lp, append=True) if rc_c == 0 else (rc_c, "", 0.0)
-                    if rc_c != 0 or rc_r != 0:
+                    rc_r, out_r, _ = run_cmd([str(cbin)], kt_dir, lp, append=True) if rc_c == 0 else (rc_c, "", 0.0)
+                    if rc_c != 0 or not check_cpp_suite_summary(rc_r, out_r, "cert_repro_updated"):
                         ok = False
                 rec(item, "PASS" if ok else "FAIL", "cert_repro_updated (RULING-06 API) Plain + ASan+UBSan", lp)
 
@@ -434,10 +493,10 @@ def main() -> int:
                         ],
                         kt_dir, lp, append=True,
                     )
-                    rc_r, _, _ = run_cmd([str(p3bin)], kt_dir, lp, append=True) if rc_c == 0 else (rc_c, "", 0.0)
-                    if rc_c != 0 or rc_r != 0:
+                    rc_r, out_r, _ = run_cmd([str(p3bin)], kt_dir, lp, append=True) if rc_c == 0 else (rc_c, "", 0.0)
+                    if rc_c != 0 or not check_cpp_suite_summary(rc_r, out_r, "probe_c03_ghi_and_verify"):
                         ok = False
-                rec(item, "PASS" if ok else "FAIL", "probe_c03_ghi_and_verify (R3 guards) Plain + ASan+UBSan", lp)
+                rec(item, "PASS" if ok else "FAIL", "probe_c03_ghi_and_verify (R3+R5 guards/probes) Plain + ASan+UBSan", lp)
 
             elif item == "MUTATIONS_35":
                 lp = logs_dir / "mutations_35.log"
@@ -453,7 +512,39 @@ def main() -> int:
                     ],
                     kt_dir, lp, timeout=420,
                 )
-                rec(item, "PASS" if rc == 0 else "FAIL", "35/35 KILLED" if rc == 0 else f"exit={rc}", lp)
+                ok_m = False
+                if rc == 0 and mjson.is_file():
+                    try:
+                        mdata = json.loads(mjson.read_text(encoding="utf-8"))
+                        mc = mdata.get("counts", {})
+                        ok_m = (
+                            mc.get("KILLED") == 35
+                            and mc.get("SURVIVED", 1) == 0
+                            and mc.get("INVALID", 1) == 0
+                            and mc.get("CRASH", 1) == 0
+                            and mc.get("TIMEOUT", 1) == 0
+                            and mc.get("NOT_RUN", 1) == 0
+                        )
+                    except Exception:
+                        ok_m = False
+                rec(item, "PASS" if ok_m else "FAIL", "35/35 KILLED" if ok_m else f"exit={rc}", lp)
+
+            elif item == "CDX_NEG_TESTS":
+                lp = logs_dir / "cdx_neg_tests.log"
+                rc, out, _ = run_cmd(
+                    [
+                        "python3", str(kt_dir / "tools" / "stage_c" / "test_cdx_negative_cases.py"),
+                        "--kt-root", str(kt_dir),
+                        "--kt-repo", str(args.kt_repo),
+                        "--oracle-repo", str(args.oracle_repo),
+                        "--adv-repo", str(args.adv_repo),
+                        "--stress-repo", str(stress_repo),
+                        "--audit-repo", str(audit_repo),
+                    ],
+                    kt_dir, lp,
+                )
+                ok_neg = check_cpp_suite_summary(rc, out, "test_cdx_negative_cases", expected_mode="PYTHON")
+                rec(item, "PASS" if ok_neg else "FAIL", out.strip().splitlines()[-1] if out.strip() else f"exit={rc}", lp)
 
             elif item == "AGY-12":
                 lp = logs_dir / "agy_12_lean.log"
@@ -480,7 +571,8 @@ def main() -> int:
             elif item.startswith("AGY-") or item.startswith("RULING-"):
                 lp = logs_dir / f"probe_{item}.log"
                 rc, out, _ = run_cmd([str(probe_bin), "--id", item, "--root", str(kt_dir)], kt_dir, lp)
-                rec(item, "PASS" if rc == 0 else "FAIL", out.strip().splitlines()[0] if out.strip() else f"exit={rc}", lp)
+                ok_p = (rc == 0 and f"[PROBE_PASS] {item}" in out)
+                rec(item, "PASS" if ok_p else "FAIL", out.strip().splitlines()[0] if out.strip() else f"exit={rc}", lp)
 
             elif item in DEEP_IDS:
                 assert deep_sfens is not None
@@ -491,9 +583,13 @@ def main() -> int:
                 overall_status = "PASS"
                 for mode in ("solve", "shortest"):
                     cmd = [str(plain_bin), "--sfen", sfen, "--nodes", "3000000", "--threads", "1", "--tt-mb", "32", "--time-ms", "8000"]
+                    cert_out: Optional[Path] = None
                     if mode == "shortest":
                         cmd += ["--shortest", "--no-nominal"]
-                    rc, out, wall_ms = run_cmd(cmd, kt_dir, lp, timeout=30, append=(mode == "shortest"))
+                    if item == "D27":
+                        cert_out = bdir / f"d27_{mode}.json"
+                        cmd += ["--export-cert", str(cert_out), "--force"]
+                    rc, out, wall_ms = run_cmd(cmd, kt_dir, lp, timeout=60, append=(mode == "shortest"))
                     if rc == 124:
                         overall_status = "TIMEOUT"
                         mode_outcomes[mode] = {"status": "TIMEOUT", "wall_ms": round(wall_ms, 1)}
@@ -510,16 +606,43 @@ def main() -> int:
                     nodes_val = int(nm.group(1)) if nm else -1
                     plies_m = re.search(r"plies=(\d+)", out)
                     plies_val = int(plies_m.group(1)) if plies_m else None
-                    if verdict_tok == "MATE":
-                        m_status = "PASS"
-                    elif verdict_tok == "UNKNOWN":
-                        if item == "D59" and reason_tok != "node_limit":
-                            m_status = "FAIL"
-                            overall_status = "FAIL"
-                        else:
+                    cert_status: Optional[str] = None
+                    if item == "D59":
+                        if verdict_tok == "UNKNOWN" and reason_tok == "node_limit":
                             m_status = "UNKNOWN"
                             if overall_status == "PASS":
                                 overall_status = "UNKNOWN"
+                        else:
+                            m_status = "FAIL"
+                            overall_status = "FAIL"
+                    elif verdict_tok == "MATE" and "verified=YES" in out and plies_val is not None and plies_val >= 1 and (plies_val % 2 == 1):
+                        m_status = "PASS"
+                        if item == "D27":
+                            assert cert_out is not None
+                            if plies_val != target_plies or (mode == "shortest" and "shortest=YES" not in out):
+                                m_status = "FAIL"
+                                overall_status = "FAIL"
+                            elif not cert_out.is_file():
+                                m_status = "FAIL"
+                                overall_status = "FAIL"
+                            else:
+                                vrc, vout, _ = run_cmd([str(plain_bin), "--verify-cert", str(cert_out)], kt_dir, lp, append=True)
+                                if vrc != 0:
+                                    m_status = "FAIL"
+                                    overall_status = "FAIL"
+                                else:
+                                    try:
+                                        vp = json.loads(vout.strip())
+                                        cert_status = vp.get("status")
+                                        if cert_status != "VALID":
+                                            m_status = "FAIL"
+                                            overall_status = "FAIL"
+                                        elif mode == "shortest" and (vp.get("certificate_kind") != "value_upper_bound" or vp.get("proven_upper_bound") != target_plies):
+                                            m_status = "FAIL"
+                                            overall_status = "FAIL"
+                                    except Exception:
+                                        m_status = "FAIL"
+                                        overall_status = "FAIL"
                     else:
                         m_status = "FAIL"
                         overall_status = "FAIL"
@@ -530,9 +653,19 @@ def main() -> int:
                         "plies": plies_val,
                         "nodes": nodes_val,
                         "wall_ms": round(wall_ms, 1),
+                        "cert_status": cert_status,
                     }
+                if item in ("D35", "D43"):
+                    sp = mode_outcomes.get("solve", {}).get("plies")
+                    shp = mode_outcomes.get("shortest", {}).get("plies")
+                    if isinstance(sp, int) and isinstance(shp, int) and shp > sp:
+                        overall_status = "FAIL"
                 detail_str = f"target={target_plies} solve={mode_outcomes['solve']} shortest={mode_outcomes['shortest']}"
                 rec(item, overall_status, detail_str, lp, {"modes": mode_outcomes})
+
+    if not results or len(results) != len(selected) or {r["id"] for r in results} != set(selected):
+        print("ERROR: incomplete suite execution")
+        return 2
 
     summary_counts: Dict[str, int] = {}
     for st in ("PASS", "FAIL", "UNKNOWN", "TIMEOUT", "SKIP", "NOT_RUN"):

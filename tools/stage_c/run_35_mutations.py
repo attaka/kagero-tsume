@@ -322,7 +322,13 @@ def compile_bin(runner_cpp: Path, src_dir: Path, out_bin: Path) -> subprocess.Co
     )
 
 
-def run_bin(bin_path: Path, json_path: Path, budget: Optional[Dict[str, Any]] = None, scope: str = "internal") -> Dict[str, Any]:
+def run_bin(
+    bin_path: Path,
+    json_path: Path,
+    budget: Optional[Dict[str, Any]] = None,
+    scope: str = "internal",
+    timeout: int = 15,
+) -> Dict[str, Any]:
     b = budget or {}
     args = [
         str(bin_path),
@@ -334,10 +340,63 @@ def run_bin(bin_path: Path, json_path: Path, budget: Optional[Dict[str, Any]] = 
         "1" if b.get("simulate_sat_bound_overflow") else "0",
         scope,
     ]
-    p = subprocess.run(args, capture_output=True, text=True, timeout=15)
-    if not p.stdout.strip():
-        return {"status": "CRASH", "failure_kind": "CRASH", "stderr": p.stderr}
-    return json.loads(p.stdout.strip())
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "outcome": "TIMEOUT",
+            "returncode": 124,
+            "status": "TIMEOUT",
+            "failure_kind": "TIMEOUT",
+        }
+    if p.returncode != 0:
+        return {
+            "ok": False,
+            "outcome": "CRASH",
+            "returncode": p.returncode,
+            "status": "CRASH",
+            "failure_kind": f"EXIT_{p.returncode}",
+            "stdout": p.stdout,
+            "stderr": p.stderr,
+        }
+    raw = p.stdout.strip()
+    if not raw:
+        return {
+            "ok": False,
+            "outcome": "CRASH",
+            "returncode": 0,
+            "status": "BAD_JSON",
+            "failure_kind": "EMPTY_OUTPUT",
+            "stderr": p.stderr,
+        }
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return {
+            "ok": False,
+            "outcome": "CRASH",
+            "returncode": 0,
+            "status": "BAD_JSON",
+            "failure_kind": "INVALID_JSON",
+            "stdout": p.stdout,
+            "stderr": p.stderr,
+        }
+    if (
+        not isinstance(parsed, dict)
+        or parsed.get("status") not in ("VALID", "INVALID", "UNKNOWN")
+        or not isinstance(parsed.get("failure_kind"), str)
+    ):
+        return {
+            "ok": False,
+            "outcome": "CRASH",
+            "returncode": 0,
+            "status": "BAD_JSON",
+            "failure_kind": "MISSING_FIELDS",
+            "stdout": p.stdout,
+            "stderr": p.stderr,
+        }
+    return {"ok": True, "outcome": "OK", "returncode": 0, **parsed}
 
 
 def main() -> int:
@@ -356,7 +415,7 @@ def main() -> int:
         ["git", "-C", str(args.adv_repo), "rev-parse", f"{args.adv_commit}^{{commit}}"], text=True
     ).strip()
 
-    counts = {"KILLED": 0, "SURVIVED": 0, "INVALID": 0, "NOT_RUN": 0}
+    counts = {"KILLED": 0, "SURVIVED": 0, "INVALID": 0, "CRASH": 0, "TIMEOUT": 0, "NOT_RUN": 0}
     records: List[Dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory(prefix="kt-35mut-") as td_str:
@@ -397,10 +456,11 @@ def main() -> int:
                 src_p, cmeta, allow_leg, scope = cases[cid]
                 run_p = prepare_case_file(cid, src_p, allow_leg, case_dir)
                 br = run_bin(base_bin, run_p, cmeta.get("budget_override"), scope)
-                if br["status"] != cmeta["expected_status"] or br["failure_kind"] != cmeta["expected_failure_kind"]:
+                if not br["ok"] or br["status"] != cmeta["expected_status"] or br["failure_kind"] != cmeta["expected_failure_kind"]:
                     base_ok = False
                     base_fail_msg = (
-                        f"base failed killer {cid}: got {br['status']}/{br['failure_kind']} "
+                        f"base failed killer {cid}: outcome={br.get('outcome')} "
+                        f"got {br.get('status')}/{br.get('failure_kind')} "
                         f"vs exp {cmeta['expected_status']}/{cmeta['expected_failure_kind']}"
                     )
                     break
@@ -452,10 +512,23 @@ def main() -> int:
                 continue
 
             killed_by = None
+            abnormal_kind = None
+            abnormal_detail = ""
             for cid in killers:
                 src_p, cmeta, allow_leg, scope = cases[cid]
                 run_p = prepare_case_file(cid, src_p, allow_leg, case_dir)
                 r = run_bin(out_bin, run_p, cmeta.get("budget_override"), scope)
+                if r.get("outcome") == "TIMEOUT":
+                    abnormal_kind = "TIMEOUT"
+                    abnormal_detail = f"{cid} mutant timed out"
+                    break
+                if not r.get("ok"):
+                    abnormal_kind = "CRASH"
+                    abnormal_detail = (
+                        f"{cid} mutant abnormal exit/output (rc={r.get('returncode')}, "
+                        f"status={r.get('status')}/{r.get('failure_kind')})"
+                    )
+                    break
                 if r["status"] != cmeta["expected_status"] or r["failure_kind"] != cmeta["expected_failure_kind"]:
                     killed_by = (
                         f"{cid} (mut got {r['status']}/{r['failure_kind']} "
@@ -463,7 +536,16 @@ def main() -> int:
                     )
                     break
 
-            if killed_by:
+            if abnormal_kind:
+                counts[abnormal_kind] += 1
+                records.append({
+                    "mutant_id": mid,
+                    "result": abnormal_kind,
+                    "patterns_applied": applied_count,
+                    "detail": abnormal_detail,
+                })
+                print(f"[{abnormal_kind:8}] {mid:32} <- {abnormal_detail} (sites={applied_count})")
+            elif killed_by:
                 counts["KILLED"] += 1
                 records.append({
                     "mutant_id": mid,
@@ -498,8 +580,18 @@ def main() -> int:
     print(f"KILLED        : {counts['KILLED']}")
     print(f"SURVIVED      : {counts['SURVIVED']}")
     print(f"INVALID       : {counts['INVALID']}")
+    print(f"CRASH         : {counts['CRASH']}")
+    print(f"TIMEOUT       : {counts['TIMEOUT']}")
     print(f"NOT_RUN       : {counts['NOT_RUN']}")
-    return 0 if (counts["KILLED"] == 35 and counts["SURVIVED"] == 0 and counts["INVALID"] == 0 and counts["NOT_RUN"] == 0) else 1
+    ok_all = (
+        counts["KILLED"] == 35
+        and counts["SURVIVED"] == 0
+        and counts["INVALID"] == 0
+        and counts["CRASH"] == 0
+        and counts["TIMEOUT"] == 0
+        and counts["NOT_RUN"] == 0
+    )
+    return 0 if ok_all else 1
 
 
 if __name__ == "__main__":

@@ -167,6 +167,14 @@ def main() -> int:
             raise AssertionError(f"CDX-04b expected TIMEOUT/ok=False, got {r_to}")
         checked += 1
 
+        mismatch_runner = td / "mismatch_runner.sh"
+        mismatch_runner.write_text('#!/bin/sh\nprintf \'{"status":"VALID","failure_kind":"NONE"}\\n\'\nexit 1\n', encoding="utf-8")
+        mismatch_runner.chmod(0o755)
+        r_mis = mut_mod.run_bin(mismatch_runner, td / "dummy.json")
+        if r_mis.get("ok") is not False or r_mis.get("outcome") != "CRASH":
+            raise AssertionError(f"CDX-04c expected CRASH/ok=False, got {r_mis}")
+        checked += 1
+
     print("test_cdx_negative_cases: ALL PASSED")
     print(f"[TEST_SUMMARY] suite=test_cdx_negative_cases build_mode=PYTHON assertions_checked={checked}")
     return 0

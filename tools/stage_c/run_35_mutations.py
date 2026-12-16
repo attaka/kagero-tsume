@@ -350,7 +350,7 @@ def run_bin(
             "status": "TIMEOUT",
             "failure_kind": "TIMEOUT",
         }
-    if p.returncode != 0:
+    if p.returncode not in (0, 1, 2):
         return {
             "ok": False,
             "outcome": "CRASH",
@@ -365,7 +365,7 @@ def run_bin(
         return {
             "ok": False,
             "outcome": "CRASH",
-            "returncode": 0,
+            "returncode": p.returncode,
             "status": "BAD_JSON",
             "failure_kind": "EMPTY_OUTPUT",
             "stderr": p.stderr,
@@ -376,7 +376,7 @@ def run_bin(
         return {
             "ok": False,
             "outcome": "CRASH",
-            "returncode": 0,
+            "returncode": p.returncode,
             "status": "BAD_JSON",
             "failure_kind": "INVALID_JSON",
             "stdout": p.stdout,
@@ -390,13 +390,24 @@ def run_bin(
         return {
             "ok": False,
             "outcome": "CRASH",
-            "returncode": 0,
+            "returncode": p.returncode,
             "status": "BAD_JSON",
             "failure_kind": "MISSING_FIELDS",
             "stdout": p.stdout,
             "stderr": p.stderr,
         }
-    return {"ok": True, "outcome": "OK", "returncode": 0, **parsed}
+    expected_rc = {"VALID": 0, "INVALID": 1, "UNKNOWN": 2}[parsed["status"]]
+    if p.returncode != expected_rc:
+        return {
+            "ok": False,
+            "outcome": "CRASH",
+            "returncode": p.returncode,
+            "status": "CRASH",
+            "failure_kind": f"RC_MISMATCH_{p.returncode}",
+            "stdout": p.stdout,
+            "stderr": p.stderr,
+        }
+    return {"ok": True, "outcome": "OK", "returncode": p.returncode, **parsed}
 
 
 def main() -> int:

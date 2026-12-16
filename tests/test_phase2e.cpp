@@ -404,6 +404,24 @@ int main() {
               "RULING06_NoMate_BUDGET_EXHAUSTED");
     }
 
+    // 8. RULING-06: strict_hint_only fail-closed in NoMateDagExtractor
+    {
+        NoMateExtractionRequest req;
+        req.ruleset = Ruleset::core_v1();
+        req.initial_sfen = "6nsk/8l/6P1P/9/9/9/9/9/9 b 2G 1";
+        req.attacker = proof::Color::BLACK;
+        req.strict_hint_only = true;
+        auto ext_empty = NoMateDagExtractor::extract(req);
+
+        req.hint_fn = [](const ExactBoardKey&) {
+            return std::vector<std::string>{"9i9h"};
+        };
+        auto ext_bad = NoMateDagExtractor::extract(req);
+        check(ext_empty.status == ExtractionStatus::FAILED && !ext_empty.cert.has_value() &&
+              ext_bad.status == ExtractionStatus::FAILED && !ext_bad.cert.has_value(),
+              "RULING06_NoMate_strict_hint_only_fails_closed");
+    }
+
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";
     return (g_fail == 0) ? 0 : 1;
 }

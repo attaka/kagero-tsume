@@ -562,13 +562,13 @@ ShortestProofResult ShortestProofIntegrator::integrate(
     const uint32_t ub = out.ub_verification.proven_upper_bound;
     const SatBound lb = out.lb_verification.proven_lower_bound;
 
-    if (!lb.is_finite() || lb.value() > ub) {
+    if (!lb.is_finite() || lb.value() >= ub || ub == 0u || (ub % 2u) == 0u) {
         out.status = ShortestProofStatus::REJECTED_CONTRADICTION;
-        out.message = "contradiction: proven lower bound exceeds proven upper bound";
+        out.message = "contradiction: proven lower bound conflicts with proven upper bound";
         return out;
     }
 
-    if (lb.value() == ub || (ub >= 1u && (ub % 2u) == 1u && lb.value() == ub - 1u)) {
+    if (lb.value() + 1u == ub || (ub >= 3u && lb.value() + 2u == ub)) {
         out.status = ShortestProofStatus::SHORTEST_CERTIFIED;
         out.shortest_certified = true;
         out.certified_shortest_plies = ub;

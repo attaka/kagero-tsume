@@ -7,6 +7,7 @@ bench/results/
 *.csv
 *.tsv
 *manifest*.json
+!docs/phase2_adversarial_dataset/manifest.json
 results_*.json
 .DS_Store
 .vscode/

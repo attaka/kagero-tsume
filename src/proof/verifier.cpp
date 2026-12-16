@@ -256,17 +256,33 @@ ExactBoardKey apply_move(const ExactBoardKey& k, const UsiMove& m) {
     return nk;
 }
 
-std::vector<UsiMove> generate_shogi_legal_moves(const ExactBoardKey& k, const Ruleset& /*r*/) {
+namespace {
+
+std::vector<UsiMove> generate_shogi_legal_moves_impl(
+    const ExactBoardKey& k, const Ruleset& r, int uchi_depth) {
     std::vector<UsiMove> out;
+    const Color def = opp(k.turn);
     auto pseudo = generate_pseudo_legal_moves(k);
     out.reserve(pseudo.size());
     for (const UsiMove& m : pseudo) {
         ExactBoardKey nk = apply_move(k, m);
-        if (!is_in_check(nk, k.turn)) {
-            out.push_back(m);
+        if (is_in_check(nk, k.turn)) continue;
+        if (uchi_depth > 0 &&
+            r.uchifuzume == UchifuzumeMode::FORBIDDEN &&
+            m.is_drop && m.drop_pt == PieceType::PAWN &&
+            is_in_check(nk, def) &&
+            generate_shogi_legal_moves_impl(nk, r, uchi_depth - 1).empty()) {
+            continue; // uchifuzume forbidden (attacker and defender)
         }
+        out.push_back(m);
     }
     return out;
+}
+
+} // namespace
+
+std::vector<UsiMove> generate_shogi_legal_moves(const ExactBoardKey& k, const Ruleset& r) {
+    return generate_shogi_legal_moves_impl(k, r, 4);
 }
 
 std::vector<UsiMove> generate_legal_evasions(const ExactBoardKey& k, const Ruleset& r) {

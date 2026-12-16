@@ -15,102 +15,6 @@ namespace kagero::proof {
 
 namespace {
 
-std::optional<ExactBoardKey> parse_sfen_to_exact_key(
-    const std::string& sfen, Color expected_turn) {
-    std::istringstream iss(sfen);
-    std::string board_str, turn_str, hand_str, move_num_str;
-    if (!(iss >> board_str >> turn_str >> hand_str)) {
-        return std::nullopt;
-    }
-    if (iss >> move_num_str) {
-        for (char c : move_num_str) {
-            if (c < '0' || c > '9') return std::nullopt;
-        }
-    }
-    std::string extra;
-    if (iss >> extra) return std::nullopt;
-
-    ExactBoardKey key{};
-    key.normalize_unused_slots();
-
-    if (turn_str == "b") key.turn = Color::BLACK;
-    else if (turn_str == "w") key.turn = Color::WHITE;
-    else return std::nullopt;
-    if (key.turn != expected_turn) return std::nullopt;
-
-    int x = 0, y = 0;
-    for (size_t i = 0; i < board_str.size(); ++i) {
-        char c = board_str[i];
-        if (c == '/') {
-            if (x != 9) return std::nullopt;
-            x = 0;
-            ++y;
-            if (y >= 9) return std::nullopt;
-            continue;
-        }
-        if (c >= '1' && c <= '9') {
-            x += (c - '0');
-            if (x > 9) return std::nullopt;
-            continue;
-        }
-        bool promo = false;
-        if (c == '+') {
-            promo = true;
-            if (++i >= board_str.size()) return std::nullopt;
-            c = board_str[i];
-        }
-        if (x >= 9 || y >= 9) return std::nullopt;
-        Color pc_color = (c >= 'A' && c <= 'Z') ? Color::BLACK : Color::WHITE;
-        char uc = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
-        PieceType pt = PieceType::PT_NONE;
-        switch (uc) {
-            case 'P': pt = promo ? PieceType::PRO_PAWN   : PieceType::PAWN; break;
-            case 'L': pt = promo ? PieceType::PRO_LANCE  : PieceType::LANCE; break;
-            case 'N': pt = promo ? PieceType::PRO_KNIGHT : PieceType::KNIGHT; break;
-            case 'S': pt = promo ? PieceType::PRO_SILVER : PieceType::SILVER; break;
-            case 'G': if (promo) return std::nullopt; pt = PieceType::GOLD; break;
-            case 'B': pt = promo ? PieceType::HORSE      : PieceType::BISHOP; break;
-            case 'R': pt = promo ? PieceType::DRAGON     : PieceType::ROOK; break;
-            case 'K': if (promo) return std::nullopt; pt = PieceType::KING; break;
-            default: return std::nullopt;
-        }
-        key.board[static_cast<size_t>(y * 9 + x)] = make_piece(pc_color, pt);
-        ++x;
-    }
-    if (y != 8 || x != 9) return std::nullopt;
-
-    if (hand_str != "-") {
-        int count = 0;
-        for (char c : hand_str) {
-            if (c >= '0' && c <= '9') {
-                count = count * 10 + (c - '0');
-                if (count > 40) return std::nullopt;
-                continue;
-            }
-            int n = (count == 0) ? 1 : count;
-            count = 0;
-            Color hc = (c >= 'A' && c <= 'Z') ? Color::BLACK : Color::WHITE;
-            char uc = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
-            PieceType pt = PieceType::PT_NONE;
-            switch (uc) {
-                case 'P': pt = PieceType::PAWN; break;
-                case 'L': pt = PieceType::LANCE; break;
-                case 'N': pt = PieceType::KNIGHT; break;
-                case 'S': pt = PieceType::SILVER; break;
-                case 'G': pt = PieceType::GOLD; break;
-                case 'B': pt = PieceType::BISHOP; break;
-                case 'R': pt = PieceType::ROOK; break;
-                default: return std::nullopt;
-            }
-            int cur = key.hand_count(hc, pt);
-            if (cur + n > 18) return std::nullopt;
-            key.set_hand_count(hc, pt, static_cast<uint8_t>(cur + n));
-        }
-        if (count != 0) return std::nullopt;
-    }
-    return key;
-}
-
 std::string json_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
@@ -272,17 +176,18 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
     const Color start_turn = ((hdr.initial_history_moves.size() % 2u) == 0u)
                                  ? hdr.attacker
                                  : opp(hdr.attacker);
-    auto sfen_opt = parse_sfen_to_exact_key(hdr.initial_sfen, start_turn);
-    if (!sfen_opt.has_value()) {
+    auto sfen_res = parse_sfen_checked(
+        hdr.initial_sfen, hdr.ruleset, hdr.attacker, ProfileScope::KAGERO_INTERNAL, start_turn);
+    if (sfen_res.status.status != VerificationStatus::VALID) {
         out.status = VerificationStatus::UNKNOWN;
-        out.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
-        out.message = "failed to parse initial_sfen";
+        out.failure_kind = sfen_res.status.failure_kind;
+        out.message = sfen_res.status.message;
         return out;
     }
 
     std::vector<ExactBoardKey> prefix_states;
     prefix_states.reserve(hdr.initial_history_moves.size() + 1);
-    ExactBoardKey cur = *sfen_opt;
+    ExactBoardKey cur = sfen_res.key;
     prefix_states.push_back(cur);
 
     for (const auto& mv_str : hdr.initial_history_moves) {
@@ -674,12 +579,51 @@ std::string ProofStore::certificate_to_json(const ProofCertificate& cert) {
     out += "{\n";
     out += "  \"format_version\": " + json_escape(cert.header.format_version) + ",\n";
     out += "  \"certificate_kind\": " + json_escape(cert_kind_str(cert.header.certificate_kind)) + ",\n";
+    auto king_mode_str = [](KingMode km) -> const char* {
+        switch (km) {
+            case KingMode::SINGLE_KING: return "single_king";
+            case KingMode::DUAL_KING:   return "dual_king";
+            case KingMode::UNKNOWN:     return "unknown";
+        }
+        return "unknown";
+    };
+    auto def_hand_str = [](DefenderHandMode dm) -> const char* {
+        switch (dm) {
+            case DefenderHandMode::REMAINING: return "remaining";
+            case DefenderHandMode::EXPLICIT:  return "explicit";
+            case DefenderHandMode::UNKNOWN:   return "unknown";
+        }
+        return "unknown";
+    };
+    auto hist_str = [](HistoryContract hc) -> const char* {
+        switch (hc) {
+            case HistoryContract::CONTRACT_B: return "contract_b";
+            case HistoryContract::CONTRACT_A: return "contract_a";
+            case HistoryContract::UNKNOWN:    return "unknown";
+        }
+        return "unknown";
+    };
+    auto mudaai_str = [](MudaaiMode mm) -> const char* {
+        switch (mm) {
+            case MudaaiMode::NONE_BASE_MODEL: return "none_base_model";
+            case MudaaiMode::UNKNOWN:         return "unknown";
+        }
+        return "unknown";
+    };
+    auto uchi_str = [](UchifuzumeMode um) -> const char* {
+        switch (um) {
+            case UchifuzumeMode::FORBIDDEN: return "forbidden";
+            case UchifuzumeMode::UNKNOWN:   return "unknown";
+        }
+        return "unknown";
+    };
+
     out += "  \"ruleset\": {\n";
-    out += "    \"king_mode\": " + json_escape(cert.header.ruleset.king_mode == KingMode::DUAL_KING ? "dual_king" : "single_king") + ",\n";
-    out += "    \"defender_hand_mode\": \"remaining\",\n";
-    out += "    \"history_contract\": " + json_escape(cert.header.ruleset.history_contract == HistoryContract::CONTRACT_A ? "contract_a" : "contract_b") + ",\n";
-    out += "    \"mudaai_mode\": \"none_base_model\",\n";
-    out += "    \"uchifuzume\": \"forbidden\"\n";
+    out += "    \"king_mode\": " + json_escape(king_mode_str(cert.header.ruleset.king_mode)) + ",\n";
+    out += "    \"defender_hand_mode\": " + json_escape(def_hand_str(cert.header.ruleset.defender_hand_mode)) + ",\n";
+    out += "    \"history_contract\": " + json_escape(hist_str(cert.header.ruleset.history_contract)) + ",\n";
+    out += "    \"mudaai_mode\": " + json_escape(mudaai_str(cert.header.ruleset.mudaai_mode)) + ",\n";
+    out += "    \"uchifuzume\": " + json_escape(uchi_str(cert.header.ruleset.uchifuzume)) + "\n";
     out += "  },\n";
     out += "  \"initial_sfen\": " + json_escape(cert.header.initial_sfen) + ",\n";
     out += "  \"initial_history_moves\": [";

@@ -258,25 +258,341 @@ ExactBoardKey apply_move(const ExactBoardKey& k, const UsiMove& m) {
 
 namespace {
 
+inline int find_king_sq(const ExactBoardKey& k, Color c) {
+    const Piece target_king = make_piece(c, PieceType::KING);
+    for (int sq = 0; sq < 81; ++sq) {
+        if (k.board[static_cast<size_t>(sq)] == target_king) {
+            return sq;
+        }
+    }
+    return -1;
+}
+
+inline int find_checkers(const ExactBoardKey& k, Color defender, int king_sq, int out_sqs[2]) {
+    if (king_sq < 0) return 0;
+    const int kx = king_sq % 9;
+    const int ky = king_sq / 9;
+    const Color attacker = opp(defender);
+    const int ac = static_cast<int>(attacker);
+    int count = 0;
+
+    const int knight_from_dy = (attacker == Color::BLACK) ? 2 : -2;
+    for (int dx : {-1, 1}) {
+        const int fx = kx + dx;
+        const int fy = ky + knight_from_dy;
+        if (fx >= 0 && fx < 9 && fy >= 0 && fy < 9) {
+            const int sq = fy * 9 + fx;
+            const Piece p = k.board[static_cast<size_t>(sq)];
+            if (p != EMPTY_PIECE && piece_color(p) == attacker && piece_type(p) == PieceType::KNIGHT) {
+                if (count < 2) out_sqs[count] = sq;
+                ++count;
+            }
+        }
+    }
+
+    for (int d = 0; d < 8; ++d) {
+        const int opp_d = (d + 4) & 7;
+        const uint8_t od_bit = static_cast<uint8_t>(1u << opp_d);
+        int x = kx + DX[d];
+        int y = ky + DY[d];
+        int dist = 1;
+        while (x >= 0 && x < 9 && y >= 0 && y < 9) {
+            const int sq = y * 9 + x;
+            const Piece p = k.board[static_cast<size_t>(sq)];
+            if (p != EMPTY_PIECE) {
+                if (piece_color(p) == attacker) {
+                    const auto pt = static_cast<size_t>(piece_type(p));
+                    if ((dist == 1 && (STEP_MASK[ac][pt] & od_bit) != 0) ||
+                        (SLIDE_MASK[ac][pt] & od_bit) != 0) {
+                        if (count < 2) out_sqs[count] = sq;
+                        ++count;
+                    }
+                }
+                break;
+            }
+            x += DX[d];
+            y += DY[d];
+            ++dist;
+        }
+    }
+    return count;
+}
+
+bool has_any_legal_evasion_impl(const ExactBoardKey& k, const Ruleset& r, int uchi_depth);
+
 std::vector<UsiMove> generate_shogi_legal_moves_impl(
     const ExactBoardKey& k, const Ruleset& r, int uchi_depth) {
     std::vector<UsiMove> out;
-    const Color def = opp(k.turn);
+    const Color side = k.turn;
+    const Color def = opp(side);
+    const int my_ksq = find_king_sq(k, side);
+    const int enemy_ksq = find_king_sq(k, def);
+    const int ekx = (enemy_ksq >= 0) ? (enemy_ksq % 9) : -1;
+    const int eky = (enemy_ksq >= 0) ? (enemy_ksq / 9) : -1;
+
     auto pseudo = generate_pseudo_legal_moves(k);
     out.reserve(pseudo.size());
     for (const UsiMove& m : pseudo) {
         ExactBoardKey nk = apply_move(k, m);
-        if (is_in_check(nk, k.turn)) continue;
+        int after_ksq = my_ksq;
+        if (!m.is_drop && piece_type(k.board[m.from_sq]) == PieceType::KING) {
+            after_ksq = static_cast<int>(m.to_sq);
+        }
+        if (after_ksq >= 0 &&
+            detail::is_square_attacked_naive(nk, after_ksq % 9, after_ksq / 9, def)) {
+            continue;
+        }
         if (uchi_depth > 0 &&
             r.uchifuzume == UchifuzumeMode::FORBIDDEN &&
             m.is_drop && m.drop_pt == PieceType::PAWN &&
-            is_in_check(nk, def) &&
-            generate_shogi_legal_moves_impl(nk, r, uchi_depth - 1).empty()) {
+            enemy_ksq >= 0 &&
+            detail::is_square_attacked_naive(nk, ekx, eky, side) &&
+            !has_any_legal_evasion_impl(nk, r, uchi_depth - 1)) {
             continue; // uchifuzume forbidden (attacker and defender)
         }
         out.push_back(m);
     }
     return out;
+}
+
+template <bool EarlyExit>
+bool process_evasions_impl(
+    const ExactBoardKey& k, const Ruleset& r, int uchi_depth, std::vector<UsiMove>* out) {
+    const Color side = k.turn;
+    const Color def = opp(side);
+    const int si = static_cast<int>(side);
+    const int my_ksq = find_king_sq(k, side);
+
+    int chk_sqs[2] = {-1, -1};
+    const int chk_cnt = find_checkers(k, side, my_ksq, chk_sqs);
+
+    if (chk_cnt == 0) {
+        auto all_legal = generate_shogi_legal_moves_impl(k, r, uchi_depth);
+        if constexpr (EarlyExit) {
+            return !all_legal.empty();
+        } else {
+            *out = std::move(all_legal);
+            return !out->empty();
+        }
+    }
+
+    const int kx = my_ksq % 9;
+    const int ky = my_ksq / 9;
+
+    auto try_king_moves = [&]() -> bool {
+        for (int d = 0; d < 8; ++d) {
+            const int tx = kx + DX[d];
+            const int ty = ky + DY[d];
+            if (tx < 0 || tx >= 9 || ty < 0 || ty >= 9) continue;
+            const uint8_t to_sq = static_cast<uint8_t>(ty * 9 + tx);
+            const Piece tp = k.board[to_sq];
+            if (tp != EMPTY_PIECE && piece_color(tp) == side) continue;
+            UsiMove m;
+            m.is_drop = false;
+            m.promote = false;
+            m.from_sq = static_cast<uint8_t>(my_ksq);
+            m.to_sq = to_sq;
+            ExactBoardKey nk = apply_move(k, m);
+            if (detail::is_square_attacked_naive(nk, tx, ty, def)) continue;
+            if constexpr (EarlyExit) {
+                return true;
+            } else {
+                out->push_back(m);
+            }
+        }
+        return false;
+    };
+
+    if constexpr (EarlyExit) {
+        if (try_king_moves()) return true;
+        if (chk_cnt >= 2) return false;
+    }
+
+    if (chk_cnt >= 2) {
+        try_king_moves();
+        return !out->empty();
+    }
+
+    // Single check: compute allowed destinations (capture checker or strict between squares)
+    const int csq = chk_sqs[0];
+    const int cx = csq % 9;
+    const int cy = csq / 9;
+    bool allowed[81] = {};
+    allowed[csq] = true;
+
+    uint8_t between_empty_sqs[7] = {};
+    int n_between_empty = 0;
+    {
+        const int dx = cx - kx;
+        const int dy = cy - ky;
+        if (dx == 0 || dy == 0 || std::abs(dx) == std::abs(dy)) {
+            const int sx = (dx > 0) ? 1 : (dx < 0 ? -1 : 0);
+            const int sy = (dy > 0) ? 1 : (dy < 0 ? -1 : 0);
+            int bx = kx + sx;
+            int by = ky + sy;
+            while (bx != cx || by != cy) {
+                const int bsq = by * 9 + bx;
+                allowed[bsq] = true;
+                if (k.board[static_cast<size_t>(bsq)] == EMPTY_PIECE) {
+                    between_empty_sqs[n_between_empty++] = static_cast<uint8_t>(bsq);
+                }
+                bx += sx;
+                by += sy;
+            }
+        }
+    }
+
+    const int enemy_ksq = find_king_sq(k, def);
+    const int ekx = (enemy_ksq >= 0) ? (enemy_ksq % 9) : -1;
+    const int eky = (enemy_ksq >= 0) ? (enemy_ksq / 9) : -1;
+
+    // 1. Drops on strict between-squares
+    if (n_between_empty > 0) {
+        bool pawn_file[9] = {};
+        if (k.hand_count(side, PieceType::PAWN) > 0) {
+            for (int sq = 0; sq < 81; ++sq) {
+                const Piece p = k.board[static_cast<size_t>(sq)];
+                if (p != EMPTY_PIECE && piece_color(p) == side && piece_type(p) == PieceType::PAWN) {
+                    pawn_file[sq % 9] = true;
+                }
+            }
+        }
+        for (int pti = 1; pti <= 7; ++pti) {
+            const PieceType pt = static_cast<PieceType>(pti);
+            if (k.hand_count(side, pt) == 0) continue;
+            for (int bi = 0; bi < n_between_empty; ++bi) {
+                const uint8_t bsq = between_empty_sqs[bi];
+                const int bx = bsq % 9;
+                const int by = bsq / 9;
+                if (must_promote(side, pt, by)) continue;
+                if (pt == PieceType::PAWN && pawn_file[bx]) continue;
+                UsiMove m;
+                m.is_drop = true;
+                m.drop_pt = pt;
+                m.to_sq = bsq;
+                ExactBoardKey nk = apply_move(k, m);
+                if (detail::is_square_attacked_naive(nk, kx, ky, def)) continue;
+                if (uchi_depth > 0 &&
+                    r.uchifuzume == UchifuzumeMode::FORBIDDEN &&
+                    pt == PieceType::PAWN &&
+                    enemy_ksq >= 0 &&
+                    detail::is_square_attacked_naive(nk, ekx, eky, side) &&
+                    !has_any_legal_evasion_impl(nk, r, uchi_depth - 1)) {
+                    continue;
+                }
+                if constexpr (EarlyExit) {
+                    return true;
+                } else {
+                    out->push_back(m);
+                }
+            }
+        }
+    }
+
+    // 2. Non-king board moves resolving the single check
+    for (int fy = 0; fy < 9; ++fy) {
+        for (int fx = 0; fx < 9; ++fx) {
+            const int from_sq = fy * 9 + fx;
+            const Piece p = k.board[static_cast<size_t>(from_sq)];
+            if (p == EMPTY_PIECE || piece_color(p) != side) continue;
+            const PieceType pt = piece_type(p);
+            if (pt == PieceType::KING) continue;
+
+            auto try_dest = [&](int tx, int ty) -> bool {
+                const uint8_t to_sq = static_cast<uint8_t>(ty * 9 + tx);
+                if (!allowed[to_sq]) return false;
+
+                UsiMove base;
+                base.is_drop = false;
+                base.from_sq = static_cast<uint8_t>(from_sq);
+                base.to_sq = to_sq;
+
+                const bool can_p = can_promote(pt) && (in_promo_zone(side, fy) || in_promo_zone(side, ty));
+                if (can_p) {
+                    UsiMove pm = base;
+                    pm.promote = true;
+                    ExactBoardKey nk = apply_move(k, pm);
+                    if (!detail::is_square_attacked_naive(nk, kx, ky, def)) {
+                        if constexpr (EarlyExit) {
+                            return true;
+                        } else {
+                            out->push_back(pm);
+                        }
+                    }
+                }
+                if (!must_promote(side, pt, ty)) {
+                    ExactBoardKey nk = apply_move(k, base);
+                    if (!detail::is_square_attacked_naive(nk, kx, ky, def)) {
+                        if constexpr (EarlyExit) {
+                            return true;
+                        } else {
+                            out->push_back(base);
+                        }
+                    }
+                }
+                return false;
+            };
+
+            if (pt == PieceType::KNIGHT) {
+                const int ty = fy + ((side == Color::BLACK) ? -2 : 2);
+                if (ty >= 0 && ty < 9) {
+                    for (int dx : {-1, 1}) {
+                        const int tx = fx + dx;
+                        if (tx >= 0 && tx < 9) {
+                            const Piece tp = k.board[static_cast<size_t>(ty * 9 + tx)];
+                            if (tp == EMPTY_PIECE || piece_color(tp) != side) {
+                                if (try_dest(tx, ty)) {
+                                    if constexpr (EarlyExit) return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            const auto pti = static_cast<size_t>(pt);
+            const uint8_t step_m = STEP_MASK[si][pti];
+            const uint8_t slide_m = SLIDE_MASK[si][pti];
+            for (int d = 0; d < 8; ++d) {
+                const uint8_t bit = static_cast<uint8_t>(1u << d);
+                const bool can_step = (step_m & bit) != 0;
+                const bool can_slide = (slide_m & bit) != 0;
+                if (!can_step && !can_slide) continue;
+                int tx = fx + DX[d];
+                int ty = fy + DY[d];
+                while (tx >= 0 && tx < 9 && ty >= 0 && ty < 9) {
+                    const Piece tp = k.board[static_cast<size_t>(ty * 9 + tx)];
+                    if (tp == EMPTY_PIECE) {
+                        if (try_dest(tx, ty)) {
+                            if constexpr (EarlyExit) return true;
+                        }
+                    } else {
+                        if (piece_color(tp) != side) {
+                            if (try_dest(tx, ty)) {
+                                if constexpr (EarlyExit) return true;
+                            }
+                        }
+                        break;
+                    }
+                    if (!can_slide) break;
+                    tx += DX[d];
+                    ty += DY[d];
+                }
+            }
+        }
+    }
+
+    if constexpr (!EarlyExit) {
+        try_king_moves();
+        return !out->empty();
+    } else {
+        return false;
+    }
+}
+
+bool has_any_legal_evasion_impl(const ExactBoardKey& k, const Ruleset& r, int uchi_depth) {
+    return process_evasions_impl<true>(k, r, uchi_depth, nullptr);
 }
 
 } // namespace
@@ -286,25 +602,244 @@ std::vector<UsiMove> generate_shogi_legal_moves(const ExactBoardKey& k, const Ru
 }
 
 std::vector<UsiMove> generate_legal_evasions(const ExactBoardKey& k, const Ruleset& r) {
-    return generate_shogi_legal_moves(k, r);
+    std::vector<UsiMove> out;
+    process_evasions_impl<false>(k, r, 4, &out);
+    return out;
 }
 
 std::vector<UsiMove> generate_legal_checks(const ExactBoardKey& k, const Ruleset& r) {
     std::vector<UsiMove> out;
-    const Color def = opp(k.turn);
-    auto pseudo = generate_pseudo_legal_moves(k);
-    for (const UsiMove& m : pseudo) {
-        ExactBoardKey nk = apply_move(k, m);
-        if (is_in_check(nk, k.turn)) continue;   // self-check illegal
-        if (!is_in_check(nk, def)) continue;     // must give check
-        if (r.uchifuzume == UchifuzumeMode::FORBIDDEN &&
-            m.is_drop && m.drop_pt == PieceType::PAWN) {
-            if (generate_legal_evasions(nk, r).empty()) {
-                continue; // uchifuzume illegal
+    const Color side = k.turn;
+    const Color def = opp(side);
+    const int si = static_cast<int>(side);
+
+    const int enemy_ksq = find_king_sq(k, def);
+    if (enemy_ksq < 0) return out;
+    const int ekx = enemy_ksq % 9;
+    const int eky = enemy_ksq / 9;
+    if (detail::is_square_attacked_naive(k, ekx, eky, side)) {
+        // Enemy king is already in check on side's turn: almost any legal move leaves it in check.
+        auto all_legal = generate_shogi_legal_moves_impl(k, r, 4);
+        for (const UsiMove& m : all_legal) {
+            if (static_cast<int>(m.to_sq) != enemy_ksq &&
+                detail::is_square_attacked_naive(apply_move(k, m), ekx, eky, side)) {
+                out.push_back(m);
             }
         }
-        out.push_back(m);
+        return out;
     }
+    const int my_ksq = find_king_sq(k, side);
+
+    // Precompute geometric check bitmasks & discovered-check candidate sources around enemy king.
+    uint16_t check_pt_mask[81] = {};
+    bool is_discovered_from[81] = {};
+    struct DropCand {
+        uint8_t sq;
+        uint8_t pt_mask; // bit (pti - 1) set for PieceType 1..7 that give direct check if dropped at sq
+    };
+    DropCand drop_cands[40] = {};
+    int n_drop_cands = 0;
+
+    // Knight check squares relative to enemy king
+    const int knight_from_dy = (side == Color::BLACK) ? 2 : -2;
+    for (int dx : {-1, 1}) {
+        const int fx = ekx + dx;
+        const int fy = eky + knight_from_dy;
+        if (fx >= 0 && fx < 9 && fy >= 0 && fy < 9) {
+            const uint8_t sq = static_cast<uint8_t>(fy * 9 + fx);
+            check_pt_mask[sq] |= static_cast<uint16_t>(1u << static_cast<int>(PieceType::KNIGHT));
+            if (k.board[sq] == EMPTY_PIECE) {
+                drop_cands[n_drop_cands++] = {sq, static_cast<uint8_t>(1u << (static_cast<int>(PieceType::KNIGHT) - 1))};
+            }
+        }
+    }
+
+    // 8 rays radiating from enemy king
+    for (int d = 0; d < 8; ++d) {
+        const int opp_d = (d + 4) & 7;
+        const uint8_t od_bit = static_cast<uint8_t>(1u << opp_d);
+        uint16_t step_bits = 0;
+        uint16_t slide_bits = 0;
+        uint8_t drop_step_mask = 0;
+        uint8_t drop_slide_mask = 0;
+        for (int pti = 1; pti <= 14; ++pti) {
+            const bool st = (STEP_MASK[si][pti] & od_bit) != 0;
+            const bool sl = (SLIDE_MASK[si][pti] & od_bit) != 0;
+            if (st) {
+                step_bits |= static_cast<uint16_t>(1u << pti);
+                if (pti <= 7) drop_step_mask |= static_cast<uint8_t>(1u << (pti - 1));
+            }
+            if (sl) {
+                slide_bits |= static_cast<uint16_t>(1u << pti);
+                if (pti <= 7) drop_slide_mask |= static_cast<uint8_t>(1u << (pti - 1));
+            }
+        }
+
+        int tx = ekx + DX[d];
+        int ty = eky + DY[d];
+        int dist = 1;
+        int blockers = 0;
+        int first_blocker_sq = -1;
+        while (tx >= 0 && tx < 9 && ty >= 0 && ty < 9) {
+            const uint8_t sq = static_cast<uint8_t>(ty * 9 + tx);
+            check_pt_mask[sq] |= (dist == 1) ? static_cast<uint16_t>(step_bits | slide_bits) : slide_bits;
+
+            const Piece p = k.board[sq];
+            if (p == EMPTY_PIECE) {
+                if (blockers == 0) {
+                    const uint8_t dm = (dist == 1)
+                                           ? static_cast<uint8_t>(drop_step_mask | drop_slide_mask)
+                                           : drop_slide_mask;
+                    if (dm != 0) {
+                        drop_cands[n_drop_cands++] = {sq, dm};
+                    }
+                }
+            } else {
+                if (blockers == 0) {
+                    blockers = 1;
+                    first_blocker_sq = sq;
+                } else if (blockers == 1) {
+                    blockers = 2;
+                    if (piece_color(k.board[first_blocker_sq]) == side &&
+                        piece_color(p) == side &&
+                        (SLIDE_MASK[si][static_cast<size_t>(piece_type(p))] & od_bit) != 0) {
+                        is_discovered_from[first_blocker_sq] = true;
+                    }
+                }
+            }
+            tx += DX[d];
+            ty += DY[d];
+            ++dist;
+        }
+    }
+
+    // 1. Targeted drops that directly check enemy king
+    bool pawn_file[9] = {};
+    if (k.hand_count(side, PieceType::PAWN) > 0) {
+        for (int sq = 0; sq < 81; ++sq) {
+            const Piece p = k.board[static_cast<size_t>(sq)];
+            if (p != EMPTY_PIECE && piece_color(p) == side && piece_type(p) == PieceType::PAWN) {
+                pawn_file[sq % 9] = true;
+            }
+        }
+    }
+    for (int pti = 1; pti <= 7; ++pti) {
+        const PieceType pt = static_cast<PieceType>(pti);
+        if (k.hand_count(side, pt) == 0) continue;
+        const uint8_t pt_bit = static_cast<uint8_t>(1u << (pti - 1));
+        for (int di = 0; di < n_drop_cands; ++di) {
+            if ((drop_cands[di].pt_mask & pt_bit) == 0) continue;
+            const uint8_t to_sq = drop_cands[di].sq;
+            const int tx = to_sq % 9;
+            const int ty = to_sq / 9;
+            if (must_promote(side, pt, ty)) continue;
+            if (pt == PieceType::PAWN && pawn_file[tx]) continue;
+            UsiMove m;
+            m.is_drop = true;
+            m.drop_pt = pt;
+            m.to_sq = to_sq;
+            ExactBoardKey nk = apply_move(k, m);
+            if (my_ksq >= 0 &&
+                detail::is_square_attacked_naive(nk, my_ksq % 9, my_ksq / 9, def)) {
+                continue;
+            }
+            if (!detail::is_square_attacked_naive(nk, ekx, eky, side)) continue;
+            if (r.uchifuzume == UchifuzumeMode::FORBIDDEN &&
+                pt == PieceType::PAWN &&
+                !has_any_legal_evasion_impl(nk, r, 4)) {
+                continue; // uchifuzume illegal
+            }
+            out.push_back(m);
+        }
+    }
+
+    // 2. Targeted board moves (direct checks via check_pt_mask or discovered checks)
+    for (int fy = 0; fy < 9; ++fy) {
+        for (int fx = 0; fx < 9; ++fx) {
+            const int from_sq = fy * 9 + fx;
+            const Piece p = k.board[static_cast<size_t>(from_sq)];
+            if (p == EMPTY_PIECE || piece_color(p) != side) continue;
+            const PieceType pt = piece_type(p);
+            const bool disc = is_discovered_from[from_sq];
+
+            auto try_dest = [&](int tx, int ty) {
+                const uint8_t to_sq = static_cast<uint8_t>(ty * 9 + tx);
+                const uint16_t mask = check_pt_mask[to_sq];
+                const bool can_p = can_promote(pt) && (in_promo_zone(side, fy) || in_promo_zone(side, ty));
+                const bool want_p = can_p && (disc || (mask & (1u << static_cast<int>(promote_pt(pt)))) != 0);
+                const bool want_np = !must_promote(side, pt, ty) && (disc || (mask & (1u << static_cast<int>(pt))) != 0);
+                if (!want_p && !want_np) return;
+
+                UsiMove base;
+                base.is_drop = false;
+                base.from_sq = static_cast<uint8_t>(from_sq);
+                base.to_sq = to_sq;
+
+                const int after_my_ksq = (pt == PieceType::KING) ? static_cast<int>(to_sq) : my_ksq;
+                if (want_p) {
+                    UsiMove pm = base;
+                    pm.promote = true;
+                    ExactBoardKey nk = apply_move(k, pm);
+                    if ((after_my_ksq < 0 ||
+                         !detail::is_square_attacked_naive(nk, after_my_ksq % 9, after_my_ksq / 9, def)) &&
+                        detail::is_square_attacked_naive(nk, ekx, eky, side)) {
+                        out.push_back(pm);
+                    }
+                }
+                if (want_np) {
+                    ExactBoardKey nk = apply_move(k, base);
+                    if ((after_my_ksq < 0 ||
+                         !detail::is_square_attacked_naive(nk, after_my_ksq % 9, after_my_ksq / 9, def)) &&
+                        detail::is_square_attacked_naive(nk, ekx, eky, side)) {
+                        out.push_back(base);
+                    }
+                }
+            };
+
+            if (pt == PieceType::KNIGHT) {
+                const int ty = fy + ((side == Color::BLACK) ? -2 : 2);
+                if (ty >= 0 && ty < 9) {
+                    for (int dx : {-1, 1}) {
+                        const int tx = fx + dx;
+                        if (tx >= 0 && tx < 9) {
+                            const Piece tp = k.board[static_cast<size_t>(ty * 9 + tx)];
+                            if (tp == EMPTY_PIECE || piece_color(tp) != side) {
+                                try_dest(tx, ty);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            const auto pti = static_cast<size_t>(pt);
+            const uint8_t step_m = STEP_MASK[si][pti];
+            const uint8_t slide_m = SLIDE_MASK[si][pti];
+            for (int d = 0; d < 8; ++d) {
+                const uint8_t bit = static_cast<uint8_t>(1u << d);
+                const bool can_step = (step_m & bit) != 0;
+                const bool can_slide = (slide_m & bit) != 0;
+                if (!can_step && !can_slide) continue;
+                int tx = fx + DX[d];
+                int ty = fy + DY[d];
+                while (tx >= 0 && tx < 9 && ty >= 0 && ty < 9) {
+                    const Piece tp = k.board[static_cast<size_t>(ty * 9 + tx)];
+                    if (tp == EMPTY_PIECE) {
+                        try_dest(tx, ty);
+                    } else {
+                        if (piece_color(tp) != side) {
+                            try_dest(tx, ty);
+                        }
+                        break;
+                    }
+                    if (!can_slide) break;
+                    tx += DX[d];
+                    ty += DY[d];
+                }
+            }
+        }
+    }
+
     return out;
 }
 

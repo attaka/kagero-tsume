@@ -238,6 +238,16 @@ def verify_exported_cert_binding(
     return True, "OK"
 
 
+DEEP_STATUS_PRIORITY = ("FAIL", "TIMEOUT", "UNKNOWN", "PASS")
+
+
+def aggregate_deep_statuses(mate_status: str, shortest_status: str) -> str:
+    for st in DEEP_STATUS_PRIORITY:
+        if mate_status == st or shortest_status == st:
+            return st
+    return "FAIL"
+
+
 def extract_archive(repo: Path, commit: str, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     tar_bytes = subprocess.check_output(["git", "-C", str(repo), "archive", commit])
@@ -823,10 +833,8 @@ def main() -> int:
                 target_plies = DEEP_IDS[item][1]
                 mode_outcomes: Dict[str, Any] = {}
                 export_cert_modes = item in ("D27", "D35")
-                any_timeout = False
-                mate_ok = True
-                shortest_mode_ok = False
-                shortest_mode_unknown = False
+                mate_status = "FAIL"
+                shortest_status = "FAIL"
                 for mode in ("solve", "shortest"):
                     cmd = [str(plain_bin), "--sfen", sfen, "--nodes", "3000000", "--threads", "1", "--tt-mb", "32", "--time-ms", "8000"]
                     cert_out: Optional[Path] = None
@@ -837,127 +845,127 @@ def main() -> int:
                         cmd += ["--export-cert", str(cert_out), "--force"]
                     rc, out, wall_ms = run_cmd(cmd, kt_dir, lp, timeout=60, append=(mode == "shortest"))
                     if rc == 124:
-                        any_timeout = True
-                        mate_ok = False
-                        mode_outcomes[mode] = {"status": "TIMEOUT", "wall_ms": round(wall_ms, 1)}
-                        continue
-                    if rc != 0:
-                        mate_ok = False
-                        mode_outcomes[mode] = {"status": "FAIL", "exit": rc}
-                        continue
-                    vm = re.search(r"Verdict\s*:\s*(\S+)(.*)", out)
-                    nm = re.search(r"Stats\s*:\s*nodes=(\d+)", out)
-                    rm = re.search(r"reason=([A-Za-z0-9_]+)", out)
-                    sm = re.search(r"\bshortest=(YES|NO)\b", out)
-                    cm = re.search(r"\bclaim=([^\s)]+)", out)
-                    verdict_tok = vm.group(1) if vm else "MISSING"
-                    reason_tok = rm.group(1) if rm else None
-                    shortest_flag = sm.group(1) if sm else None
-                    strict_claim = cm.group(1) if cm else None
-                    nodes_val = int(nm.group(1)) if nm else -1
-                    plies_m = re.search(r"plies=(\d+)", out)
-                    plies_val = int(plies_m.group(1)) if plies_m else None
-                    cert_status: Optional[str] = None
-                    cert_binding: Optional[str] = None
-                    proven_ub: Optional[int] = None
-
-                    if item == "D59":
-                        if verdict_tok == "UNKNOWN" and reason_tok == "node_limit":
-                            m_status = "UNKNOWN"
-                        else:
-                            m_status = "FAIL"
-                            mate_ok = False
-                    elif verdict_tok == "MATE" and "verified=YES" in out and plies_val is not None and plies_val >= 1 and (plies_val % 2 == 1):
-                        m_status = "PASS"
-                        if item == "D27" and plies_val != target_plies:
-                            m_status = "FAIL"
-                            mate_ok = False
-                        if export_cert_modes:
-                            assert cert_out is not None
-                            vrc, vout, _ = run_cmd([str(plain_bin), "--verify-cert", str(cert_out)], kt_dir, lp, append=True)
-                            if vrc != 0:
-                                m_status = "FAIL"
-                                mate_ok = False
-                                cert_binding = f"verify_cli_rc={vrc}"
-                            else:
-                                try:
-                                    vp = json.loads(vout.strip())
-                                    cert_status = vp.get("status")
-                                    proven_ub = vp.get("proven_upper_bound")
-                                    exp_kind = "mate" if mode == "solve" else "value_upper_bound"
-                                    exp_claim = "forced_mate" if mode == "solve" else "mate_upper_bound"
-                                    bind_ok, bind_msg = verify_exported_cert_binding(
-                                        cert_out, sfen, exp_kind, exp_claim, plies_val, vp
-                                    )
-                                    cert_binding = bind_msg
-                                    if not bind_ok:
-                                        m_status = "FAIL"
-                                        mate_ok = False
-                                except Exception as exc:
-                                    m_status = "FAIL"
-                                    mate_ok = False
-                                    cert_binding = f"verify_parse_error: {exc}"
-                        if mode == "shortest" and m_status == "PASS":
-                            if shortest_flag == "YES" and strict_claim == "strict_mate_exact":
-                                shortest_mode_ok = True
-                            elif shortest_flag == "NO" and strict_claim == "strict_mate_upper_bound":
-                                if item == "D27":
-                                    m_status = "FAIL"
-                                    mate_ok = False
-                                else:
-                                    shortest_mode_unknown = True
-                            else:
-                                m_status = "FAIL"
-                                mate_ok = False
-                    else:
+                        m_status = "TIMEOUT"
+                        mode_outcomes[mode] = {
+                            "status": m_status,
+                            "exit_code": rc,
+                            "wall_ms": round(wall_ms, 1),
+                            "cert_status": None,
+                            "proven_upper_bound": None,
+                            "cert_binding": None,
+                            "consistency_error": None,
+                        }
+                    elif rc != 0:
                         m_status = "FAIL"
-                        mate_ok = False
+                        mode_outcomes[mode] = {
+                            "status": m_status,
+                            "exit_code": rc,
+                            "wall_ms": round(wall_ms, 1),
+                            "cert_status": None,
+                            "proven_upper_bound": None,
+                            "cert_binding": None,
+                            "consistency_error": None,
+                        }
+                    else:
+                        vm = re.search(r"Verdict\s*:\s*(\S+)(.*)", out)
+                        nm = re.search(r"Stats\s*:\s*nodes=(\d+)", out)
+                        rm = re.search(r"reason=([A-Za-z0-9_]+)", out)
+                        sm = re.search(r"\bshortest=(YES|NO)\b", out)
+                        cm = re.search(r"\bclaim=([^\s)]+)", out)
+                        verdict_tok = vm.group(1) if vm else "MISSING"
+                        reason_tok = rm.group(1) if rm else None
+                        shortest_flag = sm.group(1) if sm else None
+                        strict_claim = cm.group(1) if cm else None
+                        nodes_val = int(nm.group(1)) if nm else -1
+                        plies_m = re.search(r"plies=(\d+)", out)
+                        plies_val = int(plies_m.group(1)) if plies_m else None
+                        cert_status: Optional[str] = None
+                        cert_binding: Optional[str] = None
+                        proven_ub: Optional[int] = None
 
-                    mode_outcomes[mode] = {
-                        "status": m_status,
-                        "verdict": verdict_tok,
-                        "reason": reason_tok,
-                        "plies": plies_val,
-                        "nodes": nodes_val,
-                        "wall_ms": round(wall_ms, 1),
-                        "shortest_flag": shortest_flag,
-                        "strict_claim": strict_claim,
-                        "cert_status": cert_status,
-                        "proven_upper_bound": proven_ub,
-                        "cert_binding": cert_binding,
-                    }
+                        if item == "D59":
+                            m_status = "UNKNOWN" if (verdict_tok == "UNKNOWN" and reason_tok == "node_limit") else "FAIL"
+                        else:
+                            base_ok = (
+                                verdict_tok == "MATE"
+                                and "verified=YES" in out
+                                and plies_val is not None
+                                and plies_val >= 1
+                                and (plies_val % 2 == 1)
+                                and (item != "D27" or plies_val == target_plies)
+                            )
+                            if base_ok and export_cert_modes:
+                                assert cert_out is not None
+                                vrc, vout, _ = run_cmd([str(plain_bin), "--verify-cert", str(cert_out)], kt_dir, lp, append=True)
+                                if vrc != 0:
+                                    base_ok = False
+                                    cert_binding = f"verify_cli_rc={vrc}"
+                                else:
+                                    try:
+                                        vp = json.loads(vout.strip())
+                                        cert_status = vp.get("status")
+                                        proven_ub = vp.get("proven_upper_bound")
+                                        exp_kind = "mate" if mode == "solve" else "value_upper_bound"
+                                        exp_claim = "forced_mate" if mode == "solve" else "mate_upper_bound"
+                                        bind_ok, bind_msg = verify_exported_cert_binding(
+                                            cert_out, sfen, exp_kind, exp_claim, plies_val, vp
+                                        )
+                                        cert_binding = bind_msg
+                                        if not bind_ok:
+                                            base_ok = False
+                                    except Exception as exc:
+                                        base_ok = False
+                                        cert_binding = f"verify_parse_error: {exc}"
 
-                if item != "D59":
+                            if not base_ok:
+                                m_status = "FAIL"
+                            elif mode == "solve":
+                                m_status = "PASS"
+                            elif shortest_flag == "YES" and strict_claim == "strict_mate_exact":
+                                m_status = "PASS"
+                            elif shortest_flag == "NO" and strict_claim == "strict_mate_upper_bound":
+                                m_status = "FAIL" if item == "D27" else "UNKNOWN"
+                            else:
+                                m_status = "FAIL"
+
+                        mode_outcomes[mode] = {
+                            "status": m_status,
+                            "exit_code": rc,
+                            "verdict": verdict_tok,
+                            "reason": reason_tok,
+                            "plies": plies_val,
+                            "nodes": nodes_val,
+                            "wall_ms": round(wall_ms, 1),
+                            "shortest_flag": shortest_flag,
+                            "strict_claim": strict_claim,
+                            "cert_status": cert_status,
+                            "proven_upper_bound": proven_ub,
+                            "cert_binding": cert_binding,
+                            "consistency_error": None,
+                        }
+
+                    if mode == "solve":
+                        mate_status = m_status
+                    else:
+                        shortest_status = m_status
+
+                consistency_err: Optional[str] = None
+                if (
+                    item != "D59"
+                    and mate_status == "PASS"
+                    and shortest_status in ("PASS", "UNKNOWN")
+                ):
                     sp = mode_outcomes.get("solve", {}).get("plies")
                     shp = mode_outcomes.get("shortest", {}).get("plies")
                     if isinstance(sp, int) and isinstance(shp, int) and shp > sp:
-                        mate_ok = False
-
-                if any_timeout:
-                    mate_status = "TIMEOUT"
-                    shortest_status = "TIMEOUT"
-                elif item == "D59":
-                    mate_status = "UNKNOWN" if mate_ok else "FAIL"
-                    shortest_status = "UNKNOWN" if mate_ok else "FAIL"
-                else:
-                    mate_status = "PASS" if mate_ok else "FAIL"
-                    if mate_status != "PASS":
-                        shortest_status = "FAIL"
-                    elif shortest_mode_ok:
-                        shortest_status = "PASS"
-                    elif shortest_mode_unknown:
-                        shortest_status = "UNKNOWN"
-                    else:
+                        consistency_err = (
+                            f"ply_consistency_violation: shortest_plies({shp}) > solve_plies({sp})"
+                        )
+                        mode_outcomes["shortest"]["consistency_error"] = consistency_err
+                        mode_outcomes["shortest"]["status"] = "FAIL"
                         shortest_status = "FAIL"
 
-                if "TIMEOUT" in (mate_status, shortest_status):
-                    overall_status = "TIMEOUT"
-                elif "FAIL" in (mate_status, shortest_status):
-                    overall_status = "FAIL"
-                elif "UNKNOWN" in (mate_status, shortest_status):
-                    overall_status = "UNKNOWN"
-                else:
-                    overall_status = "PASS"
+                overall_status = aggregate_deep_statuses(mate_status, shortest_status)
 
                 detail_str = (
                     f"target={target_plies} mate_status={mate_status} shortest_status={shortest_status} "
@@ -971,6 +979,7 @@ def main() -> int:
                     {
                         "mate_status": mate_status,
                         "shortest_status": shortest_status,
+                        "consistency_error": consistency_err,
                         "modes": mode_outcomes,
                     },
                 )

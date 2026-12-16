@@ -103,25 +103,27 @@ static std::vector<ManifestCase> load_manifest(const std::string& path) {
     return out;
 }
 
-static void test_adversarial_dataset_47() {
-    const std::string base = "docs/phase2_adversarial_dataset/";
+static void test_adversarial_dataset_65() {
+    std::string base = "docs/phase2_adversarial_dataset/";
+    if (const char* env_adv65 = std::getenv("KAGERO_ADV_65_DIR"); env_adv65 && env_adv65[0] != '\0') {
+        base = env_adv65;
+        if (base.back() != '/') base.push_back('/');
+    }
     auto cases = load_manifest(base + "manifest.json");
-    KAGERO_TEST_REQUIRE(cases.size() == 47);
+    KAGERO_TEST_REQUIRE(cases.size() == 65);
 
+    bool seen_08d = false;
+    bool seen_08d_max = false;
+    bool seen_11f = false;
+    bool seen_11f_pos = false;
     int passed = 0;
     for (const auto& mc : cases) {
+        if (mc.case_id == "ADV-08D") seen_08d = true;
+        else if (mc.case_id == "ADV-08D_UINT32_MAX") seen_08d_max = true;
+        else if (mc.case_id == "ADV-11F") seen_11f = true;
+        else if (mc.case_id == "ADV-11F_POS_HIST") seen_11f_pos = true;
+
         std::string json = read_file_str(base + mc.file);
-        // Legacy 47-case dataset pre-dates explicit defender_hand_mode; inject "remaining"
-        // only when "ruleset" is present without "defender_hand_mode" (native_direct_10 runs raw).
-        if (mc.case_id != "ADV-11D" && mc.case_id != "ADV-11F") {
-            size_t rs_pos = json.find("\"ruleset\"");
-            if (rs_pos != std::string::npos && json.find("\"defender_hand_mode\"", rs_pos) == std::string::npos) {
-                size_t brace = json.find('{', rs_pos);
-                if (brace != std::string::npos) {
-                    json.insert(brace + 1, "\"defender_hand_mode\":\"remaining\",");
-                }
-            }
-        }
         std::atomic<bool> ext_stop{mc.has_ext_stop};
         VerifyBudget b = mc.budget;
         if (mc.has_ext_stop) b.external_stop = &ext_stop;
@@ -134,11 +136,12 @@ static void test_adversarial_dataset_47() {
                       << " expected=" << mc.expected_status << "/" << mc.expected_failure_kind
                       << " got=" << got_status << "/" << got_kind
                       << " msg=" << res.message << "\n";
-            KAGERO_TEST_REQUIRE(false);
         }
+        KAGERO_TEST_REQUIRE(got_status == mc.expected_status && got_kind == mc.expected_failure_kind);
         ++passed;
     }
-    std::cout << "adversarial_dataset_47: " << passed << "/47 PASSED\n";
+    KAGERO_TEST_REQUIRE(seen_08d && seen_08d_max && seen_11f && seen_11f_pos);
+    std::cout << "adversarial_dataset_65: " << passed << "/65 PASSED\n";
 }
 
 static void test_json_strictness_and_4step() {
@@ -470,7 +473,7 @@ static void test_oracle_differential_moves() {
 }
 
 static void test_native_direct_10() {
-    std::string base;
+    std::string base = "docs/phase2_adversarial_dataset/native_direct/";
     if (const char* env_native = std::getenv("KAGERO_NATIVE_DIRECT_DIR"); env_native && env_native[0] != '\0') {
         base = env_native;
         if (base.back() != '/') base.push_back('/');
@@ -478,9 +481,6 @@ static void test_native_direct_10() {
         base = env_adv;
         if (base.back() != '/') base.push_back('/');
         base += "docs/phase2_adversarial_dataset/native_direct/";
-    } else {
-        std::cerr << "Error: KAGERO_NATIVE_DIRECT_DIR or KAGERO_ADV_DIR must be set (host path fallback removed)\n";
-        std::exit(1);
     }
     auto cases = load_manifest(base + "native_manifest.json");
     KAGERO_TEST_REQUIRE(cases.size() == 10);
@@ -610,7 +610,7 @@ static void test_json_resource_limits() {
 }
 
 int main() {
-    test_adversarial_dataset_47();
+    test_adversarial_dataset_65();
     test_native_direct_10();
     test_json_strictness_and_4step();
     test_json_resource_limits();

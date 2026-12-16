@@ -1,0 +1,28 @@
+{
+  "format_version": "kagero.cert.v1",
+  "certificate_kind": "no_mate",
+  "claim": "unbounded_no_mate",
+  "attacker": "black",
+  "ruleset": {
+    "king_mode": "single_king",
+    "mudaai_mode": "none_base_model",
+    "uchifuzume": "forbidden",
+    "history_contract": "contract_b",
+    "defender_hand_mode": "remaining"
+  },
+  "initial_sfen": "8k/9/9/9/9/9/9/9/9 b - 1",
+  "initial_history_moves": [],
+  "bound_plies": null,
+  "dag": {
+    "root": 0,
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "attack_all",
+        "path_dependent": false,
+        "edges": []
+      }
+    ]
+  },
+  "claim_scope": "positional_and_history"
+}

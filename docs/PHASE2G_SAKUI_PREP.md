@@ -29,12 +29,12 @@ Stage 2G の完全性認証（`sakui.cert.v1` 候補）は単一フラグに潰�
 2. **O2. 無駄合縮約価値（`ExactPrice`）**: 逐次再評価チェーン `ChainPreserves` による縮約後根価値 $v_{\text{mudaai}}$ の正当性（`thm_33_seq_exact_preservation`）。
 3. **O3. 全変化無余詰（`CookFreeAt`）**: 本手順のみならず、**受方の全合法応手から派生するすべての変化**の攻方ノードで `CookFreeAt` が成立すること（`thm_48_sakui_bundle_soundness`）。
 4. **O4. 非限定・変化長手数・駒余り集計**: `MATE` DAG 内の全 `DEFEND_AND` 分岐長および全終端 `MATED` 局面の攻方持駒を直接集計し、通常手数・作意手数・変化最長手数・駒余り有無を分離出力する。
-5. **O5. 代表手順の決定論的選択**: O1〜O4 を前提として、固定タイブレーク規則（未裁定候補：変化長最長 → 駒余りなし優先 → 移動優先 → USI 辞書順）で作意集合から 1 本を選択する。
+5. **O5. 代表手順の決定論的選択（`RULING-08` 確定）**: O1〜O4 を前提として、固定タイブレーク規則（(1) 変化長最長 → (2) 駒余りなし優先 → (3) 盤上移動優先（非駒打ち）→ (4) USI ASCII 辞書順）で作意集合から 1 本を選択する。
 
 ---
 
-## 3. Fail-Closed 原則（`thm_75_unknown_not_defect_free`）
+## 3. Fail-Closed 原則（`thm_75_unknown_not_defect_free` / `RULING-09` 確定）
 
 - 予算枯渇・時間切れ・`external_stop` による **`UNKNOWN` は「欠陥不存在（無余詰・非限定なし・駒余りなし）」を一切含意しない**。
-- `COMPLETE_SAKUI_CERTIFIED` を返してよいのは **O1〜O4 のすべてが `VALID` で完了したときのみ**であり、いずれか 1 つでも `UNKNOWN` の場合は全体判定を必ず `UNKNOWN` とする。
+- `COMPLETE_SAKUI_CERTIFIED` を返してよいのは **O1〜O4 のすべてが `VALID` で完了したときのみ**であり、いずれか 1 つでも `UNKNOWN` の場合は全体判定を必ず `UNKNOWN` とする（`RULING-09`。なお RT 側 Gate B は別ゲートとして分離維持する）。
 - 単一 PV 生成（例：`NominalExclusionSolver::select_nominal_pv`）を作意集合の完全証明と混同することを禁止する。

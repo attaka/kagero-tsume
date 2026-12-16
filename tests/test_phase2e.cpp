@@ -121,8 +121,8 @@ int main() {
         cfg.proof_cert_kind = CertificateKind::NO_MATE;
         auto res = solver.solve(pos, cfg);
 
-        check(ext_lb.status == VerificationStatus::VALID &&
-              ext_nm.status == VerificationStatus::UNKNOWN &&
+        check(ext_lb.status == ExtractionStatus::EXTRACTED &&
+              ext_nm.status == ExtractionStatus::FAILED &&
               !ext_nm.cert.has_value() &&
               res.verdict == Verdict::MATE &&
               res.proof_status == VerificationStatus::UNKNOWN &&
@@ -211,7 +211,7 @@ int main() {
         req.initial_sfen = "8k/9/7P1/9/9/9/9/9/9 b R 1"; // perpetual loop
         req.attacker = proof::Color::BLACK;
         auto ext = NoMateDagExtractor::extract(req);
-        assert(ext.status == VerificationStatus::VALID && ext.cert.has_value());
+        assert(ext.status == ExtractionStatus::EXTRACTED && ext.cert.has_value());
         const ProofCertificate base = *ext.cert;
 
         // 4a. FORBIDDEN_NODE_KIND (BOUND_EXHAUSTED in NO_MATE)
@@ -388,6 +388,20 @@ int main() {
         sb_ok &= !SatBound::finite(SatBound::MAX_FINITE + 1u).has_value();
 
         check(sb_ok, "SatBound_threshold_and_overflow_boundaries");
+    }
+
+    // 7. RULING-06: BUDGET_EXHAUSTED ExtractionStatus check
+    {
+        NoMateExtractionRequest req;
+        req.ruleset = Ruleset::core_v1();
+        req.initial_sfen = "6nsk/8l/6P1P/9/9/9/9/9/9 b 2G 1";
+        req.attacker = proof::Color::BLACK;
+        req.budget.max_nodes = 1;
+        auto ext = NoMateDagExtractor::extract(req);
+        check(ext.status == ExtractionStatus::BUDGET_EXHAUSTED &&
+              ext.failure_kind == VerificationFailureKind::VERIFY_NODE_LIMIT &&
+              !ext.cert.has_value(),
+              "RULING06_NoMate_BUDGET_EXHAUSTED");
     }
 
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";

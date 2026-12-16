@@ -17,6 +17,21 @@ namespace kagero::proof {
 
 using NodeId = uint32_t;
 
+enum class ExtractionStatus : uint8_t {
+    EXTRACTED = 0,       // Unverified candidate DAG extracted; MUST pass IndependentVerifier::verify
+    FAILED = 1,          // Extraction failed (no valid proof candidate constructed)
+    BUDGET_EXHAUSTED = 2 // Extraction stopped due to node/time/external stop budget
+};
+
+inline constexpr const char* to_string(ExtractionStatus s) {
+    switch (s) {
+        case ExtractionStatus::EXTRACTED:        return "EXTRACTED";
+        case ExtractionStatus::FAILED:           return "FAILED";
+        case ExtractionStatus::BUDGET_EXHAUSTED: return "BUDGET_EXHAUSTED";
+    }
+    return "FAILED";
+}
+
 enum class VerificationStatus : uint8_t {
     VALID = 0,
     INVALID = 1,

@@ -55,19 +55,19 @@ int main() {
         req1.attacker = proof::Color::BLACK;
         req1.bound_plies = 1;
         auto ext1 = LowerBoundDagExtractor::extract(req1);
-        check(ext1.status == VerificationStatus::UNKNOWN && !ext1.cert.has_value(),
+        check(ext1.status == ExtractionStatus::FAILED && !ext1.cert.has_value(),
               "1ply_illegal_LB_1_rejected");
 
         LowerBoundExtractionRequest req2 = req1;
         req2.bound_plies = 2;
         auto ext2 = LowerBoundDagExtractor::extract(req2);
-        check(ext2.status == VerificationStatus::UNKNOWN && !ext2.cert.has_value(),
+        check(ext2.status == ExtractionStatus::FAILED && !ext2.cert.has_value(),
               "1ply_illegal_LB_2_rejected");
 
         LowerBoundExtractionRequest req0 = req1;
         req0.bound_plies = 0;
         auto ext0 = LowerBoundDagExtractor::extract(req0);
-        bool ok0 = (ext0.status == VerificationStatus::VALID && ext0.cert.has_value());
+        bool ok0 = (ext0.status == ExtractionStatus::EXTRACTED && ext0.cert.has_value());
         if (ok0) {
             auto vr0 = IndependentVerifier::verify(*ext0.cert, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
             ok0 = (vr0.status == VerificationStatus::VALID &&
@@ -203,10 +203,10 @@ int main() {
               res_ub1.proof_status == VerificationStatus::UNKNOWN,
               "Boundary_UB_d_vs_d_plus_2_vs_d_minus_2");
 
-        check(lb0.status == VerificationStatus::VALID &&
-              lb2.status == VerificationStatus::VALID &&
-              lb3.status == VerificationStatus::UNKNOWN &&
-              lb4.status == VerificationStatus::UNKNOWN,
+        check(lb0.status == ExtractionStatus::EXTRACTED &&
+              lb2.status == ExtractionStatus::EXTRACTED &&
+              lb3.status == ExtractionStatus::FAILED &&
+              lb4.status == ExtractionStatus::FAILED,
               "Boundary_LB_d_minus_1_valid_and_d_d_plus_1_rejected");
 
         if (res_ub3.proof_cert && res_ub5.proof_cert && lb0.cert && lb2.cert) {
@@ -235,7 +235,7 @@ int main() {
         req.attacker = proof::Color::BLACK;
         req.bound_plies = 2;
         auto ext = LowerBoundDagExtractor::extract(req);
-        assert(ext.status == VerificationStatus::VALID && ext.cert.has_value());
+        assert(ext.status == ExtractionStatus::EXTRACTED && ext.cert.has_value());
         const ProofCertificate base = *ext.cert;
 
         // 4a. Missing attacker check in ATTACK_ALL
@@ -321,7 +321,7 @@ int main() {
         req.attacker = proof::Color::BLACK;
         req.bound_plies = 4;
         auto ext = LowerBoundDagExtractor::extract(req);
-        bool ok = (ext.status == VerificationStatus::VALID && ext.cert.has_value());
+        bool ok = (ext.status == ExtractionStatus::EXTRACTED && ext.cert.has_value());
         bool has_rep = false;
         if (ok) {
             for (const auto& n : ext.cert->dag.nodes) {
@@ -414,7 +414,7 @@ int main() {
         req_ovf.attacker = proof::Color::BLACK;
         req_ovf.bound_plies = SatBound::MAX_FINITE + 1u;
         auto ext_ovf = LowerBoundDagExtractor::extract(req_ovf);
-        check(ext_ovf.status == VerificationStatus::UNKNOWN &&
+        check(ext_ovf.status == ExtractionStatus::FAILED &&
               (ext_ovf.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN ||
                ext_ovf.failure_kind == VerificationFailureKind::VERIFY_BOUND_OVERFLOW),
               "Integer_overflow_INF_bound_rejected",
@@ -423,8 +423,10 @@ int main() {
         LowerBoundExtractionRequest req_ok = req_ovf;
         req_ok.bound_plies = 2;
         auto ext_ok = LowerBoundDagExtractor::extract(req_ok);
-        assert(ext_ok.status == VerificationStatus::VALID && ext_ok.cert.has_value());
-        std::string js = ProofStore::certificate_to_json(*ext_ok.cert);
+        assert(ext_ok.status == ExtractionStatus::EXTRACTED && ext_ok.cert.has_value());
+        auto js_opt = ProofStore::certificate_to_json(*ext_ok.cert);
+        assert(js_opt.has_value());
+        std::string js = *js_opt;
         auto vr_js = verify_certificate_json(js, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
         check(vr_js.status == VerificationStatus::VALID && vr_js.proven_lower_bound.value() == 2,
               "JSON_roundtrip_VALUE_LOWER_BOUND_valid");
@@ -530,6 +532,122 @@ int main() {
             }
         }
         check(par_ok, "Parallel_1T_2T_4T_8T_shortest_certified", std::to_string(runs) + " runs");
+    }
+
+    // 10. RULING-05 & RULING-06 regression: 23-case truth table, DISC-2D-01..04, NO_MATE integration
+    {
+        struct TruthRow {
+            uint32_t ub;
+            SatBound lb;
+            ShortestProofStatus expected;
+        };
+        auto fin = [](uint32_t v) { return *SatBound::finite(v); };
+        const TruthRow table[] = {
+            // ub = 0 (3 cases)
+            {0, fin(0), ShortestProofStatus::REJECTED_CONTRADICTION},
+            {0, fin(1), ShortestProofStatus::REJECTED_CONTRADICTION},
+            {0, SatBound::infinite(), ShortestProofStatus::REJECTED_CONTRADICTION},
+            // ub = 1 (4 cases)
+            {1, fin(0), ShortestProofStatus::SHORTEST_CERTIFIED},
+            {1, fin(1), ShortestProofStatus::REJECTED_CONTRADICTION},
+            {1, fin(2), ShortestProofStatus::REJECTED_CONTRADICTION},
+            {1, SatBound::infinite(), ShortestProofStatus::REJECTED_CONTRADICTION},
+            // ub = 2 (4 cases)
+            {2, fin(0), ShortestProofStatus::UNDETERMINED_GAP},
+            {2, fin(1), ShortestProofStatus::UNDETERMINED_GAP},
+            {2, fin(2), ShortestProofStatus::REJECTED_CONTRADICTION},
+            {2, SatBound::infinite(), ShortestProofStatus::REJECTED_CONTRADICTION},
+            // ub = 3 (5 cases)
+            {3, fin(0), ShortestProofStatus::UNDETERMINED_GAP},
+            {3, fin(1), ShortestProofStatus::SHORTEST_CERTIFIED},
+            {3, fin(2), ShortestProofStatus::SHORTEST_CERTIFIED},
+            {3, fin(3), ShortestProofStatus::REJECTED_CONTRADICTION},
+            {3, SatBound::infinite(), ShortestProofStatus::REJECTED_CONTRADICTION},
+            // ub = 5 (7 cases)
+            {5, fin(0), ShortestProofStatus::UNDETERMINED_GAP},
+            {5, fin(2), ShortestProofStatus::UNDETERMINED_GAP},
+            {5, fin(3), ShortestProofStatus::SHORTEST_CERTIFIED},
+            {5, fin(4), ShortestProofStatus::SHORTEST_CERTIFIED},
+            {5, fin(5), ShortestProofStatus::REJECTED_CONTRADICTION},
+            {5, fin(6), ShortestProofStatus::REJECTED_CONTRADICTION},
+            {5, SatBound::infinite(), ShortestProofStatus::REJECTED_CONTRADICTION},
+        };
+        static_assert(sizeof(table) / sizeof(table[0]) == 23, "23-case truth table");
+        bool tt_ok = true;
+        for (const auto& row : table) {
+            if (classify_shortest_bounds(row.ub, row.lb) != row.expected) {
+                tt_ok = false;
+            }
+        }
+        check(tt_ok, "RULING05_classify_shortest_bounds_23_cases");
+
+        // DISC-2D-01..04 integration tests
+        const char* sfen_3 = "7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1";
+        MateExtractionRequest req_ub3;
+        req_ub3.kind = CertificateKind::VALUE_UPPER_BOUND;
+        req_ub3.ruleset = Ruleset::core_v1();
+        req_ub3.initial_sfen = sfen_3;
+        req_ub3.attacker = proof::Color::BLACK;
+        req_ub3.bound_plies = 3;
+        auto ext_ub3 = MateDagExtractor::extract(req_ub3);
+        assert(ext_ub3.status == ExtractionStatus::EXTRACTED && ext_ub3.cert.has_value());
+
+        auto make_lb = [&](uint32_t b) {
+            LowerBoundExtractionRequest r;
+            r.ruleset = Ruleset::core_v1();
+            r.initial_sfen = sfen_3;
+            r.attacker = proof::Color::BLACK;
+            r.bound_plies = b;
+            return LowerBoundDagExtractor::extract(r);
+        };
+        auto ext_lb0 = make_lb(0);
+        auto ext_lb1 = make_lb(1);
+        auto ext_lb2 = make_lb(2);
+        assert(ext_lb0.status == ExtractionStatus::EXTRACTED && ext_lb0.cert.has_value());
+        assert(ext_lb1.status == ExtractionStatus::EXTRACTED && ext_lb1.cert.has_value());
+        assert(ext_lb2.status == ExtractionStatus::EXTRACTED && ext_lb2.cert.has_value());
+
+        auto d01 = ShortestProofIntegrator::integrate(*ext_ub3.cert, *ext_lb1.cert);
+        auto d02 = ShortestProofIntegrator::integrate(*ext_ub3.cert, *ext_lb2.cert);
+        auto d03 = ShortestProofIntegrator::integrate(*ext_ub3.cert, *ext_lb0.cert);
+
+        MateExtractionRequest req_ub1;
+        req_ub1.kind = CertificateKind::VALUE_UPPER_BOUND;
+        req_ub1.ruleset = Ruleset::core_v1();
+        req_ub1.initial_sfen = "7lk/9/8G/9/9/9/9/9/9 b G 1";
+        req_ub1.attacker = proof::Color::BLACK;
+        req_ub1.bound_plies = 1;
+        auto ext_ub1 = MateDagExtractor::extract(req_ub1);
+        LowerBoundExtractionRequest req_1lb0;
+        req_1lb0.ruleset = Ruleset::core_v1();
+        req_1lb0.initial_sfen = "7lk/9/8G/9/9/9/9/9/9 b G 1";
+        req_1lb0.attacker = proof::Color::BLACK;
+        req_1lb0.bound_plies = 0;
+        auto ext_1lb0 = LowerBoundDagExtractor::extract(req_1lb0);
+        assert(ext_ub1.cert.has_value() && ext_1lb0.cert.has_value());
+        auto d04 = ShortestProofIntegrator::integrate(*ext_ub1.cert, *ext_1lb0.cert);
+
+        check(d01.status == ShortestProofStatus::SHORTEST_CERTIFIED && d01.certified_shortest_plies == 3,
+              "DISC-2D-01_ub3_lb1_certified");
+        check(d02.status == ShortestProofStatus::SHORTEST_CERTIFIED && d02.certified_shortest_plies == 3,
+              "DISC-2D-02_ub3_lb2_certified");
+        check(d03.status == ShortestProofStatus::UNDETERMINED_GAP,
+              "DISC-2D-03_ub3_lb0_gap");
+        check(d04.status == ShortestProofStatus::SHORTEST_CERTIFIED && d04.certified_shortest_plies == 1,
+              "DISC-2D-04_ub1_lb0_certified");
+
+        // NO_MATE alone -> LB_ONLY(Infinite)
+        NoMateExtractionRequest req_nm;
+        req_nm.ruleset = Ruleset::core_v1();
+        req_nm.initial_sfen = "7kl/9/7G1/9/9/9/9/9/9 b P 1";
+        req_nm.attacker = proof::Color::BLACK;
+        auto ext_nm = NoMateDagExtractor::extract(req_nm);
+        assert(ext_nm.status == ExtractionStatus::EXTRACTED && ext_nm.cert.has_value());
+        auto nm_only = ShortestProofIntegrator::integrate(std::nullopt, ext_nm.cert);
+        check(nm_only.status == ShortestProofStatus::LB_ONLY &&
+              nm_only.lb_verification.status == VerificationStatus::VALID &&
+              nm_only.proven_lower_bound.has_value() && !nm_only.proven_lower_bound->is_finite(),
+              "RULING06_NO_MATE_alone_LB_ONLY_infinite");
     }
 
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";

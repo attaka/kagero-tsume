@@ -60,7 +60,7 @@ public:
 
         if (auto hres = validate_header_metadata(hdr, ProfileScope::KAGERO_INTERNAL);
             hres.status != VerificationStatus::VALID) {
-            res.status = VerificationStatus::UNKNOWN;
+            res.status = ExtractionStatus::FAILED;
             res.failure_kind = hres.failure_kind;
             res.message = hres.message;
             return res;
@@ -72,7 +72,7 @@ public:
         auto sfen_res = parse_sfen_checked(
             req_.initial_sfen, req_.ruleset, req_.attacker, ProfileScope::KAGERO_INTERNAL, start_turn);
         if (sfen_res.status.status != VerificationStatus::VALID) {
-            res.status = VerificationStatus::UNKNOWN;
+            res.status = ExtractionStatus::FAILED;
             res.failure_kind = sfen_res.status.failure_kind;
             res.message = sfen_res.status.message;
             return res;
@@ -86,14 +86,14 @@ public:
         for (const auto& mv_str : req_.initial_history_moves) {
             auto mv_opt = rules::parse_usi_move(mv_str);
             if (!mv_opt.has_value()) {
-                res.status = VerificationStatus::UNKNOWN;
+                res.status = ExtractionStatus::FAILED;
                 res.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
                 res.message = "invalid USI move in initial_history_moves";
                 return res;
             }
             auto legal = rules::generate_shogi_legal_moves(cur, req_.ruleset);
             if (std::find(legal.begin(), legal.end(), *mv_opt) == legal.end()) {
-                res.status = VerificationStatus::UNKNOWN;
+                res.status = ExtractionStatus::FAILED;
                 res.failure_kind = VerificationFailureKind::ILLEGAL_MOVE;
                 res.message = "illegal move in initial_history_moves";
                 return res;
@@ -103,7 +103,7 @@ public:
         }
 
         if (cur.turn != req_.attacker || rules::is_in_check(cur, opp(cur.turn))) {
-            res.status = VerificationStatus::UNKNOWN;
+            res.status = ExtractionStatus::FAILED;
             res.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
             res.message = "P_0 invalid turn or non-mover in check";
             return res;
@@ -111,7 +111,7 @@ public:
 
         for (size_t i = 0; i + 1 < prefix_states.size(); ++i) {
             if (rules::generate_shogi_legal_moves(prefix_states[i], req_.ruleset).empty()) {
-                res.status = VerificationStatus::UNKNOWN;
+                res.status = ExtractionStatus::FAILED;
                 res.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
                 res.message = "terminal state inside initial_history_moves";
                 return res;
@@ -123,7 +123,7 @@ public:
         if (prefix_states.size() > 1) {
             for (size_t i = rec_start; i + 1 < prefix_states.size(); ++i) {
                 if (!initial_rec_.insert(prefix_states[i]).second) {
-                    res.status = VerificationStatus::UNKNOWN;
+                    res.status = ExtractionStatus::FAILED;
                     res.failure_kind = VerificationFailureKind::HISTORY_REVISIT;
                     res.message = "repetition inside initial_history_moves";
                     return res;
@@ -138,7 +138,7 @@ public:
         const ExactBoardKey& p0 = prefix_states.back();
         BuildOutcome root_out = build(p0, req_.bound_plies, 0);
         if (!root_out.ok) {
-            res.status = VerificationStatus::UNKNOWN;
+            res.status = root_out.aborted ? ExtractionStatus::BUDGET_EXHAUSTED : ExtractionStatus::FAILED;
             res.failure_kind = root_out.failure_kind;
             res.message = root_out.message;
             return res;
@@ -180,7 +180,7 @@ public:
         cert.dag.root = 0;
         cert.dag.nodes = std::move(compact);
 
-        res.status = VerificationStatus::VALID;
+        res.status = ExtractionStatus::EXTRACTED;
         res.failure_kind = VerificationFailureKind::NONE;
         res.nodes_built = cert.dag.nodes.size();
         res.edges_built = edge_cnt;
@@ -470,6 +470,17 @@ bool headers_compatible(const CertificateHeader& a, const CertificateHeader& b, 
 
 } // namespace
 
+ShortestProofStatus classify_shortest_bounds(uint32_t ub, SatBound lb) {
+    if (!lb.is_finite() || lb.value() >= ub) {
+        return ShortestProofStatus::REJECTED_CONTRADICTION;
+    }
+    if ((ub % 2u) == 1u &&
+        (lb.value() == ub - 1u || (ub >= 3u && lb.value() == ub - 2u))) {
+        return ShortestProofStatus::SHORTEST_CERTIFIED;
+    }
+    return ShortestProofStatus::UNDETERMINED_GAP;
+}
+
 LowerBoundExtractionResult LowerBoundDagExtractor::extract(const LowerBoundExtractionRequest& req) {
     LbBuilder builder(req);
     return builder.run();
@@ -503,15 +514,19 @@ ShortestProofResult ShortestProofIntegrator::integrate(
     }
 
     if (lb_cert.has_value()) {
-        if (lb_cert->header.certificate_kind != CertificateKind::VALUE_LOWER_BOUND) {
+        if (lb_cert->header.certificate_kind != CertificateKind::VALUE_LOWER_BOUND &&
+            lb_cert->header.certificate_kind != CertificateKind::NO_MATE) {
             out.lb_verification = VerificationResult::make_failure(
                 VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
-                "lb_cert must be VALUE_LOWER_BOUND");
+                "lb_cert must be VALUE_LOWER_BOUND or NO_MATE");
         } else {
             out.lb_verification = IndependentVerifier::verify(*lb_cert, budget, scope);
         }
         if (out.lb_verification.status == VerificationStatus::VALID) {
-            out.proven_lower_bound = out.lb_verification.proven_lower_bound;
+            out.proven_lower_bound =
+                (lb_cert->header.certificate_kind == CertificateKind::NO_MATE)
+                    ? SatBound::infinite()
+                    : out.lb_verification.proven_lower_bound;
         }
     }
 
@@ -529,7 +544,9 @@ ShortestProofResult ShortestProofIntegrator::integrate(
     if (!ub_cert.has_value() && lb_cert.has_value()) {
         if (out.lb_verification.status == VerificationStatus::VALID) {
             out.status = ShortestProofStatus::LB_ONLY;
-            out.message = "lower bound verified; upper bound not provided";
+            out.message = (lb_cert->header.certificate_kind == CertificateKind::NO_MATE)
+                              ? "unbounded NO_MATE verified; upper bound not provided"
+                              : "lower bound verified; upper bound not provided";
         } else {
             out.status = ShortestProofStatus::UNDETERMINED_VERIFICATION_FAILED;
             out.message = "lower-bound verification failed: " + out.lb_verification.message;
@@ -560,23 +577,23 @@ ShortestProofResult ShortestProofIntegrator::integrate(
     }
 
     const uint32_t ub = out.ub_verification.proven_upper_bound;
-    const SatBound lb = out.lb_verification.proven_lower_bound;
+    const SatBound lb = *out.proven_lower_bound;
 
-    if (!lb.is_finite() || lb.value() > ub) {
-        out.status = ShortestProofStatus::REJECTED_CONTRADICTION;
-        out.message = "contradiction: proven lower bound exceeds proven upper bound";
+    const ShortestProofStatus cls = classify_shortest_bounds(ub, lb);
+    out.status = cls;
+    if (cls == ShortestProofStatus::REJECTED_CONTRADICTION) {
+        out.message = !lb.is_finite()
+            ? "contradiction: NO_MATE or infinite lower bound contradicts proven upper bound"
+            : "contradiction: proven lower bound contradicts proven upper bound";
         return out;
     }
-
-    if (lb.value() == ub || (ub >= 1u && (ub % 2u) == 1u && lb.value() == ub - 1u)) {
-        out.status = ShortestProofStatus::SHORTEST_CERTIFIED;
+    if (cls == ShortestProofStatus::SHORTEST_CERTIFIED) {
         out.shortest_certified = true;
         out.certified_shortest_plies = ub;
         out.message = "shortest mate certified";
         return out;
     }
 
-    out.status = ShortestProofStatus::UNDETERMINED_GAP;
     out.message = "lower bound does not close gap to upper bound";
     return out;
 }

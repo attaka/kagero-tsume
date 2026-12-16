@@ -149,7 +149,7 @@ int main() {
         req_lb.initial_sfen = "7lk/9/8G/9/9/9/9/9/9 b G 1";
         req_lb.bound_plies = 1;
         auto ext_lb = MateDagExtractor::extract(req_lb);
-        check(ext_lb.status == VerificationStatus::UNKNOWN &&
+        check(ext_lb.status == ExtractionStatus::FAILED &&
               ext_lb.failure_kind == VerificationFailureKind::UNSUPPORTED_PROOF_RULE,
               "Boundary_VALUE_LOWER_BOUND_unimplemented_in_Stage2C");
     }
@@ -185,7 +185,7 @@ int main() {
             return {}; // Simulate hand_ge cut where exact-state hint is unavailable
         };
         auto ext_bad = MateDagExtractor::extract(req_bad_hint);
-        check(ext_bad.status == VerificationStatus::UNKNOWN && !ext_bad.cert.has_value(),
+        check(ext_bad.status == ExtractionStatus::FAILED && !ext_bad.cert.has_value(),
               "Adverse_hand_ge_strict_hint_fails_closed_no_REPETITION");
     }
 
@@ -198,20 +198,23 @@ int main() {
         req_hist.initial_sfen = "g6lk/9/8G/9/9/9/9/9/7G1 b G 1";
         req_hist.initial_history_moves = {"2i3i", "9a9b"};
         auto ext_h = MateDagExtractor::extract(req_hist);
-        bool ok = (ext_h.status == VerificationStatus::VALID && ext_h.cert.has_value());
+        bool ok = (ext_h.status == ExtractionStatus::EXTRACTED && ext_h.cert.has_value());
         if (ok) {
-            std::string js = ProofStore::certificate_to_json(*ext_h.cert);
-            auto vr = verify_certificate_json(js, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
-            ok = (vr.status == VerificationStatus::VALID);
+            auto js_opt = ProofStore::certificate_to_json(*ext_h.cert);
+            ok = js_opt.has_value();
+            if (ok) {
+                auto vr = verify_certificate_json(*js_opt, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
+                ok = (vr.status == VerificationStatus::VALID);
+            }
         }
         check(ok, "Adverse_initial_history_moves_ContractB_valid");
 
-        // P_0 repeats initial_history_moves -> must fail closed as UNKNOWN(HISTORY_REVISIT)
+        // P_0 repeats initial_history_moves -> must fail closed as FAILED(HISTORY_REVISIT)
         MateExtractionRequest req_rep = req_hist;
         req_rep.initial_sfen = "g6lk/9/8G/9/9/9/9/9/7G1 b G 1";
         req_rep.initial_history_moves = {"2i3i", "9a9b", "3i2i", "9b9a"};
         auto ext_rep = MateDagExtractor::extract(req_rep);
-        check(ext_rep.status == VerificationStatus::UNKNOWN &&
+        check(ext_rep.status == ExtractionStatus::FAILED &&
               ext_rep.failure_kind == VerificationFailureKind::HISTORY_REVISIT,
               "Adverse_initial_history_revisit_rejected");
     }
@@ -323,6 +326,78 @@ int main() {
                   !res.proof_saved &&
                   !res.proof_cert.has_value(),
                   "Adverse_ProofStore_save_failure_never_VALID");
+        }
+    }
+
+    // 7. RULING-04 regression: FMT-2C-01 (fail-closed certificate_to_json) & S2C-ADV-01..07 (parse_sfen_checked)
+    {
+        MateExtractionRequest req_ok;
+        req_ok.kind = CertificateKind::MATE;
+        req_ok.ruleset = Ruleset::core_v1();
+        req_ok.initial_sfen = "7lk/9/8G/9/9/9/9/9/9 b G 1";
+        req_ok.attacker = proof::Color::BLACK;
+        auto ext_ok = MateDagExtractor::extract(req_ok);
+        assert(ext_ok.status == ExtractionStatus::EXTRACTED && ext_ok.cert.has_value());
+
+        bool fmt_ok = true;
+        {
+            ProofCertificate c = *ext_ok.cert;
+            c.header.ruleset.king_mode = KingMode::UNKNOWN;
+            fmt_ok &= !ProofStore::certificate_to_json(c).has_value();
+        }
+        {
+            ProofCertificate c = *ext_ok.cert;
+            c.header.ruleset.defender_hand_mode = DefenderHandMode::UNKNOWN;
+            fmt_ok &= !ProofStore::certificate_to_json(c).has_value();
+        }
+        {
+            ProofCertificate c = *ext_ok.cert;
+            c.header.ruleset.history_contract = HistoryContract::UNKNOWN;
+            fmt_ok &= !ProofStore::certificate_to_json(c).has_value();
+        }
+        {
+            ProofCertificate c = *ext_ok.cert;
+            c.header.ruleset.mudaai_mode = MudaaiMode::UNKNOWN;
+            fmt_ok &= !ProofStore::certificate_to_json(c).has_value();
+        }
+        {
+            ProofCertificate c = *ext_ok.cert;
+            c.header.ruleset.uchifuzume = UchifuzumeMode::UNKNOWN;
+            fmt_ok &= !ProofStore::certificate_to_json(c).has_value();
+        }
+        {
+            ProofCertificate c = *ext_ok.cert;
+            c.header.attacker = static_cast<proof::Color>(99);
+            fmt_ok &= !ProofStore::certificate_to_json(c).has_value();
+        }
+        check(fmt_ok, "FMT-2C-01_certificate_to_json_fail_closed");
+
+        struct AdvSfenCase {
+            const char* name;
+            const char* sfen;
+            KingMode km;
+        };
+        const AdvSfenCase adv_cases[] = {
+            {"S2C-ADV-01_single_king_with_attacker_king", "7lk/9/8G/9/9/9/9/9/4K4 b G 1", KingMode::SINGLE_KING},
+            {"S2C-ADV-02_single_king_no_defender_king",   "7l1/9/8G/9/9/9/9/9/9 b G 1", KingMode::SINGLE_KING},
+            {"S2C-ADV-03_initial_nifu",                   "7lk/9/8G/9/7P1/7P1/9/9/9 b G 1", KingMode::SINGLE_KING},
+            {"S2C-ADV-04_dead_end_pawn",                 "7Pk/9/8G/9/9/9/9/9/9 b G 1", KingMode::SINGLE_KING},
+            {"S2C-ADV-05_piece_conservation_overflow",    "6Rlk/9/8R/9/9/9/9/9/9 b R 1", KingMode::SINGLE_KING},
+            {"S2C-ADV-06_defender_already_in_check",      "7lk/8G/9/9/9/9/9/9/9 b - 1", KingMode::SINGLE_KING},
+            {"S2C-ADV-07_dual_king_missing_attacker_king", "7lk/9/8G/9/9/9/9/9/9 b G 1", KingMode::DUAL_KING},
+        };
+        for (const auto& ac : adv_cases) {
+            MateExtractionRequest r;
+            r.kind = CertificateKind::MATE;
+            r.ruleset = Ruleset::core_v1();
+            r.ruleset.king_mode = ac.km;
+            r.initial_sfen = ac.sfen;
+            r.attacker = proof::Color::BLACK;
+            auto ext = MateDagExtractor::extract(r);
+            check(ext.status == ExtractionStatus::FAILED &&
+                  ext.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN &&
+                  !ext.cert.has_value(),
+                  ac.name);
         }
     }
 

@@ -29,7 +29,7 @@ struct LowerBoundExtractionRequest {
 };
 
 struct LowerBoundExtractionResult {
-    VerificationStatus status = VerificationStatus::UNKNOWN;
+    ExtractionStatus status = ExtractionStatus::FAILED;
     VerificationFailureKind failure_kind = VerificationFailureKind::NONE;
     std::string message;
     std::optional<ProofCertificate> cert;
@@ -74,6 +74,9 @@ struct ShortestProofResult {
     VerificationResult lb_verification;
     std::string message;
 };
+
+// Pure bound-classification helper under SatBound Option 1 (Finite(k) <=> L*(P) >= k + 1).
+ShortestProofStatus classify_shortest_bounds(uint32_t ub, SatBound lb);
 
 class ShortestProofIntegrator {
 public:

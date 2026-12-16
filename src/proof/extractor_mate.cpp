@@ -15,102 +15,6 @@ namespace kagero::proof {
 
 namespace {
 
-std::optional<ExactBoardKey> parse_sfen_to_exact_key(
-    const std::string& sfen, Color expected_turn) {
-    std::istringstream iss(sfen);
-    std::string board_str, turn_str, hand_str, move_num_str;
-    if (!(iss >> board_str >> turn_str >> hand_str)) {
-        return std::nullopt;
-    }
-    if (iss >> move_num_str) {
-        for (char c : move_num_str) {
-            if (c < '0' || c > '9') return std::nullopt;
-        }
-    }
-    std::string extra;
-    if (iss >> extra) return std::nullopt;
-
-    ExactBoardKey key{};
-    key.normalize_unused_slots();
-
-    if (turn_str == "b") key.turn = Color::BLACK;
-    else if (turn_str == "w") key.turn = Color::WHITE;
-    else return std::nullopt;
-    if (key.turn != expected_turn) return std::nullopt;
-
-    int x = 0, y = 0;
-    for (size_t i = 0; i < board_str.size(); ++i) {
-        char c = board_str[i];
-        if (c == '/') {
-            if (x != 9) return std::nullopt;
-            x = 0;
-            ++y;
-            if (y >= 9) return std::nullopt;
-            continue;
-        }
-        if (c >= '1' && c <= '9') {
-            x += (c - '0');
-            if (x > 9) return std::nullopt;
-            continue;
-        }
-        bool promo = false;
-        if (c == '+') {
-            promo = true;
-            if (++i >= board_str.size()) return std::nullopt;
-            c = board_str[i];
-        }
-        if (x >= 9 || y >= 9) return std::nullopt;
-        Color pc_color = (c >= 'A' && c <= 'Z') ? Color::BLACK : Color::WHITE;
-        char uc = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
-        PieceType pt = PieceType::PT_NONE;
-        switch (uc) {
-            case 'P': pt = promo ? PieceType::PRO_PAWN   : PieceType::PAWN; break;
-            case 'L': pt = promo ? PieceType::PRO_LANCE  : PieceType::LANCE; break;
-            case 'N': pt = promo ? PieceType::PRO_KNIGHT : PieceType::KNIGHT; break;
-            case 'S': pt = promo ? PieceType::PRO_SILVER : PieceType::SILVER; break;
-            case 'G': if (promo) return std::nullopt; pt = PieceType::GOLD; break;
-            case 'B': pt = promo ? PieceType::HORSE      : PieceType::BISHOP; break;
-            case 'R': pt = promo ? PieceType::DRAGON     : PieceType::ROOK; break;
-            case 'K': if (promo) return std::nullopt; pt = PieceType::KING; break;
-            default: return std::nullopt;
-        }
-        key.board[static_cast<size_t>(y * 9 + x)] = make_piece(pc_color, pt);
-        ++x;
-    }
-    if (y != 8 || x != 9) return std::nullopt;
-
-    if (hand_str != "-") {
-        int count = 0;
-        for (char c : hand_str) {
-            if (c >= '0' && c <= '9') {
-                count = count * 10 + (c - '0');
-                if (count > 40) return std::nullopt;
-                continue;
-            }
-            int n = (count == 0) ? 1 : count;
-            count = 0;
-            Color hc = (c >= 'A' && c <= 'Z') ? Color::BLACK : Color::WHITE;
-            char uc = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
-            PieceType pt = PieceType::PT_NONE;
-            switch (uc) {
-                case 'P': pt = PieceType::PAWN; break;
-                case 'L': pt = PieceType::LANCE; break;
-                case 'N': pt = PieceType::KNIGHT; break;
-                case 'S': pt = PieceType::SILVER; break;
-                case 'G': pt = PieceType::GOLD; break;
-                case 'B': pt = PieceType::BISHOP; break;
-                case 'R': pt = PieceType::ROOK; break;
-                default: return std::nullopt;
-            }
-            int cur = key.hand_count(hc, pt);
-            if (cur + n > 18) return std::nullopt;
-            key.set_hand_count(hc, pt, static_cast<uint8_t>(cur + n));
-        }
-        if (count != 0) return std::nullopt;
-    }
-    return key;
-}
-
 std::string json_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
@@ -240,7 +144,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
     MateExtractionResult out;
 
     if (req.kind != CertificateKind::MATE && req.kind != CertificateKind::VALUE_UPPER_BOUND) {
-        out.status = VerificationStatus::UNKNOWN;
+        out.status = ExtractionStatus::FAILED;
         out.failure_kind = VerificationFailureKind::UNSUPPORTED_PROOF_RULE;
         out.message = "Stage 2C extractor only supports MATE and VALUE_UPPER_BOUND";
         return out;
@@ -263,7 +167,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
 
     auto hdr_res = validate_header_metadata(hdr, ProfileScope::KAGERO_INTERNAL);
     if (hdr_res.status != VerificationStatus::VALID) {
-        out.status = VerificationStatus::UNKNOWN;
+        out.status = ExtractionStatus::FAILED;
         out.failure_kind = hdr_res.failure_kind;
         out.message = hdr_res.message;
         return out;
@@ -272,30 +176,31 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
     const Color start_turn = ((hdr.initial_history_moves.size() % 2u) == 0u)
                                  ? hdr.attacker
                                  : opp(hdr.attacker);
-    auto sfen_opt = parse_sfen_to_exact_key(hdr.initial_sfen, start_turn);
-    if (!sfen_opt.has_value()) {
-        out.status = VerificationStatus::UNKNOWN;
-        out.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
-        out.message = "failed to parse initial_sfen";
+    auto sfen_res = parse_sfen_checked(
+        hdr.initial_sfen, hdr.ruleset, hdr.attacker, ProfileScope::KAGERO_INTERNAL, start_turn);
+    if (sfen_res.status.status != VerificationStatus::VALID) {
+        out.status = ExtractionStatus::FAILED;
+        out.failure_kind = sfen_res.status.failure_kind;
+        out.message = sfen_res.status.message;
         return out;
     }
 
     std::vector<ExactBoardKey> prefix_states;
     prefix_states.reserve(hdr.initial_history_moves.size() + 1);
-    ExactBoardKey cur = *sfen_opt;
+    ExactBoardKey cur = sfen_res.key;
     prefix_states.push_back(cur);
 
     for (const auto& mv_str : hdr.initial_history_moves) {
         auto mv_opt = rules::parse_usi_move(mv_str);
         if (!mv_opt.has_value()) {
-            out.status = VerificationStatus::UNKNOWN;
+            out.status = ExtractionStatus::FAILED;
             out.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
             out.message = "invalid USI move in initial_history_moves";
             return out;
         }
         auto legal = rules::generate_shogi_legal_moves(cur, hdr.ruleset);
         if (std::find(legal.begin(), legal.end(), *mv_opt) == legal.end()) {
-            out.status = VerificationStatus::UNKNOWN;
+            out.status = ExtractionStatus::FAILED;
             out.failure_kind = VerificationFailureKind::ILLEGAL_MOVE;
             out.message = "illegal move in initial_history_moves";
             return out;
@@ -305,7 +210,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
     }
 
     if (cur.turn != hdr.attacker || rules::is_in_check(cur, opp(cur.turn))) {
-        out.status = VerificationStatus::UNKNOWN;
+        out.status = ExtractionStatus::FAILED;
         out.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
         out.message = "P_0 turn/check invariant violated";
         return out;
@@ -317,7 +222,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
     if (prefix_states.size() > 1) {
         for (size_t i = rec_start; i + 1 < prefix_states.size(); ++i) {
             if (!initial_rec.insert(prefix_states[i]).second) {
-                out.status = VerificationStatus::UNKNOWN;
+                out.status = ExtractionStatus::FAILED;
                 out.failure_kind = VerificationFailureKind::HISTORY_REVISIT;
                 out.message = "repetition inside initial_history_moves";
                 return out;
@@ -327,7 +232,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
     }
     const ExactBoardKey p0 = prefix_states.back();
     if (initial_rec.count(p0) > 0) {
-        out.status = VerificationStatus::UNKNOWN;
+        out.status = ExtractionStatus::FAILED;
         out.failure_kind = VerificationFailureKind::HISTORY_REVISIT;
         out.message = "P_0 repeats initial_history_moves";
         return out;
@@ -620,7 +525,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
 
     DfsRes root_res = dfs(p0, 0);
     if (!root_res.ok) {
-        out.status = VerificationStatus::UNKNOWN;
+        out.status = aborted ? ExtractionStatus::BUDGET_EXHAUSTED : ExtractionStatus::FAILED;
         out.failure_kind = aborted ? abort_kind : VerificationFailureKind::VERIFY_NODE_LIMIT;
         out.message = aborted ? abort_msg
                               : "failed to reconstruct exact-state acyclic mate DAG (e.g. hand_ge cut dependency or cycle)";
@@ -658,7 +563,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
         cert.dag.nodes[i] = std::move(n);
     }
 
-    out.status = VerificationStatus::VALID;
+    out.status = ExtractionStatus::EXTRACTED;
     out.failure_kind = VerificationFailureKind::NONE;
     out.cert = std::move(cert);
     out.nodes_built = bfs.size();
@@ -668,7 +573,68 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
     return out;
 }
 
-std::string ProofStore::certificate_to_json(const ProofCertificate& cert) {
+std::optional<std::string> ProofStore::certificate_to_json(const ProofCertificate& cert) {
+    if (cert.header.ruleset.king_mode != KingMode::SINGLE_KING &&
+        cert.header.ruleset.king_mode != KingMode::DUAL_KING) {
+        return std::nullopt;
+    }
+    if (cert.header.ruleset.defender_hand_mode != DefenderHandMode::REMAINING) {
+        return std::nullopt;
+    }
+    if (cert.header.ruleset.history_contract != HistoryContract::CONTRACT_A &&
+        cert.header.ruleset.history_contract != HistoryContract::CONTRACT_B) {
+        return std::nullopt;
+    }
+    if (cert.header.ruleset.mudaai_mode != MudaaiMode::NONE_BASE_MODEL) {
+        return std::nullopt;
+    }
+    if (cert.header.ruleset.uchifuzume != UchifuzumeMode::FORBIDDEN) {
+        return std::nullopt;
+    }
+    if (cert.header.attacker != Color::BLACK && cert.header.attacker != Color::WHITE) {
+        return std::nullopt;
+    }
+    switch (cert.header.certificate_kind) {
+        case CertificateKind::MATE:
+        case CertificateKind::NO_MATE:
+        case CertificateKind::VALUE_UPPER_BOUND:
+        case CertificateKind::VALUE_LOWER_BOUND:
+            break;
+        default:
+            return std::nullopt;
+    }
+    switch (cert.header.claim) {
+        case ClaimKind::FORCED_MATE:
+        case ClaimKind::UNBOUNDED_NO_MATE:
+        case ClaimKind::MATE_UPPER_BOUND:
+        case ClaimKind::MATE_LOWER_BOUND:
+            break;
+        default:
+            return std::nullopt;
+    }
+    switch (cert.header.claim_scope) {
+        case ClaimScope::POSITIONAL_AND_HISTORY:
+        case ClaimScope::CONDITIONAL_ON_INITIAL_HISTORY:
+            break;
+        default:
+            return std::nullopt;
+    }
+    for (const auto& n : cert.dag.nodes) {
+        switch (n.kind) {
+            case DagNodeKind::MATED:
+            case DagNodeKind::ATTACK_OR:
+            case DagNodeKind::DEFEND_AND:
+            case DagNodeKind::NO_CHECKS:
+            case DagNodeKind::REPETITION:
+            case DagNodeKind::BOUND_EXHAUSTED:
+            case DagNodeKind::ATTACK_ALL:
+            case DagNodeKind::DEFEND_CHOICE:
+                break;
+            default:
+                return std::nullopt;
+        }
+    }
+
     std::string out;
     out.reserve(512 + cert.dag.nodes.size() * 64);
     out += "{\n";

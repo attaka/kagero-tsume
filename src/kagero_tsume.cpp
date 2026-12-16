@@ -2631,7 +2631,7 @@ public:
             auto tb0 = std::chrono::steady_clock::now();
             auto ext = proof::MateDagExtractor::extract(req);
             out_build_ms = elapsed_ms(tb0);
-            if (ext.status != proof::VerificationStatus::VALID || !ext.cert.has_value()) {
+            if (ext.status != proof::ExtractionStatus::EXTRACTED || !ext.cert.has_value()) {
                 out_status = proof::VerificationStatus::UNKNOWN;
                 out_fk = ext.failure_kind;
                 out_msg = ext.message;
@@ -2647,7 +2647,14 @@ public:
                 return false;
             }
             if (cfg.export_proof_json || !store_path.empty()) {
-                std::string json = proof::ProofStore::certificate_to_json(*ext.cert);
+                auto json_opt = proof::ProofStore::certificate_to_json(*ext.cert);
+                if (!json_opt.has_value()) {
+                    out_status = proof::VerificationStatus::INVALID;
+                    out_fk = proof::VerificationFailureKind::UNSUPPORTED_PROFILE;
+                    out_msg = "certificate_to_json failed: unsupported ruleset or enum";
+                    return false;
+                }
+                std::string json = std::move(*json_opt);
                 if (!store_path.empty()) {
                     auto sr = proof::ProofStore::save_json_atomic(store_path, json, cfg.simulate_proof_save_failure);
                     if (!sr.ok) {
@@ -2702,7 +2709,7 @@ public:
             auto tb0 = std::chrono::steady_clock::now();
             auto ext = proof::LowerBoundDagExtractor::extract(req);
             out_build_ms = elapsed_ms(tb0);
-            if (ext.status != proof::VerificationStatus::VALID || !ext.cert.has_value()) {
+            if (ext.status != proof::ExtractionStatus::EXTRACTED || !ext.cert.has_value()) {
                 out_status = proof::VerificationStatus::UNKNOWN;
                 out_fk = ext.failure_kind;
                 out_msg = ext.message;
@@ -2718,7 +2725,14 @@ public:
                 return false;
             }
             if (cfg.export_proof_json || !store_path.empty()) {
-                std::string json = proof::ProofStore::certificate_to_json(*ext.cert);
+                auto json_opt = proof::ProofStore::certificate_to_json(*ext.cert);
+                if (!json_opt.has_value()) {
+                    out_status = proof::VerificationStatus::INVALID;
+                    out_fk = proof::VerificationFailureKind::UNSUPPORTED_PROFILE;
+                    out_msg = "certificate_to_json failed: unsupported ruleset or enum";
+                    return false;
+                }
+                std::string json = std::move(*json_opt);
                 if (!store_path.empty()) {
                     auto sr = proof::ProofStore::save_json_atomic(store_path, json, cfg.simulate_proof_save_failure);
                     if (!sr.ok) {
@@ -2837,7 +2851,7 @@ public:
             auto tb0 = std::chrono::steady_clock::now();
             auto ext = proof::NoMateDagExtractor::extract(req);
             res.cert_build_ms = elapsed_ms(tb0);
-            if (ext.status != proof::VerificationStatus::VALID || !ext.cert.has_value()) {
+            if (ext.status != proof::ExtractionStatus::EXTRACTED || !ext.cert.has_value()) {
                 res.proof_status = proof::VerificationStatus::UNKNOWN;
                 res.proof_failure_kind = ext.failure_kind;
                 res.proof_message = ext.message;
@@ -2853,7 +2867,14 @@ public:
                 return;
             }
             if (cfg.export_proof_json || !cfg.proof_store_path.empty()) {
-                std::string json = proof::ProofStore::certificate_to_json(*ext.cert);
+                auto json_opt = proof::ProofStore::certificate_to_json(*ext.cert);
+                if (!json_opt.has_value()) {
+                    res.proof_status = proof::VerificationStatus::INVALID;
+                    res.proof_failure_kind = proof::VerificationFailureKind::UNSUPPORTED_PROFILE;
+                    res.proof_message = "certificate_to_json failed: unsupported ruleset or enum";
+                    return;
+                }
+                std::string json = std::move(*json_opt);
                 if (!cfg.proof_store_path.empty()) {
                     auto sr = proof::ProofStore::save_json_atomic(cfg.proof_store_path, json, cfg.simulate_proof_save_failure);
                     if (!sr.ok) {

@@ -40,7 +40,7 @@ struct MateExtractionRequest {
 };
 
 struct MateExtractionResult {
-    VerificationStatus status = VerificationStatus::UNKNOWN;
+    ExtractionStatus status = ExtractionStatus::FAILED;
     VerificationFailureKind failure_kind = VerificationFailureKind::NONE;
     std::string message;
     std::optional<ProofCertificate> cert;
@@ -64,7 +64,7 @@ struct ProofSaveResult {
 
 class ProofStore {
 public:
-    static std::string certificate_to_json(const ProofCertificate& cert);
+    static std::optional<std::string> certificate_to_json(const ProofCertificate& cert);
     static ProofSaveResult save_json_atomic(
         const std::string& path,
         const std::string& json_text,

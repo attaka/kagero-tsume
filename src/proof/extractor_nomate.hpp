@@ -27,7 +27,7 @@ struct NoMateExtractionRequest {
 };
 
 struct NoMateExtractionResult {
-    VerificationStatus status = VerificationStatus::UNKNOWN;
+    ExtractionStatus status = ExtractionStatus::FAILED;
     VerificationFailureKind failure_kind = VerificationFailureKind::NONE;
     std::string message;
     std::optional<ProofCertificate> cert;

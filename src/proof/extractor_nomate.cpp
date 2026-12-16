@@ -45,7 +45,7 @@ public:
 
         if (auto hres = validate_header_metadata(hdr, ProfileScope::KAGERO_INTERNAL);
             hres.status != VerificationStatus::VALID) {
-            res.status = VerificationStatus::UNKNOWN;
+            res.status = ExtractionStatus::FAILED;
             res.failure_kind = hres.failure_kind;
             res.message = hres.message;
             return res;
@@ -54,7 +54,7 @@ public:
         auto sfen_res = parse_sfen_checked(
             req_.initial_sfen, req_.ruleset, req_.attacker, ProfileScope::KAGERO_INTERNAL, req_.attacker);
         if (sfen_res.status.status != VerificationStatus::VALID) {
-            res.status = VerificationStatus::UNKNOWN;
+            res.status = ExtractionStatus::FAILED;
             res.failure_kind = sfen_res.status.failure_kind;
             res.message = sfen_res.status.message;
             return res;
@@ -62,7 +62,7 @@ public:
 
         BuildOutcome root_out = build(sfen_res.key, 0);
         if (!root_out.ok) {
-            res.status = VerificationStatus::UNKNOWN;
+            res.status = root_out.aborted ? ExtractionStatus::BUDGET_EXHAUSTED : ExtractionStatus::FAILED;
             res.failure_kind = root_out.failure_kind;
             res.message = root_out.message;
             return res;
@@ -104,7 +104,7 @@ public:
         cert.dag.root = 0;
         cert.dag.nodes = std::move(compact);
 
-        res.status = VerificationStatus::VALID;
+        res.status = ExtractionStatus::EXTRACTED;
         res.failure_kind = VerificationFailureKind::NONE;
         res.nodes_built = cert.dag.nodes.size();
         res.edges_built = edge_cnt;

@@ -1,0 +1,34 @@
+diff --git a/src/kagero_tsume.cpp b/src/kagero_tsume.cpp
+index 222fdf4..413df6f 100644
+--- a/src/kagero_tsume.cpp
++++ b/src/kagero_tsume.cpp
+@@ -2290,6 +2290,8 @@ public:
+                     res.strict_claim = "unknown";
+                     res.pv.clear();
+                 }
++            } else {
++                res.strict_claim = "unverified_search_only";
+             }
+             if (cfg.generate_proof_cert || cfg.generate_shortest_proof) {
+                 extract_and_verify_proof_cert(pos, cfg, res);
+@@ -2329,6 +2331,7 @@ public:
+                 }
+             } else {
+                 res.verdict = Verdict::MATE;
++                res.strict_claim = "unverified_search_only";
+             }
+             if (cfg.find_shortest && res.verified) {
+                 int best_plies = res.verified_max_plies;
+@@ -2628,6 +2631,12 @@ public:
+                 out_msg = "internal proof verification did not succeed";
+                 return false;
+             }
++            if (kind == proof::CertificateKind::VALUE_UPPER_BOUND && !bound_plies.has_value()) {
++                out_status = proof::VerificationStatus::UNKNOWN;
++                out_fk = proof::VerificationFailureKind::VERIFY_NODE_LIMIT;
++                out_msg = "verified upper bound unavailable (verify_proof=false or no verified plies)";
++                return false;
++            }
+             proof::MateExtractionRequest req;
+             req.kind = kind;
+             req.ruleset = req_ruleset;

@@ -55,3 +55,12 @@
   - `CDX-05`（P3：`D27` 手数・証明検証範囲の明示）および `C-03` 補足（証明期限超過・`NO_MATE` 時の非認証表示保証、履歴対プローブ追加）を AGY 実装指示へ組み込む。
 - **関連監査報告**: CDX 独立監査（対象 SHA `85f158c0a1f5d593ca344a463c9c4ed47a330366`、`REJECT` / `HOLD`）。
 
+---
+
+## D35：最短性下界未証明（`shortest_status=UNKNOWN`）の受入基準（`R6`）
+
+- **状態**: **`RULED`**（[STAGE_C_FINAL_RULINGS.md](file:///Users/ataka/kagero-tsume-stage-c-fix/docs/stage_c_remediation/STAGE_C_FINAL_RULINGS.md) `R6`）
+- **正式裁定**:
+  - `D35` は `solve`（`plies=33`）・`shortest`（`plies=31`）ともに `MATE` および独立証明書 `VALID`（`cert_binding=OK`）を達成しており、31 手未満の否定のみが 300 万ノード上限で未証明（`shortest=NO`, `claim=strict_mate_upper_bound`）となっている。
+  - `D59` と同様に探索性能課題（`PO-06`）へ分離し、Stage C では `mate_status=PASS`＋`shortest_status=UNKNOWN`（非誤昇格 fail-closed、`summary.json` 上 `UNKNOWN` 維持）を受入条件として許容する。
+

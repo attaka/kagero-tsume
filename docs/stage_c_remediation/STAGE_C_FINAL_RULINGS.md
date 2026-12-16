@@ -118,6 +118,19 @@ Codex 独立監査（対象 SHA `85f158c0a1f5d593ca344a463c9c4ed47a330366`、`RE
 
 ---
 
+## R6：`D35` 最短性未証明（`shortest_status=UNKNOWN`）の受入基準
+
+### 裁定
+1. **原因の切り分け**:
+   - `D35`（`4e2c90d` 自己検証）は 3,000,000 ノード・8 秒上限下で、`solve` 側が `MATE (verified=YES, plies=33, claim=strict_mate_upper_bound)`・`mate` 証明書 `VALID`、`shortest` 側が `MATE (verified=YES, plies=31, shortest=NO, claim=strict_mate_upper_bound)`・`value_upper_bound` 証明書 `VALID (proven_upper_bound=31)` を返しており、31 手未満を否定する下界のみが 300 万ノード上限で未証明となった。
+   - したがって `D35` の `shortest_status=UNKNOWN` は **探索性能上の未達（ノード上限による誠実な fail-closed）** であり、証明健全性上の欠陥ではない。
+2. **Stage C 受入基準での扱い**:
+   - `D59`（`R4`）と同様に、**最短性下界の完全証明は Stage C 必須条件から分離して後続性能改善フェーズ（`PO-06`）へ送る**（予算拡大等による強制完証は行わない）。
+   - Stage C における `D35` の受入条件は、(a) `solve` / `shortest` 双方の `MATE` および独立検証済み証明書（`mate` / `value_upper_bound`）が `IndependentVerifier == VALID` かつ正規局面結合（`cert_binding=OK`）を満たすこと（`mate_status=PASS`）、(b) 下界未証明のまま誤って `shortest=YES` / `strict_mate_exact` へ昇格せず `shortest=NO`・`claim=strict_mate_upper_bound`（`shortest_status=UNKNOWN`）で fail-closed すること、および (c) `summary.json` 上で `UNKNOWN` のまま明示記録し `PASS` へ偽装しないこととする。
+- **反例（混同時）**: `D35` の未証明下界を健全性欠陥と混同すると、`D27` のような完全最短証明が成立する局面と、`AD-01` に従い誠実に `strict_mate_upper_bound` へ倒れる探索上限局面との区別が失われる。
+
+---
+
 ## 最終受入条件一覧（Stage C ゲート閉鎖・Stage D 移行条件）
 
 1. **C-01**: 和集合 75 ケース（63 ケース + `ADV-08D`/`11F` 非破壊分離 2 + `native_direct` 10）が Plain / ASan+UBSan / TSan / `-DNDEBUG` 全構成で `FAIL=0` であること。

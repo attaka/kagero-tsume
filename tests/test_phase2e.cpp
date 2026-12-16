@@ -3,7 +3,7 @@
 #undef main
 
 #include <atomic>
-#include <cassert>
+#include "test_assert.hpp"
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -20,6 +20,7 @@ int g_pass = 0;
 int g_fail = 0;
 
 void check(bool cond, const std::string& name, const std::string& detail = "") {
+    kagero_test::record_check(cond);
     if (cond) {
         ++g_pass;
         std::cout << "[PASS] " << name;
@@ -61,7 +62,8 @@ int main() {
         DfPnSolver solver(1u << 16);
         for (const auto& tc : cases) {
             Position pos;
-            assert(pos.parse_sfen(tc.sfen));
+            const bool sfen_ok = pos.parse_sfen(tc.sfen);
+            KAGERO_TEST_REQUIRE(sfen_ok);
             SolverConfig cfg;
             cfg.verify_proof = true;
             cfg.generate_proof_cert = true;
@@ -114,7 +116,8 @@ int main() {
         auto ext_nm = NoMateDagExtractor::extract(req_nm);
 
         Position pos;
-        assert(pos.parse_sfen(sfen_3ply));
+        const bool sfen_3_ok = pos.parse_sfen(sfen_3ply);
+        KAGERO_TEST_REQUIRE(sfen_3_ok);
         DfPnSolver solver(1u << 15);
         SolverConfig cfg;
         cfg.generate_proof_cert = true;
@@ -134,7 +137,8 @@ int main() {
     {
         const char* sfen_nm = "6nsk/8l/6P1P/9/9/9/9/9/9 b 2G 1";
         Position pos;
-        assert(pos.parse_sfen(sfen_nm));
+        const bool sfen_nm_ok = pos.parse_sfen(sfen_nm);
+        KAGERO_TEST_REQUIRE(sfen_nm_ok);
         DfPnSolver solver(1u << 15);
 
         {
@@ -211,7 +215,7 @@ int main() {
         req.initial_sfen = "8k/9/7P1/9/9/9/9/9/9 b R 1"; // perpetual loop
         req.attacker = proof::Color::BLACK;
         auto ext = NoMateDagExtractor::extract(req);
-        assert(ext.status == ExtractionStatus::EXTRACTED && ext.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext.status == ExtractionStatus::EXTRACTED && ext.cert.has_value());
         const ProofCertificate base = *ext.cert;
 
         // 4a. FORBIDDEN_NODE_KIND (BOUND_EXHAUSTED in NO_MATE)
@@ -246,7 +250,7 @@ int main() {
                     break;
                 }
             }
-            assert(mutated);
+            KAGERO_TEST_REQUIRE(mutated);
             auto vr = IndependentVerifier::verify(m, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
             check(vr.status == VerificationStatus::INVALID &&
                   vr.failure_kind == VerificationFailureKind::MISSING_BRANCH,
@@ -277,7 +281,7 @@ int main() {
                     }
                 }
             }
-            assert(mutated);
+            KAGERO_TEST_REQUIRE(mutated);
             auto vr = IndependentVerifier::verify(m, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
             check(vr.status == VerificationStatus::INVALID &&
                   (vr.failure_kind == VerificationFailureKind::ILLEGAL_MOVE ||
@@ -297,7 +301,7 @@ int main() {
                     break;
                 }
             }
-            assert(mutated);
+            KAGERO_TEST_REQUIRE(mutated);
             auto vr = IndependentVerifier::verify(m, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
             check(vr.status == VerificationStatus::INVALID &&
                   (vr.failure_kind == VerificationFailureKind::STATE_MISMATCH ||
@@ -345,7 +349,8 @@ int main() {
         DfPnSolver par_solver(1u << 15);
         for (const char* s : sfens) {
             Position pos;
-            assert(pos.parse_sfen(s));
+            const bool par_sfen_ok = pos.parse_sfen(s);
+            KAGERO_TEST_REQUIRE(par_sfen_ok);
             for (int nt : threads) {
                 SolverConfig cfg;
                 cfg.num_threads = nt;
@@ -423,5 +428,6 @@ int main() {
     }
 
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";
+    kagero_test::print_summary("test_phase2e", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cassert>
+#include "test_assert.hpp"
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -18,7 +18,11 @@ using namespace kagero::proof;
 
 static std::string read_file_str(const std::string& path) {
     std::ifstream ifs(path);
-    assert(ifs.good() && "failed to open test file");
+    if (!ifs.good()) {
+        std::cerr << "Error: failed to open test file: " << path << "\n";
+        std::exit(1);
+    }
+    kagero_test::record_check(true);
     std::ostringstream oss;
     oss << ifs.rdbuf();
     return oss.str();
@@ -38,9 +42,9 @@ static std::vector<ManifestCase> load_manifest(const std::string& path) {
     std::string text = read_file_str(path);
     std::vector<ManifestCase> out;
     size_t pos = text.find("\"cases\"");
-    assert(pos != std::string::npos);
+    KAGERO_TEST_REQUIRE(pos != std::string::npos);
     pos = text.find('[', pos);
-    assert(pos != std::string::npos);
+    KAGERO_TEST_REQUIRE(pos != std::string::npos);
 
     auto extract_str = [](const std::string& block, const char* key) -> std::string {
         std::string pat = std::string("\"") + key + "\"";
@@ -102,7 +106,7 @@ static std::vector<ManifestCase> load_manifest(const std::string& path) {
 static void test_adversarial_dataset_47() {
     const std::string base = "docs/phase2_adversarial_dataset/";
     auto cases = load_manifest(base + "manifest.json");
-    assert(cases.size() == 47);
+    KAGERO_TEST_REQUIRE(cases.size() == 47);
 
     int passed = 0;
     for (const auto& mc : cases) {
@@ -130,7 +134,7 @@ static void test_adversarial_dataset_47() {
                       << " expected=" << mc.expected_status << "/" << mc.expected_failure_kind
                       << " got=" << got_status << "/" << got_kind
                       << " msg=" << res.message << "\n";
-            assert(false);
+            KAGERO_TEST_REQUIRE(false);
         }
         ++passed;
     }
@@ -154,8 +158,8 @@ static void test_json_strictness_and_4step() {
             "dag": {"root": 0, "nodes": []}
         })";
         auto r = verify_certificate_json(j);
-        assert(r.status == VerificationStatus::INVALID);
-        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
     }
 
     // 2. Unknown format_version beats unknown fields & unsupported profile -> UNKNOWN(UNSUPPORTED_FORMAT_VERSION)
@@ -166,8 +170,8 @@ static void test_json_strictness_and_4step() {
             "ruleset": {"king_mode": "dual_king", "defender_hand_mode": "explicit"}
         })";
         auto r = verify_certificate_json(j);
-        assert(r.status == VerificationStatus::UNKNOWN);
-        assert(r.failure_kind == VerificationFailureKind::UNSUPPORTED_FORMAT_VERSION);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::UNSUPPORTED_FORMAT_VERSION);
     }
 
     // 3. Unknown DagNodeKind -> UNKNOWN(UNSUPPORTED_PROOF_RULE)
@@ -190,8 +194,8 @@ static void test_json_strictness_and_4step() {
             }
         })";
         auto r = verify_certificate_json(j);
-        assert(r.status == VerificationStatus::UNKNOWN);
-        assert(r.failure_kind == VerificationFailureKind::UNSUPPORTED_PROOF_RULE);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::UNSUPPORTED_PROOF_RULE);
     }
 
     // 4. core.v1 rejects dual_king -> UNKNOWN(UNSUPPORTED_PROFILE)
@@ -209,8 +213,8 @@ static void test_json_strictness_and_4step() {
             "dag": {"root": 0, "nodes": [{"id": 0, "kind": "mated", "path_dependent": false, "edges": []}]}
         })";
         auto r = verify_certificate_json(j, VerifyBudget{}, ProfileScope::CORE_V1);
-        assert(r.status == VerificationStatus::UNKNOWN);
-        assert(r.failure_kind == VerificationFailureKind::UNSUPPORTED_PROFILE);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::UNSUPPORTED_PROFILE);
     }
 }
 
@@ -233,19 +237,19 @@ static void test_contract_a_vs_b_and_thm_dag_01() {
     // Then White 1b1a escapes check! P_0 = 7sk/9/7PP/9/9/9/9/9/9 b R2G 1, which is BASE-02!
     ProofCertificate cert;
     auto pres = parse_certificate_json(read_file_str("docs/phase2_adversarial_dataset/cases/BASE-02_upper_bound_3ply.json"), cert);
-    assert(pres.status == VerificationStatus::VALID);
+    KAGERO_TEST_REQUIRE(pres.status == VerificationStatus::VALID);
 
     cert.header.initial_sfen = "7s1/8k/7PP/9/9/9/9/9/9 w R2G 1";
     cert.header.initial_history_moves = {"1b1a"};
     cert.header.claim_scope = ClaimScope::CONDITIONAL_ON_INITIAL_HISTORY;
     auto res = IndependentVerifier::verify(cert);
-    assert(res.status == VerificationStatus::VALID);
+    KAGERO_TEST_REQUIRE(res.status == VerificationStatus::VALID);
 
     // Mutant 1: tamper edge move in BASE-02 -> INVALID
     ProofCertificate mut = cert;
     mut.dag.nodes[0].edges[0].move = "G*2b";
     auto mres = IndependentVerifier::verify(mut);
-    assert(mres.status == VerificationStatus::INVALID);
+    KAGERO_TEST_REQUIRE(mres.status == VerificationStatus::INVALID);
 }
 
 static void test_thm_dag_01_and_contract_a() {
@@ -253,16 +257,16 @@ static void test_thm_dag_01_and_contract_a() {
     std::string adv05a_json = read_file_str("docs/phase2_adversarial_dataset/cases/ADV-05A_mate_history_revisit_shared.json");
     ProofCertificate c;
     auto pr = parse_certificate_json(adv05a_json, c);
-    assert(pr.status == VerificationStatus::VALID);
+    KAGERO_TEST_REQUIRE(pr.status == VerificationStatus::VALID);
 
     auto rb = IndependentVerifier::verify(c);
-    assert(rb.status == VerificationStatus::INVALID);
-    assert(rb.failure_kind == VerificationFailureKind::HISTORY_REVISIT);
+    KAGERO_TEST_REQUIRE(rb.status == VerificationStatus::INVALID);
+    KAGERO_TEST_REQUIRE(rb.failure_kind == VerificationFailureKind::HISTORY_REVISIT);
 
     // ContractA (with empty initial_history_moves) excludes Q_0 from Rec_A -> VALID if only Q_0 is revisited
     c.header.ruleset.history_contract = HistoryContract::CONTRACT_A;
     auto ra = IndependentVerifier::verify(c);
-    assert(ra.status == VerificationStatus::VALID);
+    KAGERO_TEST_REQUIRE(ra.status == VerificationStatus::VALID);
 }
 
 static void test_normalization_and_mutants() {
@@ -273,12 +277,12 @@ static void test_normalization_and_mutants() {
     k.black_hand[0] = 7;
     k.white_hand[0] = 5;
     k.black_hand[8] = 3;
-    assert(!k.is_normalized());
+    KAGERO_TEST_REQUIRE(!k.is_normalized());
     k.normalize_unused_slots();
-    assert(k.is_normalized());
+    KAGERO_TEST_REQUIRE(k.is_normalized());
     ExactBoardKey k2 = k;
     k2.normalize_unused_slots();
-    assert(k == k2);
+    KAGERO_TEST_REQUIRE(k == k2);
 
     // Determinism across repeated runs on BASE-01..04
     const char* base_files[] = {
@@ -291,13 +295,13 @@ static void test_normalization_and_mutants() {
         std::string j = read_file_str(f);
         auto r1 = verify_certificate_json(j);
         auto r2 = verify_certificate_json(j);
-        assert(r1.status == VerificationStatus::VALID);
-        assert(r1.status == r2.status);
-        assert(r1.failure_kind == r2.failure_kind);
-        assert(r1.verified_nodes == r2.verified_nodes);
-        assert(r1.verified_edges == r2.verified_edges);
-        assert(r1.proven_lower_bound == r2.proven_lower_bound);
-        assert(r1.proven_upper_bound == r2.proven_upper_bound);
+        KAGERO_TEST_REQUIRE(r1.status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(r1.status == r2.status);
+        KAGERO_TEST_REQUIRE(r1.failure_kind == r2.failure_kind);
+        KAGERO_TEST_REQUIRE(r1.verified_nodes == r2.verified_nodes);
+        KAGERO_TEST_REQUIRE(r1.verified_edges == r2.verified_edges);
+        KAGERO_TEST_REQUIRE(r1.proven_lower_bound == r2.proven_lower_bound);
+        KAGERO_TEST_REQUIRE(r1.proven_upper_bound == r2.proven_upper_bound);
     }
 
     // Mutant 2: remove 1 evasion from BASE-02 DEFEND_AND -> MISSING_BRANCH
@@ -305,7 +309,7 @@ static void test_normalization_and_mutants() {
         ProofCertificate c;
         const auto pr = parse_certificate_json(read_file_str(base_files[1]), c);
         if (pr.status != VerificationStatus::VALID) std::abort();
-        assert(pr.status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(pr.status == VerificationStatus::VALID);
         bool mutated = false;
         for (auto& n : c.dag.nodes) {
             if (n.kind == DagNodeKind::DEFEND_AND && !n.edges.empty()) {
@@ -315,10 +319,10 @@ static void test_normalization_and_mutants() {
             }
         }
         if (!mutated) std::abort();
-        assert(mutated);
+        KAGERO_TEST_REQUIRE(mutated);
         auto r = IndependentVerifier::verify(c);
-        assert(r.status == VerificationStatus::INVALID);
-        assert(r.failure_kind == VerificationFailureKind::MISSING_BRANCH);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::MISSING_BRANCH);
     }
 
     // Mutant 3: duplicate 1 check in BASE-03 ATTACK_ALL -> EXTRA_OR_DUPLICATE_BRANCH
@@ -326,19 +330,25 @@ static void test_normalization_and_mutants() {
         ProofCertificate c;
         const auto pr = parse_certificate_json(read_file_str(base_files[2]), c);
         if (pr.status != VerificationStatus::VALID) std::abort();
-        assert(pr.status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(pr.status == VerificationStatus::VALID);
         c.dag.nodes[0].edges.push_back(c.dag.nodes[0].edges[0]);
         auto r = IndependentVerifier::verify(c);
-        assert(r.status == VerificationStatus::INVALID);
-        assert(r.failure_kind == VerificationFailureKind::EXTRA_OR_DUPLICATE_BRANCH);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::EXTRA_OR_DUPLICATE_BRANCH);
     }
 }
 
 static std::vector<std::string> run_oracle_list_moves(const std::string& sfen) {
     const char* env_oracle = std::getenv("KAGERO_ORACLE_BIN");
-    const std::string oracle_bin = (env_oracle && env_oracle[0] != '\0')
-        ? std::string(env_oracle)
-        : std::string("/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle");
+    if (!env_oracle || env_oracle[0] == '\0') {
+        std::cerr << "Error: KAGERO_ORACLE_BIN is not set (host path fallback removed for isolated reproducibility)\n";
+        std::exit(1);
+    }
+    const std::string oracle_bin(env_oracle);
+    if (access(oracle_bin.c_str(), X_OK) != 0) {
+        std::cerr << "Error: KAGERO_ORACLE_BIN is not executable: " << oracle_bin << "\n";
+        std::exit(1);
+    }
     int pipefd[2] = {-1, -1};
     if (pipe(pipefd) != 0) {
         std::perror("pipe");
@@ -439,7 +449,7 @@ static void test_oracle_differential_moves() {
         r.uchifuzume = UchifuzumeMode::FORBIDDEN;
         auto sres = parse_sfen_checked(tc.sfen, r, Color::BLACK,
                                        ProfileScope::KAGERO_INTERNAL, tc.is_atk ? Color::BLACK : Color::WHITE);
-        assert(sres.status.status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(sres.status.status == VerificationStatus::VALID);
 
         std::vector<rules::UsiMove> got_mvs = tc.is_atk
             ? rules::generate_legal_checks(sres.key, r)
@@ -453,14 +463,14 @@ static void test_oracle_differential_moves() {
         if (got != exp) {
             std::cerr << "ORACLE DIFF FAIL sfen=" << tc.sfen
                       << " got=" << got.size() << " exp=" << exp.size() << "\n";
-            assert(false);
+            KAGERO_TEST_REQUIRE(false);
         }
     }
     std::cout << "oracle_differential_moves: 10/10 PASSED\n";
 }
 
 static void test_native_direct_10() {
-    std::string base = "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/native_direct/";
+    std::string base;
     if (const char* env_native = std::getenv("KAGERO_NATIVE_DIRECT_DIR"); env_native && env_native[0] != '\0') {
         base = env_native;
         if (base.back() != '/') base.push_back('/');
@@ -468,9 +478,12 @@ static void test_native_direct_10() {
         base = env_adv;
         if (base.back() != '/') base.push_back('/');
         base += "docs/phase2_adversarial_dataset/native_direct/";
+    } else {
+        std::cerr << "Error: KAGERO_NATIVE_DIRECT_DIR or KAGERO_ADV_DIR must be set (host path fallback removed)\n";
+        std::exit(1);
     }
     auto cases = load_manifest(base + "native_manifest.json");
-    assert(cases.size() == 10);
+    KAGERO_TEST_REQUIRE(cases.size() == 10);
     int passed = 0;
     for (const auto& mc : cases) {
         std::string json = read_file_str(base + mc.file);
@@ -482,7 +495,7 @@ static void test_native_direct_10() {
                       << " expected=" << mc.expected_status << "/" << mc.expected_failure_kind
                       << " got=" << got_status << "/" << got_kind
                       << " msg=" << res.message << "\n";
-            assert(false);
+            KAGERO_TEST_REQUIRE(false);
         }
         ++passed;
     }
@@ -496,8 +509,8 @@ static void test_json_resource_limits() {
         VerifyBudget b;
         b.max_verify_bytes = 64;
         auto r = verify_certificate_json(base_json, b);
-        assert(r.status == VerificationStatus::UNKNOWN);
-        assert(r.failure_kind == VerificationFailureKind::VERIFY_MEMORY_LIMIT);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::VERIFY_MEMORY_LIMIT);
     }
     // 2. Huge generated JSON (> 2 MiB) with 1 MiB budget -> UNKNOWN(VERIFY_MEMORY_LIMIT)
     {
@@ -507,8 +520,8 @@ static void test_json_resource_limits() {
         huge.append(2ULL * 1024ULL * 1024ULL, 'a');
         huge += "\"}";
         auto r = verify_certificate_json(huge, b);
-        assert(r.status == VerificationStatus::UNKNOWN);
-        assert(r.failure_kind == VerificationFailureKind::VERIFY_MEMORY_LIMIT);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::VERIFY_MEMORY_LIMIT);
     }
     // 3. Deep nesting (> MAX_DEPTH=64) -> INVALID(MALFORMED_HEADER_OR_SFEN)
     {
@@ -516,8 +529,8 @@ static void test_json_resource_limits() {
         for (int i = 0; i < 80; ++i) deep.push_back('[');
         for (int i = 0; i < 80; ++i) deep.push_back(']');
         auto r = verify_certificate_json(deep);
-        assert(r.status == VerificationStatus::INVALID);
-        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
     }
     // 4. external_stop at JSON entry -> UNKNOWN(VERIFY_EXTERNAL_STOP)
     {
@@ -525,16 +538,16 @@ static void test_json_resource_limits() {
         VerifyBudget b;
         b.external_stop = &stop;
         auto r = verify_certificate_json(base_json, b);
-        assert(r.status == VerificationStatus::UNKNOWN);
-        assert(r.failure_kind == VerificationFailureKind::VERIFY_EXTERNAL_STOP);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::VERIFY_EXTERNAL_STOP);
     }
     // 5. force_deadline_expired at JSON entry -> UNKNOWN(VERIFY_TIME_LIMIT)
     {
         VerifyBudget b;
         b.force_deadline_expired = true;
         auto r = verify_certificate_json(base_json, b);
-        assert(r.status == VerificationStatus::UNKNOWN);
-        assert(r.failure_kind == VerificationFailureKind::VERIFY_TIME_LIMIT);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::VERIFY_TIME_LIMIT);
     }
     // 6. ADV-11I negative bound_plies -> INVALID(MALFORMED_HEADER_OR_SFEN)
     {
@@ -551,8 +564,8 @@ static void test_json_resource_limits() {
             "dag": {"root": 0, "nodes": [{"id": 0, "kind": "bound_exhausted", "path_dependent": false, "edges": []}]}
         })";
         auto r = verify_certificate_json(j);
-        assert(r.status == VerificationStatus::INVALID);
-        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
     }
     // 7. ADV-11G duplicate node ID -> INVALID(MALFORMED_HEADER_OR_SFEN)
     {
@@ -572,8 +585,8 @@ static void test_json_resource_limits() {
             ]}
         })";
         auto r = verify_certificate_json(j);
-        assert(r.status == VerificationStatus::INVALID);
-        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
     }
     // 8. 2B-01 Option A: value_lower_bound omitting path_dependent -> INVALID(MALFORMED_HEADER_OR_SFEN)
     {
@@ -590,8 +603,8 @@ static void test_json_resource_limits() {
             "dag": {"root": 0, "nodes": [{"id": 0, "kind": "bound_exhausted", "edges": []}]}
         })";
         auto r = verify_certificate_json(j);
-        assert(r.status == VerificationStatus::INVALID);
-        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
     }
     std::cout << "json_resource_limits: 5/5 PASSED\n";
 }
@@ -606,5 +619,6 @@ int main() {
     test_normalization_and_mutants();
     test_oracle_differential_moves();
     std::cout << "test_phase2b: ALL PASSED\n";
+    kagero_test::print_summary("test_phase2b");
     return 0;
 }

@@ -6,12 +6,15 @@
 #include "proof/extractor_mate.hpp"
 #include "proof/verifier.hpp"
 
+#include "test_assert.hpp"
 #include <atomic>
-#include <cassert>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 using namespace kagero::proof;
@@ -22,6 +25,7 @@ int g_pass = 0;
 int g_fail = 0;
 
 void check(bool cond, const char* name) {
+    kagero_test::record_check(cond);
     if (cond) {
         ++g_pass;
     } else {
@@ -295,12 +299,18 @@ void test_unsupported_cert_kinds_rejected() {
 
 // Test 9: KT vs Independent Oracle comparable-region consistency check
 void test_oracle_comparable_region_consistency() {
-    const char* oracle_bin = "/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle";
-    FILE* probe = std::fopen(oracle_bin, "rb");
-    if (!probe) {
+    const char* env_oracle = std::getenv("KAGERO_ORACLE_BIN");
+    if (!env_oracle || env_oracle[0] == '\0') {
+        std::cerr << "Error: KAGERO_ORACLE_BIN is not set (host path fallback removed)\n";
+        check(false, "oracle_bin_env_configured");
         return;
     }
-    std::fclose(probe);
+    const std::string oracle_bin(env_oracle);
+    if (access(oracle_bin.c_str(), X_OK) != 0) {
+        std::cerr << "Error: KAGERO_ORACLE_BIN is not executable: " << oracle_bin << "\n";
+        check(false, "oracle_bin_executable");
+        return;
+    }
 
     struct Case { const char* sfen; uint32_t expected_plies; };
     const Case cases[] = {
@@ -313,21 +323,55 @@ void test_oracle_comparable_region_consistency() {
         check(cres.status == VerificationStatus::VALID, "oracle_interop_cert_valid");
         check(cres.certified_root_value == tc.expected_plies, "oracle_interop_kt_plies");
 
-        std::string cmd = std::string(oracle_bin) + " --sfen \"" + tc.sfen + "\" --max-plies 3";
-        FILE* pipe = popen(cmd.c_str(), "r");
-        check(pipe != nullptr, "oracle_interop_popen");
-        if (pipe) {
-            std::string out;
-            char buf[512];
-            while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
-                out += buf;
-            }
-            int rc = pclose(pipe);
-            check(rc == 0, "oracle_interop_exit0");
-            check(out.find("\"verdict\":\"MATE\"") != std::string::npos, "oracle_interop_verdict_mate");
-            check(out.find("\"plies\":" + std::to_string(tc.expected_plies)) != std::string::npos,
-                  "oracle_interop_plies_match");
+        int pipefd[2] = {-1, -1};
+        const bool pipe_ok = (pipe(pipefd) == 0);
+        check(pipe_ok, "oracle_interop_pipe");
+        if (!pipe_ok) continue;
+
+        pid_t pid = fork();
+        check(pid >= 0, "oracle_interop_fork");
+        if (pid < 0) {
+            close(pipefd[0]);
+            close(pipefd[1]);
+            continue;
         }
+        if (pid == 0) {
+            close(pipefd[0]);
+            if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(126);
+            close(pipefd[1]);
+            std::string a0 = oracle_bin;
+            std::string a1 = "--sfen";
+            std::string a2 = tc.sfen;
+            std::string a3 = "--max-plies";
+            std::string a4 = "3";
+            char* argv[] = {a0.data(), a1.data(), a2.data(), a3.data(), a4.data(), nullptr};
+            execv(oracle_bin.c_str(), argv);
+            _exit(127);
+        }
+        close(pipefd[1]);
+        std::string out;
+        char buf[512];
+        for (;;) {
+            ssize_t n = read(pipefd[0], buf, sizeof(buf));
+            if (n > 0) {
+                out.append(buf, static_cast<size_t>(n));
+            } else if (n == 0) {
+                break;
+            } else if (errno != EINTR) {
+                break;
+            }
+        }
+        close(pipefd[0]);
+        int status = 0;
+        pid_t w = -1;
+        do {
+            w = waitpid(pid, &status, 0);
+        } while (w < 0 && errno == EINTR);
+        const bool exited_ok = (w == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        check(exited_ok, "oracle_interop_exit0");
+        check(out.find("\"verdict\":\"MATE\"") != std::string::npos, "oracle_interop_verdict_mate");
+        check(out.find("\"plies\":" + std::to_string(tc.expected_plies)) != std::string::npos,
+              "oracle_interop_plies_match");
     }
 }
 
@@ -345,5 +389,6 @@ int main() {
     test_oracle_comparable_region_consistency();
 
     std::cout << "test_phase2f: PASS=" << g_pass << " FAIL=" << g_fail << "\n";
+    kagero_test::print_summary("test_phase2f", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

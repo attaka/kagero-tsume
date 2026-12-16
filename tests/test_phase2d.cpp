@@ -3,7 +3,7 @@
 #undef main
 
 #include <atomic>
-#include <cassert>
+#include "test_assert.hpp"
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -20,6 +20,7 @@ int g_pass = 0;
 int g_fail = 0;
 
 void check(bool cond, const std::string& name, const std::string& detail = "") {
+    kagero_test::record_check(cond);
     if (cond) {
         ++g_pass;
         std::cout << "[PASS] " << name;
@@ -83,7 +84,7 @@ int main() {
             bad.dag.nodes.clear();
 
             auto parsed = parse_sfen_checked(sfen_1ply, Ruleset::core_v1(), proof::Color::BLACK);
-            assert(parsed.status.status == VerificationStatus::VALID);
+            KAGERO_TEST_REQUIRE(parsed.status.status == VerificationStatus::VALID);
             auto checks = rules::generate_legal_checks(parsed.key, Ruleset::core_v1());
 
             DagNode n_root{};
@@ -126,7 +127,8 @@ int main() {
         DfPnSolver solver(1u << 16);
         for (const auto& tc : cases) {
             Position pos;
-            assert(pos.parse_sfen(tc.sfen));
+            const bool sfen_ok = pos.parse_sfen(tc.sfen);
+            KAGERO_TEST_REQUIRE(sfen_ok);
             SolverConfig cfg;
             cfg.find_shortest = true;
             cfg.verify_proof = true;
@@ -167,7 +169,8 @@ int main() {
     {
         const char* sfen_3 = "7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1";
         Position pos;
-        assert(pos.parse_sfen(sfen_3));
+        const bool sfen3_ok = pos.parse_sfen(sfen_3);
+        KAGERO_TEST_REQUIRE(sfen3_ok);
         DfPnSolver solver(1u << 15);
 
         SolverConfig cfg_ub3;
@@ -235,14 +238,14 @@ int main() {
         req.attacker = proof::Color::BLACK;
         req.bound_plies = 2;
         auto ext = LowerBoundDagExtractor::extract(req);
-        assert(ext.status == ExtractionStatus::EXTRACTED && ext.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext.status == ExtractionStatus::EXTRACTED && ext.cert.has_value());
         const ProofCertificate base = *ext.cert;
 
         // 4a. Missing attacker check in ATTACK_ALL
         {
             ProofCertificate m = base;
             auto& root = m.dag.nodes[m.dag.root];
-            assert(root.kind == DagNodeKind::ATTACK_ALL && root.edges.size() >= 2);
+            KAGERO_TEST_REQUIRE(root.kind == DagNodeKind::ATTACK_ALL && root.edges.size() >= 2);
             root.edges.pop_back();
             auto vr = IndependentVerifier::verify(m, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
             check(vr.status == VerificationStatus::INVALID &&
@@ -261,7 +264,7 @@ int main() {
                     break;
                 }
             }
-            assert(mutated);
+            KAGERO_TEST_REQUIRE(mutated);
             auto vr = IndependentVerifier::verify(m, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
             check(vr.status == VerificationStatus::INVALID &&
                   vr.failure_kind == VerificationFailureKind::ILLEGAL_MOVE,
@@ -280,7 +283,7 @@ int main() {
                     break;
                 }
             }
-            assert(mutated);
+            KAGERO_TEST_REQUIRE(mutated);
             auto vr = IndependentVerifier::verify(m, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
             check(vr.status == VerificationStatus::INVALID,
                   "Mutant_fake_REPETITION_rejected",
@@ -343,7 +346,7 @@ int main() {
                     break;
                 }
             }
-            assert(mutated);
+            KAGERO_TEST_REQUIRE(mutated);
             auto vr_pd = IndependentVerifier::verify(m, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
             check(vr_pd.status == VerificationStatus::INVALID &&
                   vr_pd.failure_kind == VerificationFailureKind::PATH_DEPENDENT_SHARING,
@@ -357,7 +360,8 @@ int main() {
         const char* sfen_3 = "7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1";
         const char* sfen_1 = "7lk/9/8G/9/9/9/9/9/9 b G 1";
         Position p3;
-        assert(p3.parse_sfen(sfen_3));
+        const bool p3_sfen_ok = p3.parse_sfen(sfen_3);
+        KAGERO_TEST_REQUIRE(p3_sfen_ok);
         DfPnSolver solver(1u << 15);
         SolverConfig cfg;
         cfg.find_shortest = true;
@@ -373,7 +377,7 @@ int main() {
         req_lb1.bound_plies = 0;
         auto ext_lb1 = LowerBoundDagExtractor::extract(req_lb1);
 
-        assert(r_ub3.proof_cert.has_value() && ext_lb1.cert.has_value());
+        KAGERO_TEST_REQUIRE(r_ub3.proof_cert.has_value() && ext_lb1.cert.has_value());
         auto cross_pos = ShortestProofIntegrator::integrate(*r_ub3.proof_cert, *ext_lb1.cert);
         check(cross_pos.status == ShortestProofStatus::UNDETERMINED_VERIFICATION_FAILED,
               "Cross_position_composition_rejected");
@@ -384,7 +388,7 @@ int main() {
         req_lb3.attacker = proof::Color::BLACK;
         req_lb3.bound_plies = 2;
         auto ext_lb3 = LowerBoundDagExtractor::extract(req_lb3);
-        assert(ext_lb3.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_lb3.cert.has_value());
 
         ProofCertificate lb_diff_hist = *ext_lb3.cert;
         lb_diff_hist.header.initial_history_moves.push_back("1a1b");
@@ -423,9 +427,9 @@ int main() {
         LowerBoundExtractionRequest req_ok = req_ovf;
         req_ok.bound_plies = 2;
         auto ext_ok = LowerBoundDagExtractor::extract(req_ok);
-        assert(ext_ok.status == ExtractionStatus::EXTRACTED && ext_ok.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_ok.status == ExtractionStatus::EXTRACTED && ext_ok.cert.has_value());
         auto js_opt = ProofStore::certificate_to_json(*ext_ok.cert);
-        assert(js_opt.has_value());
+        KAGERO_TEST_REQUIRE(js_opt.has_value());
         std::string js = *js_opt;
         auto vr_js = verify_certificate_json(js, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
         check(vr_js.status == VerificationStatus::VALID && vr_js.proven_lower_bound.value() == 2,
@@ -434,7 +438,7 @@ int main() {
         std::string bad_js = js;
         auto pos_bp = bad_js.find("\"bound_plies\": 2");
         if (pos_bp == std::string::npos) pos_bp = bad_js.find("\"bound_plies\":2");
-        assert(pos_bp != std::string::npos);
+        KAGERO_TEST_REQUIRE(pos_bp != std::string::npos);
         bad_js.replace(pos_bp, 16, "\"bound_plies\":4294967295");
         auto vr_bad_js = verify_certificate_json(bad_js, VerifyBudget{}, ProfileScope::KAGERO_INTERNAL);
         check(vr_bad_js.status != VerificationStatus::VALID,
@@ -445,7 +449,8 @@ int main() {
     {
         const char* sfen_3 = "7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1";
         Position pos;
-        assert(pos.parse_sfen(sfen_3));
+        const bool sfen3_ok = pos.parse_sfen(sfen_3);
+        KAGERO_TEST_REQUIRE(sfen3_ok);
         DfPnSolver solver(1u << 15);
 
         {
@@ -514,7 +519,8 @@ int main() {
         DfPnSolver par_solver(1u << 15);
         for (const char* s : sfens) {
             Position pos;
-            assert(pos.parse_sfen(s));
+            const bool par_sfen_ok = pos.parse_sfen(s);
+            KAGERO_TEST_REQUIRE(par_sfen_ok);
             for (int nt : threads) {
                 SolverConfig cfg;
                 cfg.num_threads = nt;
@@ -590,7 +596,7 @@ int main() {
         req_ub3.attacker = proof::Color::BLACK;
         req_ub3.bound_plies = 3;
         auto ext_ub3 = MateDagExtractor::extract(req_ub3);
-        assert(ext_ub3.status == ExtractionStatus::EXTRACTED && ext_ub3.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_ub3.status == ExtractionStatus::EXTRACTED && ext_ub3.cert.has_value());
 
         auto make_lb = [&](uint32_t b) {
             LowerBoundExtractionRequest r;
@@ -603,9 +609,9 @@ int main() {
         auto ext_lb0 = make_lb(0);
         auto ext_lb1 = make_lb(1);
         auto ext_lb2 = make_lb(2);
-        assert(ext_lb0.status == ExtractionStatus::EXTRACTED && ext_lb0.cert.has_value());
-        assert(ext_lb1.status == ExtractionStatus::EXTRACTED && ext_lb1.cert.has_value());
-        assert(ext_lb2.status == ExtractionStatus::EXTRACTED && ext_lb2.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_lb0.status == ExtractionStatus::EXTRACTED && ext_lb0.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_lb1.status == ExtractionStatus::EXTRACTED && ext_lb1.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_lb2.status == ExtractionStatus::EXTRACTED && ext_lb2.cert.has_value());
 
         auto d01 = ShortestProofIntegrator::integrate(*ext_ub3.cert, *ext_lb1.cert);
         auto d02 = ShortestProofIntegrator::integrate(*ext_ub3.cert, *ext_lb2.cert);
@@ -624,7 +630,7 @@ int main() {
         req_1lb0.attacker = proof::Color::BLACK;
         req_1lb0.bound_plies = 0;
         auto ext_1lb0 = LowerBoundDagExtractor::extract(req_1lb0);
-        assert(ext_ub1.cert.has_value() && ext_1lb0.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_ub1.cert.has_value() && ext_1lb0.cert.has_value());
         auto d04 = ShortestProofIntegrator::integrate(*ext_ub1.cert, *ext_1lb0.cert);
 
         check(d01.status == ShortestProofStatus::SHORTEST_CERTIFIED && d01.certified_shortest_plies == 3,
@@ -642,7 +648,7 @@ int main() {
         req_nm.initial_sfen = "7kl/9/7G1/9/9/9/9/9/9 b P 1";
         req_nm.attacker = proof::Color::BLACK;
         auto ext_nm = NoMateDagExtractor::extract(req_nm);
-        assert(ext_nm.status == ExtractionStatus::EXTRACTED && ext_nm.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_nm.status == ExtractionStatus::EXTRACTED && ext_nm.cert.has_value());
         auto nm_only = ShortestProofIntegrator::integrate(std::nullopt, ext_nm.cert);
         check(nm_only.status == ShortestProofStatus::LB_ONLY &&
               nm_only.lb_verification.status == VerificationStatus::VALID &&
@@ -701,7 +707,7 @@ int main() {
         req_mate3.kind = CertificateKind::MATE;
         req_mate3.bound_plies = std::nullopt;
         auto ext_mate3 = MateDagExtractor::extract(req_mate3);
-        assert(ext_mate3.status == ExtractionStatus::EXTRACTED && ext_mate3.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_mate3.status == ExtractionStatus::EXTRACTED && ext_mate3.cert.has_value());
         auto mc07 = ShortestProofIntegrator::integrate(*ext_mate3.cert, *ext_lb2.cert);
         check(mc07.status == ShortestProofStatus::SHORTEST_CERTIFIED &&
               mc07.certified_shortest_plies == 3u,
@@ -719,7 +725,7 @@ int main() {
         req_open.attacker = proof::Color::BLACK;
         req_open.bound_plies = 2;
         auto ext_open = LowerBoundDagExtractor::extract(req_open);
-        assert(ext_open.status == ExtractionStatus::EXTRACTED && ext_open.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_open.status == ExtractionStatus::EXTRACTED && ext_open.cert.has_value());
         auto mc09 = ShortestProofIntegrator::integrate(std::nullopt, ext_open.cert);
         check(mc09.status == ShortestProofStatus::LB_ONLY &&
               mc09.lb_verification.status == VerificationStatus::VALID &&
@@ -751,5 +757,6 @@ int main() {
     }
 
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";
+    kagero_test::print_summary("test_phase2d", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

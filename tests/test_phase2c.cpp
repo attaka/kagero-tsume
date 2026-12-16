@@ -3,7 +3,7 @@
 #undef main
 
 #include <atomic>
-#include <cassert>
+#include "test_assert.hpp"
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -20,6 +20,7 @@ int g_pass = 0;
 int g_fail = 0;
 
 void check(bool cond, const std::string& name, const std::string& detail = "") {
+    kagero_test::record_check(cond);
     if (cond) {
         ++g_pass;
         std::cout << "[PASS] " << name;
@@ -63,7 +64,8 @@ int main() {
         for (size_t i = 0; i < 4; ++i) {
             const auto& tc = cases[i];
             Position pos;
-            assert(pos.parse_sfen(tc.sfen));
+            const bool sfen_ok = pos.parse_sfen(tc.sfen);
+            KAGERO_TEST_REQUIRE(sfen_ok);
             DfPnSolver solver;
             SolverConfig cfg;
             cfg.find_shortest = true;
@@ -97,7 +99,8 @@ int main() {
         // VALUE_UPPER_BOUND E2E (valid bound & too-tight bound)
         {
             Position pos;
-            assert(pos.parse_sfen("7lk/7n1/7R1/6B2/9/9/9/9/9 b - 1"));
+            const bool ub_sfen_ok = pos.parse_sfen("7lk/7n1/7R1/6B2/9/9/9/9/9 b - 1");
+            KAGERO_TEST_REQUIRE(ub_sfen_ok);
             DfPnSolver solver;
             SolverConfig cfg;
             cfg.find_shortest = true;
@@ -129,11 +132,11 @@ int main() {
     // 2. Stage 2D / 2E boundary isolation (NO_MATE & VALUE_LOWER_BOUND)
     {
         Position pos_nomate;
-        assert(pos_nomate.parse_sfen("7lk/7n1/6R2/6B2/9/9/9/9/9 b - 1")); // Wait: check actual no-mate sfen
-        // Use known no-mate sfen from self-test:
-        assert(pos_nomate.parse_sfen("7lk/7n1/6R2/6B2/9/9/9/9/9 b - 1") || true);
+        const bool nomate_probe_ok = pos_nomate.parse_sfen("7lk/7n1/6R2/6B2/9/9/9/9/9 b - 1");
+        KAGERO_TEST_REQUIRE(nomate_probe_ok);
         Position p_nm;
-        assert(p_nm.parse_sfen("8k/9/7P1/9/9/9/9/9/9 b - 1"));
+        const bool pnm_sfen_ok = p_nm.parse_sfen("8k/9/7P1/9/9/9/9/9/9 b - 1");
+        KAGERO_TEST_REQUIRE(pnm_sfen_ok);
         DfPnSolver solver;
         SolverConfig cfg;
         cfg.generate_proof_cert = true;
@@ -159,8 +162,10 @@ int main() {
         // Prove with smaller hand (G), then solve with larger hand (RG) reusing TT:
         // must reconstruct exact-state acyclic DAG for RG without REPETITION or STATE_MISMATCH.
         Position p_small, p_large;
-        assert(p_small.parse_sfen("7lk/7n1/7R1/6B2/9/9/9/9/9 b - 1"));
-        assert(p_large.parse_sfen("7lk/7n1/7R1/6B2/9/9/9/9/9 b G 1"));
+        const bool p_small_ok = p_small.parse_sfen("7lk/7n1/7R1/6B2/9/9/9/9/9 b - 1");
+        const bool p_large_ok = p_large.parse_sfen("7lk/7n1/7R1/6B2/9/9/9/9/9 b G 1");
+        KAGERO_TEST_REQUIRE(p_small_ok);
+        KAGERO_TEST_REQUIRE(p_large_ok);
         DfPnSolver solver;
         SolverConfig cfg;
         cfg.verify_proof = true;
@@ -236,7 +241,8 @@ int main() {
         DfPnSolver par_solver(1u << 15);
         for (const auto& pc : par_cases) {
             Position pos;
-            assert(pos.parse_sfen(pc.sfen));
+            const bool par_sfen_ok = pos.parse_sfen(pc.sfen);
+            KAGERO_TEST_REQUIRE(par_sfen_ok);
             for (int nt : threads) {
                 SolverConfig cfg;
                 cfg.num_threads = nt;
@@ -259,7 +265,8 @@ int main() {
         // T42 100 consecutive runs (alternating 1T and 4T with external_stop)
         bool t42_ok = true;
         Position pos_t42;
-        assert(pos_t42.parse_sfen("7nk/6pg1/5PPPP/9/9/9/9/9/9 b R2G 1"));
+        const bool t42_sfen_ok = pos_t42.parse_sfen("7nk/6pg1/5PPPP/9/9/9/9/9/9 b R2G 1");
+        KAGERO_TEST_REQUIRE(t42_sfen_ok);
         DfPnSolver t42_solver(1u << 15);
         for (int iter = 0; iter < 100; ++iter) {
             std::atomic<bool> stop_flag{true};
@@ -281,7 +288,8 @@ int main() {
     // 6. Aborts, VerifyBudget overruns, and ProofStore save failure
     {
         Position pos;
-        assert(pos.parse_sfen("7lk/7n1/7R1/6B2/9/9/9/9/9 b - 1"));
+        const bool adv_sfen_ok = pos.parse_sfen("7lk/7n1/7R1/6B2/9/9/9/9/9 b - 1");
+        KAGERO_TEST_REQUIRE(adv_sfen_ok);
         DfPnSolver solver;
 
         // force_deadline_expired
@@ -337,7 +345,7 @@ int main() {
         req_ok.initial_sfen = "7lk/9/8G/9/9/9/9/9/9 b G 1";
         req_ok.attacker = proof::Color::BLACK;
         auto ext_ok = MateDagExtractor::extract(req_ok);
-        assert(ext_ok.status == ExtractionStatus::EXTRACTED && ext_ok.cert.has_value());
+        KAGERO_TEST_REQUIRE(ext_ok.status == ExtractionStatus::EXTRACTED && ext_ok.cert.has_value());
 
         bool fmt_ok = true;
         {
@@ -402,5 +410,6 @@ int main() {
     }
 
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";
+    kagero_test::print_summary("test_phase2c", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

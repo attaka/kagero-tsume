@@ -2,7 +2,7 @@
 #include "../src/proof/sat_bound.hpp"
 #include "../src/proof/types.hpp"
 
-#include <cassert>
+#include "test_assert.hpp"
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -17,101 +17,101 @@ static_assert(!std::is_aggregate_v<SatBound>, "SatBound must not be an aggregate
 static void test_board_key() {
     ExactBoardKey a{};
     ExactBoardKey b{};
-    assert(a == b);
-    assert(a.is_normalized());
+    KAGERO_TEST_REQUIRE(a == b);
+    KAGERO_TEST_REQUIRE(a.is_normalized());
 
     // Hash equality invariance
     ExactBoardKeyHash hasher;
-    assert(hasher(a) == hasher(b));
+    KAGERO_TEST_REQUIRE(hasher(a) == hasher(b));
 
     // Unused hand slot 0 normalization
     a.set_hand_count(Color::BLACK, PieceType::KING, 1); // ignored for index 0
-    assert(a.is_normalized());
+    KAGERO_TEST_REQUIRE(a.is_normalized());
     a.black_hand[0] = 5;
-    assert(!a.is_normalized());
+    KAGERO_TEST_REQUIRE(!a.is_normalized());
     a.normalize_unused_slots();
-    assert(a.is_normalized());
+    KAGERO_TEST_REQUIRE(a.is_normalized());
 
     // Same 81-square board, different black hand -> distinct keys (ADV-04A / ADV-06C foundation)
     a.black_hand[static_cast<size_t>(PieceType::PAWN)] = 1;
     b.black_hand[static_cast<size_t>(PieceType::PAWN)] = 2;
-    assert(a != b);
+    KAGERO_TEST_REQUIRE(a != b);
 
     // Same 81-square board, different white hand -> distinct keys
     b.black_hand[static_cast<size_t>(PieceType::PAWN)] = 1;
     b.white_hand[static_cast<size_t>(PieceType::GOLD)] = 1;
-    assert(a != b);
+    KAGERO_TEST_REQUIRE(a != b);
 
     // Different turn -> distinct keys
     b.white_hand[static_cast<size_t>(PieceType::GOLD)] = 0;
     b.turn = Color::WHITE;
-    assert(a != b);
+    KAGERO_TEST_REQUIRE(a != b);
 
     // Hash map insertion and lookup
     std::unordered_map<ExactBoardKey, int, ExactBoardKeyHash> mp;
     mp[a] = 42;
     mp[b] = 99;
-    assert(mp.size() == 2);
-    assert(mp[a] == 42);
-    assert(mp[b] == 99);
+    KAGERO_TEST_REQUIRE(mp.size() == 2);
+    KAGERO_TEST_REQUIRE(mp[a] == 42);
+    KAGERO_TEST_REQUIRE(mp[b] == 99);
 }
 
 static void test_sat_bound() {
     constexpr uint32_t UMAX = std::numeric_limits<uint32_t>::max();
-    assert(!SatBound::finite(UMAX).has_value());
+    KAGERO_TEST_REQUIRE(!SatBound::finite(UMAX).has_value());
     auto max_f = SatBound::finite(SatBound::MAX_FINITE);
-    assert(max_f.has_value());
-    assert(*max_f == SatBound::max_finite());
-    assert(!max_f->is_infinite());
-    assert(max_f->value() == UMAX - 1u);
+    KAGERO_TEST_REQUIRE(max_f.has_value());
+    KAGERO_TEST_REQUIRE(*max_f == SatBound::max_finite());
+    KAGERO_TEST_REQUIRE(!max_f->is_infinite());
+    KAGERO_TEST_REQUIRE(max_f->value() == UMAX - 1u);
 
     // MAX_FINITE - 1 + 1 == MAX_FINITE without overflow
     auto near_max = SatBound::finite(SatBound::MAX_FINITE - 1u);
-    assert(near_max.has_value());
+    KAGERO_TEST_REQUIRE(near_max.has_value());
     auto plus_one = sat_add1(*near_max);
-    assert(!plus_one.overflow);
-    assert(plus_one.bound == SatBound::max_finite());
+    KAGERO_TEST_REQUIRE(!plus_one.overflow);
+    KAGERO_TEST_REQUIRE(plus_one.bound == SatBound::max_finite());
 
     auto inf = SatBound::infinite();
-    assert(inf.is_infinite());
+    KAGERO_TEST_REQUIRE(inf.is_infinite());
 
     // sat_add1 on MAX_FINITE must overflow and NEVER promote to Infinite (ADV-08D)
     auto ov = sat_add1(*max_f);
-    assert(ov.overflow);
-    assert(ov.bound == SatBound::max_finite());
+    KAGERO_TEST_REQUIRE(ov.overflow);
+    KAGERO_TEST_REQUIRE(ov.bound == SatBound::max_finite());
 
     // sat_add1 on Infinite stays Infinite without overflow
     auto inf_plus = sat_add1(inf);
-    assert(!inf_plus.overflow);
-    assert(inf_plus.bound.is_infinite());
+    KAGERO_TEST_REQUIRE(!inf_plus.overflow);
+    KAGERO_TEST_REQUIRE(inf_plus.bound.is_infinite());
 
     // Normal increment
     auto three = *SatBound::finite(3u);
     auto four = sat_add1(three);
-    assert(!four.overflow);
-    assert(four.bound == *SatBound::finite(4u));
+    KAGERO_TEST_REQUIRE(!four.overflow);
+    KAGERO_TEST_REQUIRE(four.bound == *SatBound::finite(4u));
 
     // Ordering: Finite < Infinite
-    assert(three < inf);
-    assert(sat_min(three, inf) == three);
-    assert(sat_max(three, inf) == inf);
-    assert(sat_min(three, four.bound) == three);
-    assert(sat_max(three, four.bound) == four.bound);
+    KAGERO_TEST_REQUIRE(three < inf);
+    KAGERO_TEST_REQUIRE(sat_min(three, inf) == three);
+    KAGERO_TEST_REQUIRE(sat_max(three, inf) == inf);
+    KAGERO_TEST_REQUIRE(sat_min(three, four.bound) == three);
+    KAGERO_TEST_REQUIRE(sat_max(three, four.bound) == four.bound);
 
     // BOUND_EXHAUSTED_LB == Finite(0) and d=0 / d+1 threshold consistency
-    assert(BOUND_EXHAUSTED_LB == SatBound::zero());
-    assert(meets_lower_bound(BOUND_EXHAUSTED_LB, 0u));
-    assert(!meets_lower_bound(BOUND_EXHAUSTED_LB, 1u));
-    assert(meets_lower_bound(inf, 100u));
-    assert(meets_lower_bound(inf, SatBound::MAX_FINITE));
-    assert(!meets_lower_bound(inf, UMAX)); // invalid required_bound_plies
-    assert(meets_lower_bound(four.bound, 4u));
-    assert(meets_lower_bound(four.bound, 3u));
-    assert(!meets_lower_bound(three, 4u));
+    KAGERO_TEST_REQUIRE(BOUND_EXHAUSTED_LB == SatBound::zero());
+    KAGERO_TEST_REQUIRE(meets_lower_bound(BOUND_EXHAUSTED_LB, 0u));
+    KAGERO_TEST_REQUIRE(!meets_lower_bound(BOUND_EXHAUSTED_LB, 1u));
+    KAGERO_TEST_REQUIRE(meets_lower_bound(inf, 100u));
+    KAGERO_TEST_REQUIRE(meets_lower_bound(inf, SatBound::MAX_FINITE));
+    KAGERO_TEST_REQUIRE(!meets_lower_bound(inf, UMAX)); // invalid required_bound_plies
+    KAGERO_TEST_REQUIRE(meets_lower_bound(four.bound, 4u));
+    KAGERO_TEST_REQUIRE(meets_lower_bound(four.bound, 3u));
+    KAGERO_TEST_REQUIRE(!meets_lower_bound(three, 4u));
 }
 
 static void test_failure_status_mapping() {
-    assert(failure_status(VerificationFailureKind::NONE) == VerificationStatus::VALID);
+    KAGERO_TEST_REQUIRE(failure_status(VerificationFailureKind::NONE) == VerificationStatus::VALID);
 
     const VerificationFailureKind invalids[] = {
         VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
@@ -129,7 +129,7 @@ static void test_failure_status_mapping() {
         VerificationFailureKind::FORBIDDEN_NODE_KIND
     };
     for (auto k : invalids) {
-        assert(failure_status(k) == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(failure_status(k) == VerificationStatus::INVALID);
     }
 
     const VerificationFailureKind unknowns[] = {
@@ -143,7 +143,7 @@ static void test_failure_status_mapping() {
         VerificationFailureKind::VERIFY_BOUND_OVERFLOW
     };
     for (auto k : unknowns) {
-        assert(failure_status(k) == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(failure_status(k) == VerificationStatus::UNKNOWN);
     }
 }
 
@@ -155,7 +155,7 @@ static void test_header_validation() {
         CertificateHeader h;
         h.initial_sfen = valid_sfen;
         auto r = validate_header_metadata(h, ProfileScope::CORE_V1);
-        assert(r.status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::VALID);
     }
 
     // Step 1 precedence: unknown format_version beats unsupported profile -> UNKNOWN(UNSUPPORTED_FORMAT_VERSION)
@@ -165,8 +165,8 @@ static void test_header_validation() {
         h.ruleset.defender_hand_mode = DefenderHandMode::EXPLICIT;
         h.initial_sfen = valid_sfen;
         auto r = validate_header_metadata(h, ProfileScope::CORE_V1);
-        assert(r.status == VerificationStatus::UNKNOWN);
-        assert(r.failure_kind == VerificationFailureKind::UNSUPPORTED_FORMAT_VERSION);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::UNSUPPORTED_FORMAT_VERSION);
     }
 
     // Step 2: explicit defender_hand_mode -> UNKNOWN(UNSUPPORTED_PROFILE)
@@ -175,8 +175,8 @@ static void test_header_validation() {
         h.ruleset.defender_hand_mode = DefenderHandMode::EXPLICIT;
         h.initial_sfen = valid_sfen;
         auto r = validate_header_metadata(h, ProfileScope::KAGERO_INTERNAL);
-        assert(r.status == VerificationStatus::UNKNOWN);
-        assert(r.failure_kind == VerificationFailureKind::UNSUPPORTED_PROFILE);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::UNSUPPORTED_PROFILE);
     }
 
     // core.v1 rejects dual_king and contract_a; kagero_internal accepts them
@@ -186,11 +186,11 @@ static void test_header_validation() {
         h.ruleset.history_contract = HistoryContract::CONTRACT_A;
         h.initial_sfen = valid_sfen;
         auto r1 = validate_header_metadata(h, ProfileScope::CORE_V1);
-        assert(r1.status == VerificationStatus::UNKNOWN);
-        assert(r1.failure_kind == VerificationFailureKind::UNSUPPORTED_PROFILE);
+        KAGERO_TEST_REQUIRE(r1.status == VerificationStatus::UNKNOWN);
+        KAGERO_TEST_REQUIRE(r1.failure_kind == VerificationFailureKind::UNSUPPORTED_PROFILE);
 
         auto r2 = validate_header_metadata(h, ProfileScope::KAGERO_INTERNAL);
-        assert(r2.status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(r2.status == VerificationStatus::VALID);
     }
 
     // value_upper_bound bound_plies: odd 1 <= U <= UINT32_MAX - 2 (ADV-08B / ADV-08E)
@@ -201,24 +201,24 @@ static void test_header_validation() {
         h.initial_sfen = valid_sfen;
 
         h.bound_plies = 3u;
-        assert(validate_header_metadata(h).status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(validate_header_metadata(h).status == VerificationStatus::VALID);
 
         h.bound_plies = std::numeric_limits<uint32_t>::max() - 2u; // odd
-        assert(validate_header_metadata(h).status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(validate_header_metadata(h).status == VerificationStatus::VALID);
 
         h.bound_plies = 4u; // even -> INVALID
         auto r_even = validate_header_metadata(h);
-        assert(r_even.status == VerificationStatus::INVALID);
-        assert(r_even.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+        KAGERO_TEST_REQUIRE(r_even.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r_even.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
 
         h.bound_plies = 0u;
-        assert(validate_header_metadata(h).status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(validate_header_metadata(h).status == VerificationStatus::INVALID);
 
         h.bound_plies = std::numeric_limits<uint32_t>::max();
-        assert(validate_header_metadata(h).status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(validate_header_metadata(h).status == VerificationStatus::INVALID);
 
         h.bound_plies = std::nullopt;
-        assert(validate_header_metadata(h).status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(validate_header_metadata(h).status == VerificationStatus::INVALID);
     }
 
     // value_lower_bound bound_plies: 0 <= d <= UINT32_MAX - 1
@@ -229,13 +229,13 @@ static void test_header_validation() {
         h.initial_sfen = valid_sfen;
 
         h.bound_plies = 0u;
-        assert(validate_header_metadata(h).status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(validate_header_metadata(h).status == VerificationStatus::VALID);
 
         h.bound_plies = SatBound::MAX_FINITE;
-        assert(validate_header_metadata(h).status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(validate_header_metadata(h).status == VerificationStatus::VALID);
 
         h.bound_plies = std::numeric_limits<uint32_t>::max();
-        assert(validate_header_metadata(h).status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(validate_header_metadata(h).status == VerificationStatus::INVALID);
     }
 
     // claim_scope & NO_MATE history rule (ADV-11F)
@@ -247,15 +247,15 @@ static void test_header_validation() {
         h.initial_history_moves = {"G*5b"};
         h.claim_scope = ClaimScope::CONDITIONAL_ON_INITIAL_HISTORY;
         auto r = validate_header_metadata(h);
-        assert(r.status == VerificationStatus::INVALID);
-        assert(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+        KAGERO_TEST_REQUIRE(r.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
     }
 
     {
         CertificateHeader h;
         h.initial_sfen = valid_sfen;
         h.claim_scope = ClaimScope::CONDITIONAL_ON_INITIAL_HISTORY; // empty history -> INVALID
-        assert(validate_header_metadata(h).status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(validate_header_metadata(h).status == VerificationStatus::INVALID);
     }
 }
 
@@ -266,37 +266,38 @@ static void test_parse_sfen_pre03a_and_adversarial() {
 
     auto expect_invalid = [&](const std::string& sfen, const Ruleset& r = Ruleset::core_v1(), Color atk = Color::BLACK) {
         auto res = parse_sfen_checked(sfen, r, atk);
-        assert(res.status.status == VerificationStatus::INVALID);
-        assert(res.status.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+        KAGERO_TEST_REQUIRE(res.status.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(res.status.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
     };
 
     // 1. Valid single_king SFEN (Black attacker)
     {
         auto res = parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/9 b G 1", core, Color::BLACK);
-        assert(res.status.status == VerificationStatus::VALID);
-        assert(res.key.is_normalized());
-        assert(res.key.turn == Color::BLACK);
-        assert(res.key.black_hand[static_cast<size_t>(PieceType::GOLD)] == 1);
-        assert(res.key.white_hand[static_cast<size_t>(PieceType::GOLD)] == 3);
-        assert(res.key.white_hand[static_cast<size_t>(PieceType::PAWN)] == 17);
-        assert(res.key.white_hand[static_cast<size_t>(PieceType::ROOK)] == 2);
+        KAGERO_TEST_REQUIRE(res.status.status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(res.key.is_normalized());
+        KAGERO_TEST_REQUIRE(res.key.turn == Color::BLACK);
+        KAGERO_TEST_REQUIRE(res.key.black_hand[static_cast<size_t>(PieceType::GOLD)] == 1);
+        KAGERO_TEST_REQUIRE(res.key.white_hand[static_cast<size_t>(PieceType::GOLD)] == 3);
+        KAGERO_TEST_REQUIRE(res.key.white_hand[static_cast<size_t>(PieceType::PAWN)] == 17);
+        KAGERO_TEST_REQUIRE(res.key.white_hand[static_cast<size_t>(PieceType::ROOK)] == 2);
     }
 
     // 2. Valid single_king SFEN (White attacker, symmetric!)
     {
         auto res = parse_sfen_checked("9/9/9/9/9/9/4p4/9/4K4 w g 1", core, Color::WHITE);
-        assert(res.status.status == VerificationStatus::VALID);
-        assert(res.key.is_normalized());
-        assert(res.key.turn == Color::WHITE);
-        assert(res.key.white_hand[static_cast<size_t>(PieceType::GOLD)] == 1);
-        assert(res.key.black_hand[static_cast<size_t>(PieceType::GOLD)] == 3);
-        assert(res.key.black_hand[static_cast<size_t>(PieceType::PAWN)] == 17);
+        KAGERO_TEST_REQUIRE(res.status.status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(res.key.is_normalized());
+        KAGERO_TEST_REQUIRE(res.key.turn == Color::WHITE);
+        KAGERO_TEST_REQUIRE(res.key.white_hand[static_cast<size_t>(PieceType::GOLD)] == 1);
+        KAGERO_TEST_REQUIRE(res.key.black_hand[static_cast<size_t>(PieceType::GOLD)] == 3);
+        KAGERO_TEST_REQUIRE(res.key.black_hand[static_cast<size_t>(PieceType::PAWN)] == 17);
     }
 
     // 3. King mode mismatch (ADV-11C)
     expect_invalid("4k4/9/4P4/9/9/9/9/9/4K4 b G 1", core, Color::BLACK);
     expect_invalid("4k4/9/4P4/9/9/9/9/9/9 b G 1", dual, Color::BLACK);
-    assert(parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/4K4 b G 1", dual, Color::BLACK).status.status == VerificationStatus::VALID);
+    const auto dual_ok = parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/4K4 b G 1", dual, Color::BLACK);
+    KAGERO_TEST_REQUIRE(dual_ok.status.status == VerificationStatus::VALID);
 
     // 4. PRE-03a per-piece-type limits (<= 40 total pieces, but exceeding piece type cap)
     expect_invalid("4k4/9/4G4/9/9/9/9/9/9 b 2G2g 1");  // 5 golds
@@ -338,7 +339,8 @@ static void test_parse_sfen_pre03a_and_adversarial() {
     expect_invalid("4k4/9/9/9/9/9/9/9/9 b K 1");
     expect_invalid("4k4/9/9/9/9/9/9/9/9 b P2P 1");
     // Out-of-order valid hand string (white pawn, black rook)
-    assert(parse_sfen_checked("4k4/9/9/9/9/9/9/9/9 b pR 1", core, Color::BLACK).status.status == VerificationStatus::VALID);
+    const auto ooo_ok = parse_sfen_checked("4k4/9/9/9/9/9/9/9/9 b pR 1", core, Color::BLACK);
+    KAGERO_TEST_REQUIRE(ooo_ok.status.status == VerificationStatus::VALID);
 
     // 9. Extra tokens, bad ply, explicit turn mismatch, uppercase turn (P3-02), odd-history turn (P2-02)
     expect_invalid("4k4/9/9/9/9/9/9/9/9 b - 1 extra");
@@ -351,14 +353,14 @@ static void test_parse_sfen_pre03a_and_adversarial() {
         // Explicit expected_turn_override mismatch must be rejected
         auto r = parse_sfen_checked("4k4/9/9/9/9/9/9/9/9 w - 1", core, Color::BLACK,
                                     ProfileScope::KAGERO_INTERNAL, Color::BLACK);
-        assert(r.status.status == VerificationStatus::INVALID);
-        assert(r.status.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
+        KAGERO_TEST_REQUIRE(r.status.status == VerificationStatus::INVALID);
+        KAGERO_TEST_REQUIRE(r.status.failure_kind == VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
     }
     {
         // Odd-length history P_start (w to move with BLACK attacker) must be accepted when override is omitted
         auto r = parse_sfen_checked("4k4/9/4P4/9/9/9/9/9/9 w G 1", core, Color::BLACK);
-        assert(r.status.status == VerificationStatus::VALID);
-        assert(r.key.turn == Color::WHITE);
+        KAGERO_TEST_REQUIRE(r.status.status == VerificationStatus::VALID);
+        KAGERO_TEST_REQUIRE(r.key.turn == Color::WHITE);
     }
 }
 
@@ -369,5 +371,6 @@ int main() {
     test_header_validation();
     test_parse_sfen_pre03a_and_adversarial();
     std::cout << "test_phase2a: ALL PASSED\n";
+    kagero_test::print_summary("test_phase2a");
     return 0;
 }

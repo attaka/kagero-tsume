@@ -28,12 +28,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -10391,8 +10395,214 @@ inline void print_cli_usage(std::ostream& os) {
        << "  kagero_tsume --help | -h\n"
        << "  kagero_tsume --self-test\n"
        << "  kagero_tsume --bench\n"
-       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB]\n"
+       << "  kagero_tsume --verify-cert <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]\n"
+       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
        << "  kagero_tsume --usi\n";
+}
+
+inline std::string cli_json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    return out;
+}
+
+inline constexpr const char* cli_cert_kind_str(kagero::proof::CertificateKind k) {
+    using kagero::proof::CertificateKind;
+    switch (k) {
+        case CertificateKind::MATE: return "mate";
+        case CertificateKind::VALUE_UPPER_BOUND: return "value_upper_bound";
+        case CertificateKind::VALUE_LOWER_BOUND: return "value_lower_bound";
+        case CertificateKind::NO_MATE: return "no_mate";
+    }
+    return "unknown";
+}
+
+inline bool parse_cli_u64(const char* s, uint64_t& out, uint64_t min_val);
+
+inline void print_verify_result_json(
+    std::ostream& os,
+    const kagero::proof::VerificationResult& vr,
+    std::optional<kagero::proof::CertificateKind> kind) {
+    os << "{\"status\":\"" << kagero::proof::to_string(vr.status) << "\""
+       << ",\"failure_kind\":\"" << kagero::proof::to_string(vr.failure_kind) << "\""
+       << ",\"certificate_kind\":";
+    if (kind.has_value()) {
+        os << "\"" << cli_cert_kind_str(*kind) << "\"";
+    } else {
+        os << "null";
+    }
+    os << ",\"verified_nodes\":" << vr.verified_nodes
+       << ",\"verified_edges\":" << vr.verified_edges
+       << ",\"proven_upper_bound\":" << vr.proven_upper_bound
+       << ",\"proven_lower_bound\":";
+    if (vr.proven_lower_bound.is_infinite()) {
+        os << "\"infinite\"";
+    } else {
+        os << vr.proven_lower_bound.value();
+    }
+    os << ",\"message\":\"" << cli_json_escape(vr.message) << "\"}\n";
+}
+
+inline bool write_file_excl(const std::string& path, const std::string& data, std::string& err) {
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) {
+        if (errno == EEXIST) {
+            err = "output file already exists (use --force to overwrite): " + path;
+        } else {
+            err = "failed to create output file (" + std::string(std::strerror(errno)) + "): " + path;
+        }
+        return false;
+    }
+    size_t off = 0;
+    while (off < data.size()) {
+        ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = "write failed (" + std::string(std::strerror(errno)) + "): " + path;
+            ::close(fd);
+            ::unlink(path.c_str());
+            return false;
+        }
+        off += static_cast<size_t>(n);
+    }
+    ::close(fd);
+    return true;
+}
+
+inline int run_verify_cert_cli(int argc, char** argv) {
+    using namespace kagero::proof;
+    if (argc < 3 || std::string(argv[2]).empty()) {
+        std::cerr << "Error: missing path for --verify-cert\n";
+        return 2;
+    }
+    std::string cert_path = argv[2];
+    ProfileScope scope = ProfileScope::KAGERO_INTERNAL;
+    VerifyBudget budget;
+
+    for (int i = 3; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--scope") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing value for --scope\n";
+                return 2;
+            }
+            std::string sc = argv[++i];
+            if (sc == "internal" || sc == "kagero_internal") {
+                scope = ProfileScope::KAGERO_INTERNAL;
+            } else if (sc == "core_v1") {
+                scope = ProfileScope::CORE_V1;
+            } else {
+                std::cerr << "Error: invalid --scope (expected internal|core_v1): " << sc << "\n";
+                return 2;
+            }
+        } else if (arg == "--max-verify-nodes") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing value for --max-verify-nodes\n";
+                return 2;
+            }
+            uint64_t v = 0;
+            if (!parse_cli_u64(argv[++i], v, 1)) {
+                std::cerr << "Error: invalid integer for --max-verify-nodes (expected >= 1): " << argv[i] << "\n";
+                return 2;
+            }
+            budget.max_verify_nodes = v;
+        } else if (arg == "--max-verify-bytes") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing value for --max-verify-bytes\n";
+                return 2;
+            }
+            uint64_t v = 0;
+            if (!parse_cli_u64(argv[++i], v, 1)) {
+                std::cerr << "Error: invalid integer for --max-verify-bytes (expected >= 1): " << argv[i] << "\n";
+                return 2;
+            }
+            budget.max_verify_bytes = static_cast<size_t>(v);
+        } else {
+            std::cerr << "Error: unknown or unexpected argument for --verify-cert: '" << arg << "'\n";
+            return 2;
+        }
+    }
+
+    struct stat st{};
+    if (::stat(cert_path.c_str(), &st) != 0) {
+        std::string msg = "failed to stat certificate file (" + std::string(std::strerror(errno)) + "): " + cert_path;
+        auto vr = VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, msg);
+        print_verify_result_json(std::cout, vr, std::nullopt);
+        std::cerr << "Error: " << msg << "\n";
+        return 1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        std::string msg = "certificate path is not a regular file: " + cert_path;
+        auto vr = VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, msg);
+        print_verify_result_json(std::cout, vr, std::nullopt);
+        std::cerr << "Error: " << msg << "\n";
+        return 1;
+    }
+    if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) > budget.max_verify_bytes) {
+        std::string msg = "certificate file exceeds max_verify_bytes";
+        auto vr = VerificationResult::make_failure(VerificationFailureKind::VERIFY_MEMORY_LIMIT, msg);
+        print_verify_result_json(std::cout, vr, std::nullopt);
+        std::cerr << "Error: " << msg << "\n";
+        return 2;
+    }
+
+    std::ifstream ifs(cert_path, std::ios::binary);
+    if (!ifs.good()) {
+        std::string msg = "failed to open certificate file: " + cert_path;
+        auto vr = VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, msg);
+        print_verify_result_json(std::cout, vr, std::nullopt);
+        std::cerr << "Error: " << msg << "\n";
+        return 1;
+    }
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    if (ifs.bad()) {
+        std::string msg = "failed while reading certificate file: " + cert_path;
+        auto vr = VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, msg);
+        print_verify_result_json(std::cout, vr, std::nullopt);
+        std::cerr << "Error: " << msg << "\n";
+        return 1;
+    }
+    const std::string raw_json = oss.str();
+
+    // TT and DfPnSolver are never initialized on --verify-cert path (Zero-Trust verifier only).
+    ProofCertificate cert;
+    VerificationResult vr = parse_certificate_json(raw_json, cert, scope, budget);
+    std::optional<CertificateKind> parsed_kind;
+    if (vr.status == VerificationStatus::VALID) {
+        parsed_kind = cert.header.certificate_kind;
+        vr = IndependentVerifier::verify(cert, budget, scope);
+    }
+
+    print_verify_result_json(std::cout, vr, parsed_kind);
+    if (vr.status == VerificationStatus::VALID) {
+        return 0;
+    }
+    if (vr.status == VerificationStatus::INVALID) {
+        if (!vr.message.empty()) std::cerr << "INVALID: " << vr.message << "\n";
+        return 1;
+    }
+    if (!vr.message.empty()) std::cerr << "UNKNOWN: " << vr.message << "\n";
+    return 2;
 }
 
 inline bool parse_cli_u64(const char* s, uint64_t& out, uint64_t min_val) {
@@ -10475,9 +10685,11 @@ int main(int argc, char** argv) {
         run_usi();
         return 0;
     }
-    if (cmd == "--verify-cert" || cmd == "--export-cert") {
-        std::cerr << "Error: " << cmd
-                  << " is not implemented in this build (pending GMN-00 ruling C-02)\n";
+    if (cmd == "--verify-cert") {
+        return run_verify_cert_cli(argc, argv);
+    }
+    if (cmd == "--export-cert") {
+        std::cerr << "Error: --export-cert requires --sfen \"<SFEN>\"\n";
         return 2;
     }
     if (cmd != "--sfen") {
@@ -10509,6 +10721,12 @@ int main(int argc, char** argv) {
         DfPnSolver::ConventionRuleset rules;
         int threads = 1;
         size_t tt_mb = 64;
+        std::string export_cert_path;
+        bool export_cert_requested = false;
+        bool cert_kind_explicit = false;
+        proof::CertificateKind export_cert_kind = proof::CertificateKind::MATE;
+        std::optional<uint32_t> export_cert_bound;
+        bool force_overwrite = false;
         for (int i = 3; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--shortest") {
@@ -10622,9 +10840,43 @@ int main(int argc, char** argv) {
                     return 2;
                 }
                 tt_mb = static_cast<size_t>(std::max<uint64_t>(4, v));
-            } else if (arg == "--verify-cert" || arg == "--export-cert") {
-                std::cerr << "Error: " << arg
-                          << " is not implemented in this build (pending GMN-00 ruling C-02)\n";
+            } else if (arg == "--export-cert") {
+                if (i + 1 >= argc || std::string(argv[i + 1]).empty()) {
+                    std::cerr << "Error: missing path for --export-cert\n";
+                    return 2;
+                }
+                export_cert_path = argv[++i];
+                export_cert_requested = true;
+            } else if (arg == "--cert-kind") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --cert-kind\n";
+                    return 2;
+                }
+                std::string ck = argv[++i];
+                cert_kind_explicit = true;
+                if (ck == "mate") export_cert_kind = proof::CertificateKind::MATE;
+                else if (ck == "ub" || ck == "value_upper_bound") export_cert_kind = proof::CertificateKind::VALUE_UPPER_BOUND;
+                else if (ck == "lb" || ck == "value_lower_bound") export_cert_kind = proof::CertificateKind::VALUE_LOWER_BOUND;
+                else if (ck == "nomate" || ck == "no_mate") export_cert_kind = proof::CertificateKind::NO_MATE;
+                else {
+                    std::cerr << "Error: invalid --cert-kind (expected mate|ub|lb|nomate): " << ck << "\n";
+                    return 2;
+                }
+            } else if (arg == "--cert-bound") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --cert-bound\n";
+                    return 2;
+                }
+                uint64_t bv = 0;
+                if (!parse_cli_u64(argv[++i], bv, 0) || bv > proof::SatBound::MAX_FINITE) {
+                    std::cerr << "Error: invalid --cert-bound (expected 0..UINT32_MAX-1): " << argv[i] << "\n";
+                    return 2;
+                }
+                export_cert_bound = static_cast<uint32_t>(bv);
+            } else if (arg == "--force" || arg == "--overwrite") {
+                force_overwrite = true;
+            } else if (arg == "--verify-cert") {
+                std::cerr << "Error: --verify-cert is a standalone mode and cannot be combined with --sfen\n";
                 return 2;
             } else {
                 std::cerr << "Error: unknown or unexpected argument '" << arg << "'\n";
@@ -10634,6 +10886,34 @@ int main(int argc, char** argv) {
         if (unique && (run_eval || sakui_mode)) {
             std::cerr << "Error: --unique cannot be combined with --eval or --sakui-mode\n";
             return 2;
+        }
+        if (unique && export_cert_requested) {
+            std::cerr << "Error: --unique cannot be combined with --export-cert\n";
+            return 2;
+        }
+        if (!export_cert_requested && (cert_kind_explicit || export_cert_bound.has_value() || force_overwrite)) {
+            std::cerr << "Error: --cert-kind, --cert-bound, and --force/--overwrite require --export-cert\n";
+            return 2;
+        }
+        if (cert_kind_explicit && export_cert_bound.has_value() &&
+            (export_cert_kind == proof::CertificateKind::MATE ||
+             export_cert_kind == proof::CertificateKind::NO_MATE)) {
+            std::cerr << "Error: --cert-bound cannot be used with --cert-kind mate or nomate\n";
+            return 2;
+        }
+        if (cert_kind_explicit && export_cert_bound.has_value() &&
+            export_cert_kind == proof::CertificateKind::VALUE_UPPER_BOUND &&
+            ((*export_cert_bound % 2u) == 0u)) {
+            std::cerr << "Error: VALUE_UPPER_BOUND requires an odd --cert-bound >= 1\n";
+            return 2;
+        }
+        if (export_cert_requested && !force_overwrite) {
+            struct stat est{};
+            if (::lstat(export_cert_path.c_str(), &est) == 0) {
+                std::cerr << "Error: output file already exists (use --force to overwrite): "
+                          << export_cert_path << "\n";
+                return 2;
+            }
         }
         Position pos;
         if (!pos.parse_sfen(sfen)) {
@@ -10669,6 +10949,37 @@ int main(int argc, char** argv) {
                           << format_pv_jp(ures.solutions[i].second) << "\n";
             }
             return 0;
+        }
+        if (export_cert_requested) {
+            if (cert_kind_explicit) {
+                cfg.generate_proof_cert = true;
+                cfg.proof_cert_kind = export_cert_kind;
+                cfg.proof_bound_plies = export_cert_bound;
+                cfg.export_proof_json = true;
+            } else {
+                // Determine verdict first, then extract matching certificate kind (MATE/UB or NO_MATE)
+                auto pre = solver.solve(pos, cfg);
+                if (pre.verdict == Verdict::UNKNOWN) {
+                    std::cerr << "Error: cannot export certificate because search returned UNKNOWN (reason="
+                              << abort_reason_str(pre.abort_reason) << ")\n";
+                    return 2;
+                }
+                cfg.generate_proof_cert = true;
+                cfg.export_proof_json = true;
+                if (pre.verdict == Verdict::NO_MATE) {
+                    if (export_cert_bound.has_value()) {
+                        cfg.proof_cert_kind = proof::CertificateKind::VALUE_LOWER_BOUND;
+                        cfg.proof_bound_plies = export_cert_bound;
+                    } else {
+                        cfg.proof_cert_kind = proof::CertificateKind::NO_MATE;
+                    }
+                } else if (shortest) {
+                    cfg.proof_cert_kind = proof::CertificateKind::VALUE_UPPER_BOUND;
+                    cfg.proof_bound_plies = export_cert_bound;
+                } else {
+                    cfg.proof_cert_kind = proof::CertificateKind::MATE;
+                }
+            }
         }
         auto res = solver.solve(pos, cfg);
         if (res.verdict == Verdict::MATE) {
@@ -10749,6 +11060,51 @@ int main(int argc, char** argv) {
                   << " search_ms=" << std::fixed << std::setprecision(2) << res.stats.search_ms
                   << " verify_ms=" << res.stats.verify_ms
                   << " time=" << res.stats.elapsed_ms << "ms\n";
+        if (export_cert_requested) {
+            if (res.proof_status == proof::VerificationStatus::INVALID) {
+                std::cerr << "Error: exported certificate failed validation (INVALID/"
+                          << proof::to_string(res.proof_failure_kind) << "): " << res.proof_message << "\n";
+                return 1;
+            }
+            if (res.proof_status != proof::VerificationStatus::VALID || !res.proof_cert.has_value()) {
+                std::cerr << "Error: certificate extraction/verification did not succeed (UNKNOWN/"
+                          << proof::to_string(res.proof_failure_kind) << "): " << res.proof_message << "\n";
+                return 2;
+            }
+            auto indep = proof::IndependentVerifier::verify(
+                *res.proof_cert, proof::VerifyBudget{}, proof::ProfileScope::KAGERO_INTERNAL);
+            if (indep.status == proof::VerificationStatus::INVALID) {
+                std::cerr << "Error: independent verification rejected certificate ("
+                          << proof::to_string(indep.failure_kind) << "): " << indep.message << "\n";
+                return 1;
+            }
+            if (indep.status != proof::VerificationStatus::VALID) {
+                std::cerr << "Error: independent verification returned UNKNOWN ("
+                          << proof::to_string(indep.failure_kind) << "): " << indep.message << "\n";
+                return 2;
+            }
+            auto json_opt = proof::ProofStore::certificate_to_json(*res.proof_cert);
+            if (!json_opt.has_value()) {
+                std::cerr << "Error: certificate_to_json failed (unsupported ruleset or enum)\n";
+                return 2;
+            }
+            if (force_overwrite) {
+                auto sr = proof::ProofStore::save_json_atomic(export_cert_path, *json_opt);
+                if (!sr.ok) {
+                    std::cerr << "Error: atomic certificate save failed: " << sr.error << "\n";
+                    return 2;
+                }
+            } else {
+                std::string werr;
+                if (!write_file_excl(export_cert_path, *json_opt, werr)) {
+                    std::cerr << "Error: " << werr << "\n";
+                    return 2;
+                }
+            }
+            std::cout << "CertOut : " << export_cert_path
+                      << " (kind=" << cli_cert_kind_str(res.proof_cert->header.certificate_kind)
+                      << ", status=VALID, bytes=" << json_opt->size() << ")\n";
+        }
         return 0;
     }
 }

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-CLI argument validation & exit-code regression suite (C-02).
+CLI argument validation, --verify-cert, and --export-cert regression suite (C-02 / GMN-00 R2).
 Zero hardcoded host paths; pass --bin <path/to/kagero_tsume>.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import tempfile
@@ -15,6 +16,7 @@ from typing import List, Optional
 
 
 VALID_1PLY_SFEN = "7lk/9/8G/9/9/9/9/9/9 b G 1"
+NO_MATE_SFEN = "9/9/9/9/9/9/9/8k/9 b G 1"
 
 
 def run_cli(
@@ -52,23 +54,83 @@ def assert_case(
         raise AssertionError(f"[{name}] expected non-empty stderr, got empty")
 
 
+def assert_verify_json(
+    name: str,
+    proc: subprocess.CompletedProcess[str],
+    expected_rc: int,
+    expected_status: str,
+    expected_failure: Optional[str] = None,
+) -> dict:
+    assert_case(name, proc, expected_rc)
+    try:
+        payload = json.loads(proc.stdout.strip())
+    except json.JSONDecodeError as exc:
+        raise AssertionError(
+            f"[{name}] expected valid STDOUT JSON, got {proc.stdout!r}: {exc}"
+        ) from exc
+    for key in (
+        "status",
+        "failure_kind",
+        "certificate_kind",
+        "verified_nodes",
+        "verified_edges",
+        "proven_upper_bound",
+        "proven_lower_bound",
+        "message",
+    ):
+        if key not in payload:
+            raise AssertionError(f"[{name}] missing key {key!r} in STDOUT JSON: {payload}")
+    if payload["status"] != expected_status:
+        raise AssertionError(
+            f"[{name}] expected status={expected_status!r}, got {payload['status']!r}"
+        )
+    if expected_failure is not None and payload["failure_kind"] != expected_failure:
+        raise AssertionError(
+            f"[{name}] expected failure_kind={expected_failure!r}, got {payload['failure_kind']!r}"
+        )
+    return payload
+
+
+def find_case_file(dataset_dir: Path, prefix: str) -> Path:
+    matches = sorted((dataset_dir / "cases").glob(f"{prefix}*.json"))
+    if not matches:
+        raise FileNotFoundError(f"No case matching {prefix!r} in {dataset_dir / 'cases'}")
+    return matches[0]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True, help="Path to kagero_tsume binary")
+    ap.add_argument(
+        "--dataset-dir",
+        default=str(Path(__file__).resolve().parent.parent / "docs" / "phase2_adversarial_dataset"),
+        help="Path to phase2_adversarial_dataset directory",
+    )
     ap.add_argument("--skip-self-test", action="store_true", help="Skip slow --self-test if covered elsewhere")
     args = ap.parse_args()
 
     bin_path = os.fspath(args.bin)
     if not os.path.exists(bin_path):
         raise SystemExit(f"Binary not found: {bin_path}")
+    dataset_dir = Path(args.dataset_dir)
+    if not (dataset_dir / "cases").is_dir():
+        raise SystemExit(f"Dataset directory missing cases/: {dataset_dir}")
+
+    base01 = find_case_file(dataset_dir, "BASE-01")
+    adv01a = find_case_file(dataset_dir, "ADV-01A")
+    adv11f = find_case_file(dataset_dir, "ADV-11F_truncated")
+    nat01 = dataset_dir / "native_direct" / "NAT-01_valid_native_mate.json"
+    if not nat01.is_file():
+        raise SystemExit(f"Missing native_direct case: {nat01}")
 
     passed = 0
 
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-        tf.write("{}\n")
-        existing_json = tf.name
+    with tempfile.TemporaryDirectory() as tmpdir_str:
+        tmpdir = Path(tmpdir_str)
+        existing_json = tmpdir / "existing.json"
+        existing_json.write_text('{"sentinel":true}\n', encoding="utf-8")
+        sentinel_bytes = existing_json.read_bytes()
 
-    try:
         # --- Normal cases (must exit 0) ---
         assert_case("no_args_usage", run_cli(bin_path, []), 0, "Usage:")
         assert_case("help_long", run_cli(bin_path, ["--help"]), 0, "Usage:")
@@ -119,11 +181,146 @@ def main() -> int:
         )
         passed += 5
 
+        # --- R2: --verify-cert standalone (TT uninitialized) ---
+        assert_verify_json(
+            "verify_cert_base01_valid",
+            run_cli(bin_path, ["--verify-cert", str(base01)]),
+            0,
+            "VALID",
+            "NONE",
+        )
+        assert_verify_json(
+            "verify_cert_adv01a_invalid",
+            run_cli(bin_path, ["--verify-cert", str(adv01a)]),
+            1,
+            "INVALID",
+        )
+        assert_verify_json(
+            "verify_cert_adv11f_invalid_json",
+            run_cli(bin_path, ["--verify-cert", str(adv11f)]),
+            1,
+            "INVALID",
+            "MALFORMED_HEADER_OR_SFEN",
+        )
+        assert_verify_json(
+            "verify_cert_missing_file",
+            run_cli(bin_path, ["--verify-cert", str(tmpdir / "does_not_exist.json")]),
+            1,
+            "INVALID",
+            "MALFORMED_HEADER_OR_SFEN",
+        )
+        assert_verify_json(
+            "verify_cert_directory",
+            run_cli(bin_path, ["--verify-cert", str(tmpdir)]),
+            1,
+            "INVALID",
+            "MALFORMED_HEADER_OR_SFEN",
+        )
+        assert_verify_json(
+            "verify_cert_nat01_unknown_nodes",
+            run_cli(bin_path, ["--verify-cert", str(nat01), "--max-verify-nodes", "1"]),
+            2,
+            "UNKNOWN",
+            "VERIFY_NODE_LIMIT",
+        )
+        assert_verify_json(
+            "verify_cert_bytes_limit_unknown",
+            run_cli(bin_path, ["--verify-cert", str(base01), "--max-verify-bytes", "8"]),
+            2,
+            "UNKNOWN",
+            "VERIFY_MEMORY_LIMIT",
+        )
+        passed += 7
+
+        # --- R2: --export-cert & round-trip --verify-cert ---
+        exported_mate = tmpdir / "out_mate.json"
+        assert_case(
+            "export_cert_mate_new",
+            run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--export-cert", str(exported_mate)]),
+            0,
+            "CertOut :",
+        )
+        assert_verify_json(
+            "verify_exported_mate",
+            run_cli(bin_path, ["--verify-cert", str(exported_mate)]),
+            0,
+            "VALID",
+            "NONE",
+        )
+
+        # Default overwrite prohibited (must exit 2 and preserve existing file contents)
+        assert_case(
+            "export_cert_refuse_overwrite",
+            run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--export-cert", str(existing_json)]),
+            2,
+            stderr_nonempty=True,
+        )
+        if existing_json.read_bytes() != sentinel_bytes:
+            raise AssertionError("existing_json was modified despite missing --force")
+
+        # --force allows atomic overwrite
+        assert_case(
+            "export_cert_force_overwrite",
+            run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--export-cert", str(existing_json), "--force"]),
+            0,
+            "CertOut :",
+        )
+        assert_verify_json(
+            "verify_forced_overwrite",
+            run_cli(bin_path, ["--verify-cert", str(existing_json)]),
+            0,
+            "VALID",
+            "NONE",
+        )
+
+        # Certificate kinds: ub, nomate, lb
+        exported_ub = tmpdir / "out_ub.json"
+        assert_case(
+            "export_cert_ub",
+            run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--shortest", "--cert-kind", "ub", "--export-cert", str(exported_ub)]),
+            0,
+            "kind=value_upper_bound",
+        )
+        assert_verify_json("verify_exported_ub", run_cli(bin_path, ["--verify-cert", str(exported_ub)]), 0, "VALID", "NONE")
+
+        exported_nomate = tmpdir / "out_nomate.json"
+        assert_case(
+            "export_cert_nomate",
+            run_cli(bin_path, ["--sfen", NO_MATE_SFEN, "--cert-kind", "nomate", "--export-cert", str(exported_nomate)]),
+            0,
+            "kind=no_mate",
+        )
+        assert_verify_json("verify_exported_nomate", run_cli(bin_path, ["--verify-cert", str(exported_nomate)]), 0, "VALID", "NONE")
+
+        exported_lb = tmpdir / "out_lb.json"
+        assert_case(
+            "export_cert_lb",
+            run_cli(bin_path, ["--sfen", NO_MATE_SFEN, "--cert-kind", "lb", "--cert-bound", "2", "--export-cert", str(exported_lb)]),
+            0,
+            "kind=value_lower_bound",
+        )
+        assert_verify_json("verify_exported_lb", run_cli(bin_path, ["--verify-cert", str(exported_lb)]), 0, "VALID", "NONE")
+
+        # Mismatched --cert-kind mate on NO_MATE position must fail closed without creating file
+        failed_mate_out = tmpdir / "should_not_exist.json"
+        assert_case(
+            "export_cert_mate_on_nomate_fails",
+            run_cli(bin_path, ["--sfen", NO_MATE_SFEN, "--cert-kind", "mate", "--export-cert", str(failed_mate_out)]),
+            2,
+            stderr_nonempty=True,
+        )
+        if failed_mate_out.exists():
+            raise AssertionError("Failed --export-cert created output file unexpectedly")
+        passed += 11
+
         # --- Abnormal cases (must fail closed with non-zero exit & non-empty stderr) ---
         abnormal_cases = [
-            ("verify_cert_nonexistent", ["--verify-cert", "/nonexistent/cert.json"], 2),
-            ("verify_cert_existing", ["--verify-cert", existing_json], 2),
-            ("export_cert_top", ["--export-cert", existing_json], 2),
+            ("verify_cert_missing_path", ["--verify-cert"], 2),
+            ("verify_cert_unknown_flag", ["--verify-cert", str(base01), "--bad-flag"], 2),
+            ("verify_cert_bad_scope", ["--verify-cert", str(base01), "--scope", "unknown"], 2),
+            ("verify_cert_zero_nodes", ["--verify-cert", str(base01), "--max-verify-nodes", "0"], 2),
+            ("export_cert_top_without_sfen", ["--export-cert", str(existing_json)], 2),
+            ("cert_kind_top_without_sfen", ["--cert-kind", "mate"], 2),
             ("unknown_top_flag", ["--unknown-flag"], 2),
             ("positional_garbage", ["garbage"], 2),
             ("help_with_extra", ["--help", "--extra"], 2),
@@ -136,8 +333,11 @@ def main() -> int:
             ("sfen_invalid_string", ["--sfen", "invalid sfen string"], 1),
             ("sfen_unknown_flag", ["--sfen", VALID_1PLY_SFEN, "--unknown-opt"], 2),
             ("sfen_unexpected_positional", ["--sfen", VALID_1PLY_SFEN, "extra_pos"], 2),
-            ("sfen_export_cert_nested", ["--sfen", VALID_1PLY_SFEN, "--export-cert", existing_json], 2),
-            ("sfen_verify_cert_nested", ["--sfen", VALID_1PLY_SFEN, "--verify-cert", existing_json], 2),
+            ("sfen_verify_cert_mixed", ["--sfen", VALID_1PLY_SFEN, "--verify-cert", str(base01)], 2),
+            ("sfen_export_cert_missing_path", ["--sfen", VALID_1PLY_SFEN, "--export-cert"], 2),
+            ("sfen_unique_with_export", ["--sfen", VALID_1PLY_SFEN, "--unique", "--export-cert", str(tmpdir / "u.json")], 2),
+            ("sfen_bad_cert_kind", ["--sfen", VALID_1PLY_SFEN, "--export-cert", str(tmpdir / "b.json"), "--cert-kind", "bogus"], 2),
+            ("sfen_orphan_cert_kind", ["--sfen", VALID_1PLY_SFEN, "--cert-kind", "mate"], 2),
             ("sfen_missing_nodes_val", ["--sfen", VALID_1PLY_SFEN, "--nodes"], 2),
             ("sfen_nodes_alpha", ["--sfen", VALID_1PLY_SFEN, "--nodes", "abc"], 2),
             ("sfen_nodes_trailing", ["--sfen", VALID_1PLY_SFEN, "--nodes", "100abc"], 2),
@@ -172,12 +372,6 @@ def main() -> int:
         for cname, cargs, exp_rc in abnormal_cases:
             assert_case(cname, run_cli(bin_path, cargs), exp_rc, stderr_nonempty=True)
             passed += 1
-
-    finally:
-        try:
-            Path(existing_json).unlink(missing_ok=True)
-        except OSError:
-            pass
 
     print(f"test_cli_args: {passed}/{passed} PASSED")
     return 0

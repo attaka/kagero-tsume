@@ -105,14 +105,14 @@ VerificationResult verify_certificate(const Certificate& cert, const VerifyBudge
 
 ## 5. JSON シリアライズ & CLI 外部検証 API 契約
 
-- **関数**: `bool serialize_cert_json(const Certificate& cert, std::string& out_json, std::string& err)` / `bool deserialize_cert_json(std::string_view json, Certificate& out_cert, std::string& err)`。
-- **CLI オプション**（Stage 2F）:
-  - `--export-cert <path>`：探索後に検証済み証明書（`mate` / `value_upper_bound` / `value_lower_bound` / `no_mate`）を JSON 出力。
-  - `--verify-cert <path>`：TT・探索器を初期化せず `deserialize_cert_json` → `verify_certificate` のみを実行し、JSON 診断結果を stdout へ出力。
+- **関数**: `ProofStore::certificate_to_json(const ProofCertificate&)` / `parse_certificate_json(std::string_view, ProofCertificate&, ProfileScope, VerifyBudget)` / `IndependentVerifier::verify(...)`。
+- **CLI オプション**（Stage 2F / GMN-00 裁定 R2）:
+  - `--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]`（`--sfen` 必須、`--unique` とは併用不可）：探索後に `IndependentVerifier::verify(...) == VALID` を満たす証明書のみ JSON 出力する。既定では既存ファイルの上書きを禁止（exit `2`、原子作成 `O_CREAT | O_EXCL`）。`--force` / `--overwrite` 指定時のみ `ProofStore::save_json_atomic` による上書きを許可する。
+  - `--verify-cert <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]`：TT・探索器（`DfPnSolver`）を一切初期化せず `parse_certificate_json` → `IndependentVerifier::verify` のみを実行し、診断 JSON（`status`, `failure_kind`, `certificate_kind`, `verified_nodes`, `verified_edges`, `proven_upper_bound`, `proven_lower_bound`, `message`）を stdout へ 1 行出力する。
 - **終了コード契約（`--verify-cert`）**:
   - `0`: `VerificationStatus::VALID`
-  - `1`: `VerificationStatus::INVALID` または JSON パース失敗
-  - `2`: `VerificationStatus::UNKNOWN`（予算超過・停止）
+  - `1`: `VerificationStatus::INVALID`、JSON パース失敗、またはファイル読込／種別不正
+  - `2`: `VerificationStatus::UNKNOWN`（検証ノード上限・バイト上限等の予算超過）、または CLI 引数不正（引数不正時は診断 JSON ではなくエラーメッセージを stderr へ出力）
 
 ---
 

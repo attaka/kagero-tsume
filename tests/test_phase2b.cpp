@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 using namespace kagero::proof;
@@ -299,7 +303,9 @@ static void test_normalization_and_mutants() {
     // Mutant 2: remove 1 evasion from BASE-02 DEFEND_AND -> MISSING_BRANCH
     {
         ProofCertificate c;
-        assert(parse_certificate_json(read_file_str(base_files[1]), c).status == VerificationStatus::VALID);
+        const auto pr = parse_certificate_json(read_file_str(base_files[1]), c);
+        if (pr.status != VerificationStatus::VALID) std::abort();
+        assert(pr.status == VerificationStatus::VALID);
         bool mutated = false;
         for (auto& n : c.dag.nodes) {
             if (n.kind == DagNodeKind::DEFEND_AND && !n.edges.empty()) {
@@ -308,6 +314,7 @@ static void test_normalization_and_mutants() {
                 break;
             }
         }
+        if (!mutated) std::abort();
         assert(mutated);
         auto r = IndependentVerifier::verify(c);
         assert(r.status == VerificationStatus::INVALID);
@@ -317,7 +324,9 @@ static void test_normalization_and_mutants() {
     // Mutant 3: duplicate 1 check in BASE-03 ATTACK_ALL -> EXTRA_OR_DUPLICATE_BRANCH
     {
         ProofCertificate c;
-        assert(parse_certificate_json(read_file_str(base_files[2]), c).status == VerificationStatus::VALID);
+        const auto pr = parse_certificate_json(read_file_str(base_files[2]), c);
+        if (pr.status != VerificationStatus::VALID) std::abort();
+        assert(pr.status == VerificationStatus::VALID);
         c.dag.nodes[0].edges.push_back(c.dag.nodes[0].edges[0]);
         auto r = IndependentVerifier::verify(c);
         assert(r.status == VerificationStatus::INVALID);
@@ -326,24 +335,73 @@ static void test_normalization_and_mutants() {
 }
 
 static std::vector<std::string> run_oracle_list_moves(const std::string& sfen) {
-    std::string cmd = "/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle --list-moves --sfen \"" + sfen + "\"";
-    FILE* fp = popen(cmd.c_str(), "r");
-    assert(fp != nullptr);
+    const char* env_oracle = std::getenv("KAGERO_ORACLE_BIN");
+    const std::string oracle_bin = (env_oracle && env_oracle[0] != '\0')
+        ? std::string(env_oracle)
+        : std::string("/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle");
+    int pipefd[2] = {-1, -1};
+    if (pipe(pipefd) != 0) {
+        std::perror("pipe");
+        std::abort();
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        std::perror("fork");
+        std::abort();
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(126);
+        close(pipefd[1]);
+        std::string arg0 = oracle_bin;
+        std::string arg1 = "--list-moves";
+        std::string arg2 = "--sfen";
+        std::string arg3 = sfen;
+        char* argv[] = {arg0.data(), arg1.data(), arg2.data(), arg3.data(), nullptr};
+        execv(oracle_bin.c_str(), argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
     char buf[4096];
     std::string out;
-    while (fgets(buf, sizeof(buf), fp) != nullptr) {
-        out += buf;
+    for (;;) {
+        ssize_t n = read(pipefd[0], buf, sizeof(buf));
+        if (n > 0) {
+            out.append(buf, static_cast<size_t>(n));
+        } else if (n == 0) {
+            break;
+        } else if (errno != EINTR) {
+            close(pipefd[0]);
+            std::perror("read");
+            std::abort();
+        }
     }
-    int rc = pclose(fp);
-    assert(rc == 0);
+    close(pipefd[0]);
+    int status = 0;
+    pid_t w = -1;
+    do {
+        w = waitpid(pid, &status, 0);
+    } while (w < 0 && errno == EINTR);
+    if (w != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        std::cerr << "oracle process failed: " << oracle_bin << "\n";
+        std::abort();
+    }
     std::vector<std::string> moves;
     size_t pos = out.find("\"moves\":[");
-    assert(pos != std::string::npos);
+    if (pos == std::string::npos) {
+        std::cerr << "oracle output missing moves array\n";
+        std::abort();
+    }
     pos += 9;
     while (pos < out.size() && out[pos] != ']') {
         if (out[pos] == '"') {
             size_t endq = out.find('"', pos + 1);
-            assert(endq != std::string::npos);
+            if (endq == std::string::npos) {
+                std::cerr << "oracle output malformed string\n";
+                std::abort();
+            }
             moves.push_back(out.substr(pos + 1, endq - pos - 1));
             pos = endq + 1;
         } else {
@@ -402,7 +460,15 @@ static void test_oracle_differential_moves() {
 }
 
 static void test_native_direct_10() {
-    const std::string base = "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/native_direct/";
+    std::string base = "/Users/ataka/kagero-tsume-adv/docs/phase2_adversarial_dataset/native_direct/";
+    if (const char* env_native = std::getenv("KAGERO_NATIVE_DIRECT_DIR"); env_native && env_native[0] != '\0') {
+        base = env_native;
+        if (base.back() != '/') base.push_back('/');
+    } else if (const char* env_adv = std::getenv("KAGERO_ADV_DIR"); env_adv && env_adv[0] != '\0') {
+        base = env_adv;
+        if (base.back() != '/') base.push_back('/');
+        base += "docs/phase2_adversarial_dataset/native_direct/";
+    }
     auto cases = load_manifest(base + "native_manifest.json");
     assert(cases.size() == 10);
     int passed = 0;

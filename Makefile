@@ -12,10 +12,10 @@ $(TARGET): $(SRC)
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $(SRC)
 
 pgo: $(SRC)
-	$(CXX) $(CXXFLAGS) -fprofile-instr-generate=kagero_%p.profraw -o $(TARGET).profgen $<
+	$(CXX) $(CXXFLAGS) -Isrc -fprofile-instr-generate=kagero_%p.profraw -o $(TARGET).profgen $(SRC)
 	LLVM_PROFILE_FILE="kagero_%p.profraw" ./$(TARGET).profgen --bench > /dev/null
 	xcrun llvm-profdata merge -output=$(PROFDATA) kagero_*.profraw
-	$(CXX) $(CXXFLAGS) -fprofile-instr-use=$(PROFDATA) -o $(TARGET) $<
+	$(CXX) $(CXXFLAGS) -Wno-profile-instr-unprofiled -Isrc -fprofile-instr-use=$(PROFDATA) -o $(TARGET) $(SRC)
 	rm -f $(TARGET).profgen kagero_*.profraw $(PROFDATA)
 
 test: $(TARGET)

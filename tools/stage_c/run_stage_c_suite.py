@@ -434,12 +434,13 @@ def main() -> int:
                     rec(item, "NOT_RUN", "lean binary not found on PATH", lp)
                 else:
                     rc, out, _ = run_cmd([lean_bin, "formal/KageroPhase2.lean"], kt_dir, lp)
-                    has_sorry = "sorry" in (kt_dir / "formal" / "KageroPhase2.lean").read_text(encoding="utf-8").lower()
-                    # Note: Check absence of `sorry` usage cleanly (not just substring in comments)
-                    lean_lines = (kt_dir / "formal" / "KageroPhase2.lean").read_text(encoding="utf-8").splitlines()
+                    lean_raw = (kt_dir / "formal" / "KageroPhase2.lean").read_text(encoding="utf-8")
+                    # Strip /- ... -/ block comments and -- line comments before checking for `sorry`
+                    lean_code = re.sub(r'/-.*?-/', '', lean_raw, flags=re.S)
+                    lean_lines = lean_code.splitlines()
                     code_sorry = any(
                         re.search(r'\bsorry\b', ln.split("--")[0]) for ln in lean_lines
-                    )
+                    ) or ("sorryAx" in out) or ("declaration uses 'sorry'" in out)
                     ok = (rc == 0 and not code_sorry)
                     rec(
                         item,

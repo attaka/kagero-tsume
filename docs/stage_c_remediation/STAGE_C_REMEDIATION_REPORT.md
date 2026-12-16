@@ -1,7 +1,7 @@
-# Stage C 独立最終監査 修正・追試報告書（R1〜R5 対応）
+# Stage C 独立最終監査 修正・追試報告書（R1〜R5・CDX P2-01/P2-02 対応）
 
 > **総合ステータス**: **Stage C HOLD 維持 / Stage D NO-GO 維持**
-> 本書に記載された実行結果は **AGY 側による GMN-00 裁定（R1〜R5）の実装および自己検証結果**であり、Codex（独立品質検証）の正式再監査および承認に代わるものではない。
+> 本書に記載された実行結果は **AGY 側による GMN-00 裁定（R1〜R5）および Codex P2-01/P2-02 指摘修正の実装・自己検証結果**であり、Codex（独立品質検証）の正式再監査および `D35` 最短性 `UNKNOWN` 扱いに関する GMN-00 の裁定に代わるものではない。
 
 ---
 
@@ -16,7 +16,7 @@
 | 並列ストレス参照 SHA | `f09efea93c1b7c9ca6bc5163390de06df76253c9` |
 | Rulings 固定 SHA（ロックピン対象） | `18665b8dcce3366cde290e82d236f9019184f4e2` |
 | 修正ブランチ | `fix/stage-c-audit-remediation`（隔離ワークツリー上で作成） |
-| 検証対象コード確定 SHA（全 32 項目スイート実行点） | `d2b91d25b1b2e153db2a6464e6c822685987db61` |
+| 検証対象コード確定 SHA（全 33 項目スイート実行点） | `4e2c90d19be70079804b1ce4dc74d67814d11f08` |
 | 不変対象 | `main` (`f986517c68f9a5089cdf40c1bc4143fe39a44e6e`), `src/proof/*`, `formal/*`, 凍結仕様書群, 既存テスト期待値 |
 
 ### コミット履歴一覧
@@ -42,92 +42,91 @@
 | 17 | `4bb237b4ad8581f3ba86b7d8856049b7dea95778` | `probe_c03_ghi_and_verify.cpp` へ証明期限超過・`NO_MATE`・正当な履歴対プローブ追加 | `R5` (`C-03` 補足) |
 | 18 | `f300b0263dbc1856d4de3e3113e32dc52f003fed` | ロック完全性ピン・スイート厳格化・`D27` 手数＆証明検証・負試験 `test_cdx_negative_cases.py` | `R5` (`CDX-01..05`) |
 | 19 | `d2b91d25b1b2e153db2a6464e6c822685987db61` | `run_35_mutations.py` におけるランナー終了コード対 `VerificationStatus`（`0/1/2`）厳格一致検証 | `R5` (`CDX-04`) |
-| 20 | *(本コミット)* | 本報告書・R1〜R5 全 32 項目追試生ログ群のアーカイブ（コード無変更） | `R1..R5` 文書化 |
+| 20 | `bd4bb0e54f30e3a83179ba30bdc8b3ecc2402600` | R1〜R5 報告書・追試生ログ群 (`logs/suite_r1_r5`) | `R1..R5` 文書化 |
+| 21 | `37fbf1949a5056cfe1ab3fdb0c330191acdc645d` | `DfPnSolver::solve()` 全 5 戻り経路での `unverified_search_only` / `unknown` 強制 + `NO_MATE`/`UNKNOWN` プローブ | `P2-01` (`R3`) |
+| 22 | `127826f4f0c9f664021a1b5708f345cc2c733a4c` | `D27`/`D35` 証明書局面・上界結合、MATE/最短性分離、`BUILD_PGO` 2A〜2F・`ORACLE_SPECIAL_PATH`、負試験 5 件 | `P2-02`・`D35`・検証網羅 |
+| 23 | `76aa0352360d2b747ac3b804a9067e3fd2aea34c` | `BUILD_PGO` Phase 2A〜2F テスト別 PGO プロファイル生成化（`-Werror` 維持） | `BUILD_PGO` 2A〜2F |
+| 24 | `4e2c90d19be70079804b1ce4dc74d67814d11f08` | `D27`/`D35` `remaining` 持駒モードの正規 `ExactBoardKey` 同値比較修正 | `P2-02` |
+| 25 | *(本コミット)* | 本報告書・`P2-01`/`P2-02` 修正後全 33 項目追試生ログ群（`logs/suite_p2_fix`、コード無変更） | `P2-01`・`P2-02` 文書化 |
 
 ---
 
-## 2. R1〜R5 実装概要と検証結果（`d2b91d25b1b2e153db2a6464e6c822685987db61`）
+## 2. R1〜R5・P2-01/P2-02 実装概要と検証結果（`4e2c90d19be70079804b1ce4dc74d67814d11f08`）
 
 ### 2.1 `R1`（`C-01` 75 ケース統合）
 
 - [docs/phase2_adversarial_dataset/](../phase2_adversarial_dataset/) を 47 件版 + 61 件版の和集合 63 ケース（うち `ADV-08D` [`4294967294` + `simulate_sat_bound_overflow: true` → `UNKNOWN/VERIFY_BOUND_OVERFLOW`] と `ADV-08D_UINT32_MAX` [`4294967295` → `INVALID/MALFORMED_HEADER_OR_SFEN`]、および `ADV-11F` と `ADV-11F_POS_HIST` を非破壊分離して 65 件）＋ `native_direct/` 10 件（`native_manifest.json` 含む）＝ **75 ケース**へ統合した。
-- `tests/test_phase2b.cpp` はレガシー補完注入を行わず 65 件 + `native_direct` 10 件 + JSON 資源上限 5 件 + Oracle 差分 10 件（`assertions_checked=237`）を検証し、`git archive` 隔離ビルド下（`KAGERO_ADV_DIR` 未設定、`KAGERO_ORACLE_BIN` のみ使用）で Plain / `-DNDEBUG` / ASan+UBSan / TSan 全構成が `FAIL=0` で通過した。
-- 空白・記号を含む Oracle 実行パス（`tsume oracle;a$b!`）での回帰試験でも `test_phase2b`（`assertions_checked=237`、`65/65 + 10/10 + 5/5 + 10/10`）・`test_phase2f`（`PASS=51 FAIL=0`）ともに通過した（[spaced_oracle_r1_r5.log](logs/suite_r1_r5/spaced_oracle_r1_r5.log)）。
+- `tests/test_phase2b.cpp` はレガシー補完注入を行わず 65 件 + `native_direct` 10 件 + JSON 資源上限 5 件 + Oracle 差分 10 件（`assertions_checked=237`）を検証し、`git archive` 隔離ビルド下（`KAGERO_ADV_DIR` 未設定、`KAGERO_ORACLE_BIN` のみ使用）で Plain / PGO / `-DNDEBUG` / ASan+UBSan / TSan 全構成が `FAIL=0` で通過した。
+- スイート内項目 `ORACLE_SPECIAL_PATH` として空白・記号を含む Oracle 実行パス（`tsume oracle;a$b!`）での `test_phase2b`（`assertions_checked=237`）・`test_phase2f`（`PASS=51 FAIL=0`）回帰試験を組み込み、通過を確認した（[oracle_special_path.log](logs/suite_p2_fix/oracle_special_path.log)）。
 
 ### 2.2 `R2`（`C-02` CLI `--verify-cert` / `--export-cert` 本実装）
 
 - [src/kagero_tsume.cpp](../../src/kagero_tsume.cpp) `main()` に `--verify-cert <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]`（`DfPnSolver`/TT 非初期化、`0=VALID / 1=INVALID・破損JSON・読込失敗 / 2=UNKNOWN・引数不正`、STDOUT JSON 1 行出力）および `--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]`（`--sfen` 必須、`--unique` 併用禁止、`IndependentVerifier::verify(...) == VALID` 時のみ保存、既定上書き拒否 exit `2`、`--force` 時 `save_json_atomic`）を実装し、[docs/PHASE2_CONTRACTS.md](../PHASE2_CONTRACTS.md) §5 と整合させた。
-- `tests/test_cli_args.py` は全正常・異常ケースを検証し、スイート内 `--skip-self-test` 実行で **78/78 PASSED**（[cli_args.log](logs/suite_r1_r5/cli_args.log)）、`--self-test`（52/52）は `BUILD_PLAIN` 等で確認済みである。
+- `tests/test_cli_args.py` は全正常・異常ケースを検証し、スイート内 `--skip-self-test` 実行で **78/78 PASSED**（[cli_args.log](logs/suite_p2_fix/cli_args.log)）、`--self-test`（52/52）は `BUILD_PLAIN`・`BUILD_PGO`・`BUILD_NDEBUG` で確認済みである。
 
-### 2.3 `R3` & `R5` 補足（`C-03` 安全ガード・証明期限・`NO_MATE`・履歴対プローブ）
+### 2.3 `R3` & `P2-01`（`C-03` 安全ガード・純粋探索 `strict_claim` 統一・証明期限・`NO_MATE`・履歴対プローブ）
 
-- [src/kagero_tsume.cpp](../../src/kagero_tsume.cpp) に `c03_minimal_safe_guard.patch` の 3 点に加え、`!cfg.verify_proof && (cfg.generate_proof_cert || cfg.generate_shortest_proof)` を `DfPnSolver::solve()` 入口で即座に `Verdict::UNKNOWN / AbortReason::VERIFICATION_FAILED / VerificationStatus::UNKNOWN` へ fail-closed させるガードを実装した。
-- [tools/stage_c/probe_c03_ghi_and_verify.cpp](../../tools/stage_c/probe_c03_ghi_and_verify.cpp)（Section 1〜7、`assertions_checked=140`、Plain / ASan+UBSan 全通過：[c03_probe.log](logs/suite_r1_r5/c03_probe.log)）にて以下を確認した：
-  - `verify_proof=false` 単独時は `strict_claim="unverified_search_only"`、証明書生成併用時は即時 fail-closed。
-  - 1手詰・3手詰の証明期限強制超過（`force_deadline_expired=true`）時、内部結果 `verdict=MATE, verified=true` であっても外部証明は `proof_status=UNKNOWN/VERIFY_TIME_LIMIT`, `has_cert=0`, `shortest!=SHORTEST_CERTIFIED`, `saved=0`。
-  - `NO_MATE` 経路：正常時は `proof_status=VALID` + `IndependentVerifier::verify == VALID`、証明期限超過時は `UNKNOWN/VERIFY_TIME_LIMIT`・`has_cert=0`・`saved=0`。
-  - 正当な履歴対比較：2 通りの合法先行手（`6lk1/... w` + `2a1a`、および `6l2/7k1/... w` + `2b1a`）から同一局面 `P1`（`6l1k/9/8P/... b G 1`）へ到達し、`s_fresh`/`s_reused` 探索および両 `conditional_on_initial_history` `MATE` 証明書が `VALID` で一致すること、さらに同一局面 `Q1`（`8k/.../7R1 b - 1`）と同一 DAG に対して履歴 A（`Q0_A + 2a1a`）では `Q0_A` への `REPETITION` が `VALID` となり、履歴 B（`Q0_B + 1b1a`）では `INVALID/INVALID_TERMINAL` となる履歴依存性を確認した。
+- [src/kagero_tsume.cpp](../../src/kagero_tsume.cpp) に `c03_minimal_safe_guard.patch` の 3 点および `!cfg.verify_proof && (cfg.generate_proof_cert || cfg.generate_shortest_proof)` の入口 fail-closed ガードを実装した。さらに Codex `P2-01` 指摘を受け、`DfPnSolver::solve()` の全 5 `return` 経路を単一 `finalize()` へ統合し、`!cfg.verify_proof && !cfg.generate_proof_cert && !cfg.generate_shortest_proof`（純粋探索）では `MATE` **および `NO_MATE`** の双方で `res.verified = false`, `res.strict_claim = "unverified_search_only"`、探索打切り・無効局面の `UNKNOWN` では `res.strict_claim = "unknown"` となることを全戻り経路で保証した。
+- [tools/stage_c/probe_c03_ghi_and_verify.cpp](../../tools/stage_c/probe_c03_ghi_and_verify.cpp)（Section 1〜7、`assertions_checked=164`、Plain / ASan+UBSan 全通過：[c03_probe.log](logs/suite_p2_fix/c03_probe.log)）にて、上記に加えて純粋探索 `NO_MATE` 2 局面での `"unverified_search_only"` 返却、純粋探索中断 5 経路（手番 `w` / `external_stop` / `force_deadline_expired` / `max_nodes=1` / `max_depth=1`）での `"unknown"` 維持、証明期限超過時の外部非認証、`NO_MATE` 証明経路、および正当な異なる履歴対の検証一致・履歴依存性を確認した。
 
-### 2.4 `R4` & `R5`（`CDX-01`〜`CDX-05`・`D27`〜`D59`）
+### 2.4 `R4` & `R5`（`CDX-01`〜`CDX-05`）・`P2-02`（`D27`/`D35` 証明書結合・`D35` 最短性分離）
 
-| 指摘 ID | 実装内容 | 検証結果（[cdx_neg_tests.log](logs/suite_r1_r5/cdx_neg_tests.log), [repro_lock.log](logs/suite_r1_r5/repro_lock.log)） |
+| 指摘 ID | 実装内容 | 検証結果（[cdx_neg_tests.log](logs/suite_p2_fix/cdx_neg_tests.log), [repro_lock.log](logs/suite_p2_fix/repro_lock.log)） |
 |---|---|---|
 | `CDX-01` | [verify_repro_lock.py](../../tools/stage_c/verify_repro_lock.py) でロック外に `EXPECTED_COMPONENTS_MANIFEST_SHA256`（`eeff227741b4b09afaa862625e9fb884c46da8619a09054e1a29516419741a30`）と各構成件数を固定し、ファイル／コンポーネント欠落時に `exit=2` | 負試験 2 件（ファイル削除・構成削除）ともに `exit=2`、正規ロックは 6 構成・173 ファイル不整合 0 |
 | `CDX-02` | [run_stage_c_suite.py](../../tools/stage_c/run_stage_c_suite.py) で空 `--items`・空トークン（`","`, `"D27,"`）・未知項目・結果欠落を `exit=2` で拒否 | 負試験 5 件（`""`, `"   "`, `",,, "`, `"D27,"`, `"NO_SUCH_ITEM"`）すべて `exit=2` |
 | `CDX-03` | `run_stage_c_suite.py` で `[TEST_SUMMARY]`・`assertions_checked >= MIN`・`Summary: 52/52 passed`・`test_cli_args: N/N PASSED` 等を厳格検査 | 負試験（空出力・`Summary:` 欠落モック）すべて非 0 失敗 |
-| `CDX-04` | [run_35_mutations.py](../../tools/stage_c/run_35_mutations.py) の `run_bin()` でランナー終了コード対 `status` 一致（`VALID=0 / INVALID=1 / UNKNOWN=2`）と厳格 JSON 形式・タイムアウトを検査し、異常終了を `CRASH`/`TIMEOUT` として `KILLED` から分離 | 負試験 3 件（`exit 42`, `timeout=1`, `VALID`+`exit 1` 不一致）を `CRASH`/`TIMEOUT` 判定。実 35 変異は **35/35 KILLED (`CRASH=0, TIMEOUT=0, INVALID=0, SURVIVED=0`)**（[mutations_35.log](logs/suite_r1_r5/mutations_35.log)） |
-| `CDX-05` & `R4` | `D27` は `--export-cert` + `--verify-cert` による独立証明 `VALID`（`mate` および `value_upper_bound` `proven_upper_bound=27`）と `plies=27` を必須検査、誤手数・無証明モック負試験で失敗化。`D59` は `UNKNOWN (reason=node_limit)` かつ `exit=0` を必須としつつ集計上は `UNKNOWN` を維持（`PASS` 昇格禁止） | `D27` solve/shortest ともに `plies=27, cert_status=VALID`（[deep_D27.log](logs/suite_r1_r5/deep_D27.log)）、負試験失敗化確認、`D59` `UNKNOWN (node_limit)`（[deep_D59.log](logs/suite_r1_r5/deep_D59.log)） |
+| `CDX-04` | [run_35_mutations.py](../../tools/stage_c/run_35_mutations.py) の `run_bin()` でランナー終了コード対 `status` 一致（`VALID=0 / INVALID=1 / UNKNOWN=2`）と厳格 JSON 形式・タイムアウトを検査し、異常終了を `CRASH`/`TIMEOUT` として `KILLED` から分離 | 負試験 3 件（`exit 42`, `timeout=1`, `VALID`+`exit 1` 不一致）を `CRASH`/`TIMEOUT` 判定。実 35 変異は **35/35 KILLED (`CRASH=0, TIMEOUT=0, INVALID=0, SURVIVED=0`)**（[mutations_35.log](logs/suite_p2_fix/mutations_35.log)） |
+| `CDX-05` & **`P2-02`** | `D27`・`D35` の `solve`/`shortest` 両方で `--export-cert` + `--verify-cert` を実行し、`verify_exported_cert_binding()` により JSON の `defender_hand_mode=="remaining"`, `attacker=="black"`, `ExactBoardKey` 正規一致（攻方手駒順・補完受方持駒正規化）, `initial_history_moves==[]`, `certificate_kind`（`mate` / `value_upper_bound`）, `claim`, `bound_plies`, `--verify-cert` `VALID/NONE` ＆ `proven_upper_bound==探索手数` を照合。さらに `mate_status` と `shortest_status`（`shortest=YES` かつ `claim=strict_mate_exact` 時のみ `PASS`、`shortest=NO` かつ `claim=strict_mate_upper_bound` 時は `D27` なら `FAIL`、その他は **`UNKNOWN`**）を分離記録 | `D27`: `mate_status=PASS`, `shortest_status=PASS`, `plies=27`, `cert_binding=OK`（[deep_D27.log](logs/suite_p2_fix/deep_D27.log)）。`P2-02` 負試験 5 件（別局面 UB=3 組合せ・同局面 25 vs 27 手数不一致・shortest 側別局面・非空初期履歴・`D35` 未証明最短性 `UNKNOWN` 判定）全通過 |
+| **`D35`** / `R4` (`D59`) | `D35`: `solve` は `MATE (plies=33, claim=strict_mate_upper_bound)` かつ `mate` 証明書 `VALID (proven_upper_bound=33)`、`shortest` は `MATE (plies=31, shortest=NO, claim=strict_mate_upper_bound)` かつ `value_upper_bound` 証明書 `VALID (proven_upper_bound=31)`（参考：別実行 `--cert-kind lb --cert-bound 30` では `UNKNOWN/VERIFY_NODE_LIMIT` で下界 30 未証明）。`D59`: `UNKNOWN (reason=node_limit, exit=0)` | `D35`: **`mate_status=PASS`, `shortest_status=UNKNOWN`**（全体状態 **`UNKNOWN`**、[deep_D35.log](logs/suite_p2_fix/deep_D35.log)）。`D59`: `UNKNOWN (node_limit)`（[deep_D59.log](logs/suite_p2_fix/deep_D59.log)） |
 
 ---
 
-## 3. 独立追試スイート結果（`d2b91d25b1b2e153db2a6464e6c822685987db61` `git archive`、全 32 項目）
+## 3. 独立追試スイート結果（`4e2c90d19be70079804b1ce4dc74d67814d11f08` `git archive`、全 33 項目）
 
-集計: **`PASS=31`, `FAIL=0`, `UNKNOWN=1` (`D59`), `TIMEOUT=0`, `SKIP=0`, `NOT_RUN=0`**（[summary.json](logs/suite_r1_r5/summary.json)）。`UNKNOWN`・`TIMEOUT`・`SKIP`・未実行を `PASS` に含めない方針どおり、`D59` は `UNKNOWN` として分離記録している。
+集計: **`PASS=31`, `FAIL=0`, `UNKNOWN=2` (`D35`, `D59`), `TIMEOUT=0`, `SKIP=0`, `NOT_RUN=0`**（[summary.json](logs/suite_p2_fix/summary.json)）。`UNKNOWN`・`TIMEOUT`・`SKIP`・未実行を `PASS` に含めない方針どおり、`D35`（最短性未証明）および `D59`（ノード上限未達）は `UNKNOWN` として分離記録している。
 
 | 項目 ID | 状態 | 実測内容（AGY 自己実行結果） |
 |---|---|---|
 | `REPRO_LOCK` | **PASS** | `verify_repro_lock`: 6 コンポーネント 173 ファイル SHA-256 一致・不整合 0（`rulings=18665b8d` 含む） |
 | `CLI_ARGS` | **PASS** | `test_cli_args.py --skip-self-test`: **78/78 PASSED**（R2 `--verify-cert` / `--export-cert` + R5 契約網羅） |
 | `BUILD_PLAIN` | **PASS** | `--self-test` 52/52 + Phase 2A..2F（`assertions={'2a': 179, '2b': 237, '2c': 44, '2d': 81, '2e': 36, '2f': 51}`） |
-| `BUILD_PGO` | **PASS** | `make pgo` + `--self-test` 52/52 |
+| `BUILD_PGO` | **PASS** | `make pgo` + `--self-test` 52/52 + テスト別 PGO プロファイル Phase 2A..2F（`assertions={'2a': 179, '2b': 237, '2c': 44, '2d': 81, '2e': 36, '2f': 51}`、[build_pgo.log](logs/suite_p2_fix/build_pgo.log)） |
 | `BUILD_NDEBUG` | **PASS** | `-DNDEBUG --self-test` 52/52 + Phase 2A..2F 全検査件数一致（`2a:179, 2b:237, 2c:44, 2d:81, 2e:36, 2f:51`）+ 誤結果注入 (`exit=1`) |
+| `ORACLE_SPECIAL_PATH` | **PASS** | `KAGERO_ORACLE_BIN=".../spaced dir/tsume oracle;a$b!"` で Phase 2B (`237`)・Phase 2F (`51`) 全通過（[oracle_special_path.log](logs/suite_p2_fix/oracle_special_path.log)） |
 | `SAN_ASAN_UBSAN` | **PASS** | Phase 2A〜2F ASan+UBSan 全通過 |
 | `SAN_TSAN` | **PASS** | Phase 2A〜2F TSan 全通過 |
 | `STRESS_4T_8T` | **PASS** | `tsan_stress_verified`（1T/4T/8T × 6 局面 × 2 ラウンド = 36 実行、Plain / ASan+UBSan / TSan 全通過） |
 | `CERT_REPRO` | **PASS** | `cert_repro_updated` Plain + ASan+UBSan 全通過（`assertions_checked=66`） |
-| `C03_PROBE` | **PASS** | `probe_c03_ghi_and_verify` Plain + ASan+UBSan 全通過（`assertions_checked=140`） |
+| `C03_PROBE` | **PASS** | `probe_c03_ghi_and_verify` Plain + ASan+UBSan 全通過（`assertions_checked=164`、P2-01 `NO_MATE`/`UNKNOWN` 全戻り経路含む） |
 | `MUTATIONS_35` | **PASS** | 全 35 変異 **35/35 KILLED**（`SURVIVED=0, INVALID=0, CRASH=0, TIMEOUT=0, NOT_RUN=0`） |
-| `CDX_NEG_TESTS` | **PASS** | `test_cdx_negative_cases`: **13/13 ALL PASSED**（`CDX-01..05` 全負試験失敗化確認） |
+| `CDX_NEG_TESTS` | **PASS** | `test_cdx_negative_cases`: **18/18 ALL PASSED**（`CDX-01..05` 13 件 + `P2-02` 5 件全失敗化確認） |
 | `AGY-03`, `04`, `06`, `10`, `11` | **PASS** | `probe_agy_rulings` 各 ID 個別通過（`AGY-04`/`11` は制約明示のうえ分離課題継続） |
 | `AGY-12` | **PASS** | `lean KageroPhase2.lean` exit=0, `sorry`/独自公理 0（C++ refinement は `PO-01`/`PO-02` として分離継続） |
 | `RULING-01` .. `RULING-10` | **PASS** | `probe_agy_rulings` 全 10 ID 個別通過 |
-| `D27` | **PASS** | `solve`: MATE plies=27 nodes=1 `cert_status=VALID` (`471.1ms`) / `shortest`: MATE plies=27 nodes=266,003 `cert_status=VALID` (`355.4ms`) |
-| `D35` | **PASS** | `solve`: MATE plies=33 nodes=265,686 / `shortest`: MATE plies=31 nodes=3,000,000 |
-| `D43` | **PASS** | `solve`: MATE plies=55 nodes=96,714 / `shortest`: MATE plies=49 nodes=1,036,491 |
-| **`D59`** | **`UNKNOWN`** | `solve`: `UNKNOWN (reason=node_limit)` nodes=3,000,000 (`2681.4ms`) / `shortest`: `UNKNOWN (reason=node_limit)` nodes=3,000,000 (`2690.1ms`), `exit=0` |
+| `D27` | **PASS** | `mate_status=PASS`, `shortest_status=PASS`, `solve`: MATE plies=27 `cert_status=VALID` (`cert_binding=OK`, `464.4ms`) / `shortest`: MATE plies=27 `shortest=YES` `claim=strict_mate_exact` `cert_status=VALID` (`cert_binding=OK`, `359.3ms`) |
+| **`D35`** | **`UNKNOWN`** | **`mate_status=PASS`, `shortest_status=UNKNOWN`**: `solve` MATE plies=33 `cert_status=VALID` (`cert_binding=OK`) / `shortest` MATE plies=31 **`shortest=NO` `claim=strict_mate_upper_bound`** `cert_status=VALID` (`cert_binding=OK`, `nodes=3,000,000`) |
+| `D43` | **PASS** | `mate_status=PASS`, `shortest_status=PASS`: `solve` MATE plies=55 (`96,714` nodes) / `shortest` MATE plies=49 `shortest=YES` `claim=strict_mate_exact` (`1,036,491` nodes) |
+| **`D59`** | **`UNKNOWN`** | `mate_status=UNKNOWN`, `shortest_status=UNKNOWN`: `solve` / `shortest` とも `UNKNOWN (reason=node_limit)` `nodes=3,000,000`, `exit=0` |
 
 ---
 
-## 4. 残存証明義務・未検証事項・状態区分
+## 4. 残存証明義務・GMN-00 裁定待ち事項・状態区分
 
-1. **実装・AGY 自己検証済み（`R1`〜`R5`、`C-01`〜`C-06`）**:
-   - 上記セクション 1〜3 のとおり、GMN-00 裁定 `R1..R5` の全実装と `git archive d2b91d25b1b2e153db2a6464e6c822685987db61` 隔離再検証（32 項目 + 空白/記号 Oracle パス）を完了した。
-2. **継続分離事項（Post-Stage D 追跡義務：`STAGE_C_FINAL_RULINGS.md` 記載）**:
-   - `PO-01` / `PO-02` (`AGY-12`): `Lean ⇔ C++` の `ExactBoardKey`・合法手生成・DAG `Dep(v)` 伝播の機械検証済み refinement 証明。
-   - `PO-03` (`C-03`): 探索 `TT` (`DfPnSolver::mid`) 内 `ST_PROVEN` 再利用時の $\mathrm{Rec}(\rho') \cap \mathrm{Reach}(\Pi_p) = \emptyset$ の探索器側直接保証（空初期履歴入口では `IndependentVerifier` TCB により防御）。
-   - `PO-04` (`AGY-11`): USI 初期履歴の探索引渡しと有界 TT (`BTT`) 再入世代管理の再設計。
-   - `PO-05` (`AGY-04`): 移動合の代数的ショートカット許容条件の一般証明（v1 は全面不許可で安全側運用）。
-   - `PO-06` (`R4` / `D59`): 300 万ノード超過となる超長手数・大合駒空間の探索性能改善。
-3. **環境制約により未実施**:
+1. **実装・AGY 自己検証済み（`R1`〜`R5`、`P2-01`、`P2-02`）**:
+   - 上記セクション 1〜3 のとおり、`git archive 4e2c90d19be70079804b1ce4dc74d67814d11f08` 隔離環境にて全 33 項目の自己再検証を完了した。今回の作業範囲で `PO-01`〜`PO-06` に関連する新たな具体的健全性欠陥は確認されなかった。
+2. **GMN-00 裁定要請（新規・受入基準の解釈／運用判断）**:
+   - **`D35` 最短性未証明 (`shortest_status=UNKNOWN`) の扱い**: `D35` は 300 万ノード・8 秒上限下で 33 手 / 31 手の `MATE` および独立検証済み証明書（`mate` / `value_upper_bound`）までは確実に到達・認証している一方、31 手未満を否定する下界（例：`bound=30`）は上限超過により未証明であり `shortest=NO` / `claim=strict_mate_upper_bound` を返す。現行基準では `D35` の全体状態は `UNKNOWN` となるため、**Stage C 受入基準上「`D35` の `mate_status=PASS` + `shortest_status=UNKNOWN` を `D59` と同様に性能制約として許容するか、予算拡大等で最短性証明を必須とするか」について GMN-00 の正式裁定を要請する**（裁定確定・Codex 再監査完了まで `Stage C HOLD` / `Stage D NO-GO` を維持する）。
+3. **継続分離事項（Post-Stage D 追跡義務：`STAGE_C_FINAL_RULINGS.md` 記載）**:
+   - `PO-01` / `PO-02` (`AGY-12`), `PO-03` (`C-03`), `PO-04` (`AGY-11`), `PO-05` (`AGY-04`), `PO-06` (`R4` / `D59`)。
+4. **環境制約により未実施**:
    - Apple Silicon macOS 環境のため **LeakSanitizer (LSan)** 単体検証は未実施（ASan+UBSan+TSan の 3 ビルド全通過で代替）。
-4. **独立再監査待ち**:
-   - Codex による `fix/stage-c-audit-remediation` 確定 SHA の `git archive` 上での全 32 項目独立再監査および Stage C 承認可否判定（承認前まで `Stage C HOLD` / `Stage D NO-GO` を維持する）。
+5. **独立再監査待ち**:
+   - Codex による `fix/stage-c-audit-remediation` 確定 SHA の `git archive` 上での全 33 項目独立再監査および Stage C 承認可否判定。
 
 ---
 
 ## 5. Codex（CDX）向け独立再監査手順
-
-すべてのコマンドは確定 SHA の `git archive` から隔離実行でき、ホスト固有パスに依存しない。
 
 ```bash
 KT_REPO="<KT_REPO>"
@@ -141,13 +140,10 @@ python3 "$KT_REPO/tools/stage_c/verify_repro_lock.py" \
   --lock "$KT_REPO/docs/stage_c_remediation/STAGE_C_REPRODUCIBILITY_LOCK.json" \
   --kt-repo "$KT_REPO" --oracle-repo "$ORACLE_REPO" --adv-repo "$ADV_REPO"
 
-# 2. 全 32 項目隔離スイート一括独立再実行（CDX_NEG_TESTS / C03_PROBE / MUTATIONS_35 / D27 証明検証含む）
+# 2. 全 33 項目隔離スイート一括独立再実行（BUILD_PGO 2A-2F / ORACLE_SPECIAL_PATH / CDX_NEG_TESTS 18件 / D27・D35 証明書照合含む）
 python3 "$KT_REPO/tools/stage_c/run_stage_c_suite.py" \
   --kt-repo "$KT_REPO" --kt-commit "$KT_SHA" \
   --oracle-repo "$ORACLE_REPO" \
   --adv-repo "$ADV_REPO" \
   --items all --out-dir "$OUT"
-
-# 3. 単独 CLI 全 79 件確認（--self-test 52/52 + R2 --verify-cert / --export-cert 含む）
-# python3 "$KT_REPO/tests/test_cli_args.py" --bin "<built_kagero_tsume>" --dataset-dir "$KT_REPO/docs/phase2_adversarial_dataset"
 ```

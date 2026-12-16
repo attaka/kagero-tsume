@@ -2704,6 +2704,7 @@ public:
             req.attacker = proof::Color::BLACK;
             req.bound_plies = bound_plies;
             req.budget = ebudget;
+            req.strict_hint_only = cfg.strict_proof_hint_only;
             req.hint_fn = make_lb_hint_fn();
 
             auto tb0 = std::chrono::steady_clock::now();

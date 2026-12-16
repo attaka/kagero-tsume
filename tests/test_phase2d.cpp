@@ -648,6 +648,106 @@ int main() {
               nm_only.lb_verification.status == VerificationStatus::VALID &&
               nm_only.proven_lower_bound.has_value() && !nm_only.proven_lower_bound->is_finite(),
               "RULING06_NO_MATE_alone_LB_ONLY_infinite");
+
+        // MC01..MC10 (RULING-05): Shortest-bound classification & integration regression
+        bool mc01 = (classify_shortest_bounds(5u, fin(2u)) == ShortestProofStatus::UNDETERMINED_GAP &&
+                     classify_shortest_bounds(3u, fin(2u)) == ShortestProofStatus::SHORTEST_CERTIFIED &&
+                     classify_shortest_bounds(5u, fin(1u)) == ShortestProofStatus::UNDETERMINED_GAP &&
+                     classify_shortest_bounds(3u, fin(1u)) == ShortestProofStatus::SHORTEST_CERTIFIED);
+        check(mc01, "MC01_monotonicity_tightening_ub");
+
+        bool mc02 = (classify_shortest_bounds(5u, fin(2u)) == ShortestProofStatus::UNDETERMINED_GAP &&
+                     classify_shortest_bounds(5u, fin(3u)) == ShortestProofStatus::SHORTEST_CERTIFIED &&
+                     classify_shortest_bounds(5u, fin(4u)) == ShortestProofStatus::SHORTEST_CERTIFIED &&
+                     classify_shortest_bounds(5u, fin(5u)) == ShortestProofStatus::REJECTED_CONTRADICTION);
+        check(mc02, "MC02_monotonicity_raising_lb");
+
+        bool mc03 = true;
+        for (uint32_t even_ub : {0u, 2u, 4u, 6u, 100u}) {
+            for (uint32_t l = 0u; l <= even_ub + 1u; ++l) {
+                if (classify_shortest_bounds(even_ub, fin(l)) == ShortestProofStatus::SHORTEST_CERTIFIED) {
+                    mc03 = false;
+                }
+            }
+        }
+        check(mc03, "MC03_even_ub_never_certified");
+
+        bool mc04 = true;
+        for (uint32_t u : {0u, 1u, 2u, 3u, 5u, 10u}) {
+            if (classify_shortest_bounds(u, fin(u)) != ShortestProofStatus::REJECTED_CONTRADICTION) {
+                mc04 = false;
+            }
+        }
+        check(mc04, "MC04_lb_eq_ub_rejected");
+
+        bool mc05 = true;
+        for (uint32_t u : {0u, 1u, 2u, 3u, 5u}) {
+            if (classify_shortest_bounds(u, SatBound::infinite()) != ShortestProofStatus::REJECTED_CONTRADICTION) {
+                mc05 = false;
+            }
+        }
+        check(mc05, "MC05_lb_infinite_rejected");
+
+        const uint32_t max_fin = SatBound::MAX_FINITE; // even (UINT32_MAX - 1)
+        const uint32_t max_odd = max_fin - 1u;
+        bool mc06 = (classify_shortest_bounds(max_fin, SatBound::max_finite()) == ShortestProofStatus::REJECTED_CONTRADICTION &&
+                     classify_shortest_bounds(max_fin, fin(max_fin - 1u)) == ShortestProofStatus::UNDETERMINED_GAP &&
+                     classify_shortest_bounds(max_odd, fin(max_odd - 1u)) == ShortestProofStatus::SHORTEST_CERTIFIED &&
+                     classify_shortest_bounds(max_odd, fin(max_odd - 2u)) == ShortestProofStatus::SHORTEST_CERTIFIED &&
+                     classify_shortest_bounds(max_odd, fin(max_odd - 3u)) == ShortestProofStatus::UNDETERMINED_GAP);
+        check(mc06, "MC06_max_finite_no_overflow");
+
+        MateExtractionRequest req_mate3 = req_ub3;
+        req_mate3.kind = CertificateKind::MATE;
+        req_mate3.bound_plies = std::nullopt;
+        auto ext_mate3 = MateDagExtractor::extract(req_mate3);
+        assert(ext_mate3.status == ExtractionStatus::EXTRACTED && ext_mate3.cert.has_value());
+        auto mc07 = ShortestProofIntegrator::integrate(*ext_mate3.cert, *ext_lb2.cert);
+        check(mc07.status == ShortestProofStatus::SHORTEST_CERTIFIED &&
+              mc07.certified_shortest_plies == 3u,
+              "MC07_integrate_mate_and_lb");
+
+        auto mc08_a = ShortestProofIntegrator::integrate(*ext_lb2.cert, *ext_lb2.cert);
+        auto mc08_b = ShortestProofIntegrator::integrate(*ext_ub3.cert, *ext_ub3.cert);
+        check(mc08_a.status == ShortestProofStatus::UNDETERMINED_VERIFICATION_FAILED &&
+              mc08_b.status == ShortestProofStatus::UNDETERMINED_VERIFICATION_FAILED,
+              "MC08_wrong_certificate_kind_rejected");
+
+        LowerBoundExtractionRequest req_open;
+        req_open.ruleset = Ruleset::core_v1();
+        req_open.initial_sfen = "4k4/9/9/9/9/9/9/9/9 b - 1";
+        req_open.attacker = proof::Color::BLACK;
+        req_open.bound_plies = 2;
+        auto ext_open = LowerBoundDagExtractor::extract(req_open);
+        assert(ext_open.status == ExtractionStatus::EXTRACTED && ext_open.cert.has_value());
+        auto mc09 = ShortestProofIntegrator::integrate(std::nullopt, ext_open.cert);
+        check(mc09.status == ShortestProofStatus::LB_ONLY &&
+              mc09.lb_verification.status == VerificationStatus::VALID &&
+              mc09.proven_lower_bound.has_value() && !mc09.proven_lower_bound->is_finite(),
+              "MC09_lb_with_no_checks_gives_lb_only_infinite");
+
+        auto mc10_a = ShortestProofIntegrator::integrate(std::nullopt, std::nullopt);
+        auto mc10_b = ShortestProofIntegrator::integrate_json(std::nullopt, std::nullopt);
+        check(mc10_a.status == ShortestProofStatus::UNDETERMINED_VERIFICATION_FAILED &&
+              mc10_b.status == ShortestProofStatus::UNDETERMINED_VERIFICATION_FAILED,
+              "MC10_integrate_both_nullopt_rejected");
+
+        // RULING-06: strict_hint_only fail-closed in LowerBoundDagExtractor
+        LowerBoundExtractionRequest req_strict;
+        req_strict.ruleset = Ruleset::core_v1();
+        req_strict.initial_sfen = sfen_3;
+        req_strict.attacker = proof::Color::BLACK;
+        req_strict.bound_plies = 2;
+        req_strict.strict_hint_only = true;
+        auto ext_strict_empty = LowerBoundDagExtractor::extract(req_strict);
+
+        req_strict.hint_fn = [](const ExactBoardKey&, uint32_t) {
+            return std::vector<std::string>{"9i9h"};
+        };
+        auto ext_strict_bad = LowerBoundDagExtractor::extract(req_strict);
+        check(ext_strict_empty.status == ExtractionStatus::FAILED && !ext_strict_empty.cert.has_value() &&
+              ext_strict_bad.status == ExtractionStatus::FAILED && !ext_strict_bad.cert.has_value(),
+              "RULING06_LB_strict_hint_only_fails_closed");
     }
 
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";

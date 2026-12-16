@@ -52,6 +52,7 @@ def main() -> int:
 
     repos = {
         "base_rc": args.kt_repo,
+        "rulings": args.kt_repo,
         "oracle": args.oracle_repo,
         "dataset_61": args.adv_repo or args.kt_repo,
         "stress": args.stress_repo or args.kt_repo,

@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Tuple
 
 DEFAULT_SHAS = {
     "base_rc": "9c5b6bf6d669b761684af6de2a9eb8b6aee5f8b1",
+    "rulings": "4ccf90de19a17227f8d14e824e4c4d1a8bd25b13",
     "stage_c_audit": "fe3c4cab02776cfa9f91ca4d368b688d4f8da548",
     "oracle": "22f8c05751878d9e8d7901675fa65cbfeb981ff2",
     "dataset_61": "409d58efa74bbc1add999fde2584ae417834ca6a",
@@ -71,6 +72,7 @@ def build_lock(
     # Verify exact full SHAs exist
     resolved = {
         "base_rc": subprocess.check_output(["git", "-C", str(kt_repo), "rev-parse", f"{DEFAULT_SHAS['base_rc']}^{{commit}}"], text=True).strip(),
+        "rulings": subprocess.check_output(["git", "-C", str(kt_repo), "rev-parse", f"{DEFAULT_SHAS['rulings']}^{{commit}}"], text=True).strip(),
         "stage_c_audit": subprocess.check_output(["git", "-C", str(audit_repo), "rev-parse", f"{DEFAULT_SHAS['stage_c_audit']}^{{commit}}"], text=True).strip(),
         "oracle": subprocess.check_output(["git", "-C", str(oracle_repo), "rev-parse", f"{DEFAULT_SHAS['oracle']}^{{commit}}"], text=True).strip(),
         "dataset_61": subprocess.check_output(["git", "-C", str(adv_repo), "rev-parse", f"{DEFAULT_SHAS['dataset_61']}^{{commit}}"], text=True).strip(),
@@ -90,6 +92,10 @@ def build_lock(
         "docs/PHASE2_RC_FINAL_RECONCILIATION.md",
         "docs/RESEARCH_ARTIFACT_LOCK.json",
         "docs/phase2_adversarial_dataset",
+    ]
+    rulings_paths = [
+        "docs/stage_c_remediation/STAGE_C_FINAL_RULINGS.md",
+        "docs/stage_c_remediation/STAGE_C_RULING_LEDGER.md",
     ]
     oracle_paths = [
         "oracle/Makefile",
@@ -119,9 +125,9 @@ def build_lock(
     return {
         "schema_version": "kagero.stage_c_repro_lock.v1",
         "circular_reference_policy": (
-            "Hashes ONLY external immutable commits archived via `git archive` "
-            "(base_rc, stage_c_audit, oracle, dataset_61, stress). "
-            "Never embeds any commit SHA from fix/stage-c-audit-remediation to avoid self-referential circularity."
+            "Hashes ONLY immutable ancestor/external commits archived via `git archive` "
+            "(base_rc, rulings, stage_c_audit, oracle, dataset_61, stress). "
+            "Never embeds any commit SHA that writes or updates this lock file to avoid self-referential circularity."
         ),
         "dataset_versions": {
             "dataset_47_bundled": {
@@ -141,6 +147,10 @@ def build_lock(
             "base_rc": {
                 "commit": resolved["base_rc"],
                 "files": hash_entries(kt_repo, resolved["base_rc"], base_rc_paths),
+            },
+            "rulings": {
+                "commit": resolved["rulings"],
+                "files": hash_entries(kt_repo, resolved["rulings"], rulings_paths),
             },
             "oracle": {
                 "commit": resolved["oracle"],

@@ -1,6 +1,6 @@
 {
   "schema_version": "kagero.stage_c_repro_lock.v1",
-  "circular_reference_policy": "Hashes ONLY external immutable commits archived via `git archive` (base_rc, stage_c_audit, oracle, dataset_61, stress). Never embeds any commit SHA from fix/stage-c-audit-remediation to avoid self-referential circularity.",
+  "circular_reference_policy": "Hashes ONLY immutable ancestor/external commits archived via `git archive` (base_rc, rulings, stage_c_audit, oracle, dataset_61, stress). Never embeds any commit SHA that writes or updates this lock file to avoid self-referential circularity.",
   "dataset_versions": {
     "dataset_47_bundled": {
       "repo_role": "base_rc",
@@ -383,6 +383,21 @@
           "path": "src/proof/verifier.hpp",
           "size_bytes": 2781,
           "sha256": "3384f7bf7c01e3d4cd1be54bf0ae9330f498dab32f235a832bc98625f5719bc3"
+        }
+      ]
+    },
+    "rulings": {
+      "commit": "4ccf90de19a17227f8d14e824e4c4d1a8bd25b13",
+      "files": [
+        {
+          "path": "docs/stage_c_remediation/STAGE_C_FINAL_RULINGS.md",
+          "size_bytes": 20336,
+          "sha256": "84f60cc0ffc906db4ace9ab5e31c52024976cb141ed572becf7180c3c6199c40"
+        },
+        {
+          "path": "docs/stage_c_remediation/STAGE_C_RULING_LEDGER.md",
+          "size_bytes": 4359,
+          "sha256": "16a2ceb73c90748dd0575ed022e02d5d3e97d682f51dc148a655c86023779bab"
         }
       ]
     },

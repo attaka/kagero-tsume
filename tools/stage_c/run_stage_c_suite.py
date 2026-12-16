@@ -32,6 +32,7 @@ ALL_ITEMS = [
     "SAN_TSAN",
     "STRESS_4T_8T",
     "CERT_REPRO",
+    "C03_PROBE",
     "MUTATIONS_35",
     "AGY-03",
     "AGY-04",
@@ -235,7 +236,6 @@ def main() -> int:
 
         env_runtime = {
             "KAGERO_ORACLE_BIN": str(oracle_bin),
-            "KAGERO_ADV_DIR": str(adv_dir),
         }
 
         deep_sfens: Optional[Dict[str, str]] = None
@@ -275,7 +275,13 @@ def main() -> int:
             elif item == "CLI_ARGS":
                 lp = logs_dir / "cli_args.log"
                 rc, out, _ = run_cmd(
-                    ["python3", str(kt_dir / "tests" / "test_cli_args.py"), "--bin", str(plain_bin), "--skip-self-test"],
+                    [
+                        "python3",
+                        str(kt_dir / "tests" / "test_cli_args.py"),
+                        "--bin", str(plain_bin),
+                        "--dataset-dir", str(kt_dir / "docs" / "phase2_adversarial_dataset"),
+                        "--skip-self-test",
+                    ],
                     kt_dir, lp,
                 )
                 rec(item, "PASS" if rc == 0 else "FAIL", out.strip().splitlines()[-1] if out.strip() else f"exit={rc}", lp)
@@ -411,6 +417,28 @@ def main() -> int:
                         ok = False
                 rec(item, "PASS" if ok else "FAIL", "cert_repro_updated (RULING-06 API) Plain + ASan+UBSan", lp)
 
+            elif item == "C03_PROBE":
+                lp = logs_dir / "c03_probe.log"
+                ok = True
+                for mode, flags in [
+                    ("plain", ["-O2"]),
+                    ("asan_ubsan", ["-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]),
+                ]:
+                    p3bin = bdir / f"c03_probe_{mode}"
+                    rc_c, _, _ = run_cmd(
+                        [
+                            "clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-pthread", *flags,
+                            f"-I{kt_dir / 'src'}", f"-I{kt_dir / 'tests'}",
+                            str(kt_dir / "tools" / "stage_c" / "probe_c03_ghi_and_verify.cpp"),
+                            *proof_srcs, "-o", str(p3bin),
+                        ],
+                        kt_dir, lp, append=True,
+                    )
+                    rc_r, _, _ = run_cmd([str(p3bin)], kt_dir, lp, append=True) if rc_c == 0 else (rc_c, "", 0.0)
+                    if rc_c != 0 or rc_r != 0:
+                        ok = False
+                rec(item, "PASS" if ok else "FAIL", "probe_c03_ghi_and_verify (R3 guards) Plain + ASan+UBSan", lp)
+
             elif item == "MUTATIONS_35":
                 lp = logs_dir / "mutations_35.log"
                 mjson = out_dir / "mutations_35.json"
@@ -476,22 +504,29 @@ def main() -> int:
                         continue
                     vm = re.search(r"Verdict\s*:\s*(\S+)(.*)", out)
                     nm = re.search(r"Stats\s*:\s*nodes=(\d+)", out)
+                    rm = re.search(r"reason=([A-Za-z0-9_]+)", out)
                     verdict_tok = vm.group(1) if vm else "MISSING"
+                    reason_tok = rm.group(1) if rm else None
                     nodes_val = int(nm.group(1)) if nm else -1
                     plies_m = re.search(r"plies=(\d+)", out)
                     plies_val = int(plies_m.group(1)) if plies_m else None
                     if verdict_tok == "MATE":
                         m_status = "PASS"
                     elif verdict_tok == "UNKNOWN":
-                        m_status = "UNKNOWN"
-                        if overall_status == "PASS":
-                            overall_status = "UNKNOWN"
+                        if item == "D59" and reason_tok != "node_limit":
+                            m_status = "FAIL"
+                            overall_status = "FAIL"
+                        else:
+                            m_status = "UNKNOWN"
+                            if overall_status == "PASS":
+                                overall_status = "UNKNOWN"
                     else:
                         m_status = "FAIL"
                         overall_status = "FAIL"
                     mode_outcomes[mode] = {
                         "status": m_status,
                         "verdict": verdict_tok,
+                        "reason": reason_tok,
                         "plies": plies_val,
                         "nodes": nodes_val,
                         "wall_ms": round(wall_ms, 1),

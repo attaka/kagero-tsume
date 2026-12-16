@@ -303,7 +303,9 @@ static void test_normalization_and_mutants() {
     // Mutant 2: remove 1 evasion from BASE-02 DEFEND_AND -> MISSING_BRANCH
     {
         ProofCertificate c;
-        assert(parse_certificate_json(read_file_str(base_files[1]), c).status == VerificationStatus::VALID);
+        const auto pr = parse_certificate_json(read_file_str(base_files[1]), c);
+        if (pr.status != VerificationStatus::VALID) std::abort();
+        assert(pr.status == VerificationStatus::VALID);
         bool mutated = false;
         for (auto& n : c.dag.nodes) {
             if (n.kind == DagNodeKind::DEFEND_AND && !n.edges.empty()) {
@@ -312,6 +314,7 @@ static void test_normalization_and_mutants() {
                 break;
             }
         }
+        if (!mutated) std::abort();
         assert(mutated);
         auto r = IndependentVerifier::verify(c);
         assert(r.status == VerificationStatus::INVALID);
@@ -321,7 +324,9 @@ static void test_normalization_and_mutants() {
     // Mutant 3: duplicate 1 check in BASE-03 ATTACK_ALL -> EXTRA_OR_DUPLICATE_BRANCH
     {
         ProofCertificate c;
-        assert(parse_certificate_json(read_file_str(base_files[2]), c).status == VerificationStatus::VALID);
+        const auto pr = parse_certificate_json(read_file_str(base_files[2]), c);
+        if (pr.status != VerificationStatus::VALID) std::abort();
+        assert(pr.status == VerificationStatus::VALID);
         c.dag.nodes[0].edges.push_back(c.dag.nodes[0].edges[0]);
         auto r = IndependentVerifier::verify(c);
         assert(r.status == VerificationStatus::INVALID);
@@ -334,10 +339,18 @@ static std::vector<std::string> run_oracle_list_moves(const std::string& sfen) {
     const std::string oracle_bin = (env_oracle && env_oracle[0] != '\0')
         ? std::string(env_oracle)
         : std::string("/Users/ataka/kagero-tsume-oracle/oracle/tsume_oracle");
-    int pipefd[2];
-    assert(pipe(pipefd) == 0);
+    int pipefd[2] = {-1, -1};
+    if (pipe(pipefd) != 0) {
+        std::perror("pipe");
+        std::abort();
+    }
     pid_t pid = fork();
-    assert(pid >= 0);
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        std::perror("fork");
+        std::abort();
+    }
     if (pid == 0) {
         close(pipefd[0]);
         if (dup2(pipefd[1], STDOUT_FILENO) < 0) _exit(126);
@@ -360,7 +373,9 @@ static std::vector<std::string> run_oracle_list_moves(const std::string& sfen) {
         } else if (n == 0) {
             break;
         } else if (errno != EINTR) {
-            assert(false && "read from oracle pipe failed");
+            close(pipefd[0]);
+            std::perror("read");
+            std::abort();
         }
     }
     close(pipefd[0]);
@@ -369,15 +384,24 @@ static std::vector<std::string> run_oracle_list_moves(const std::string& sfen) {
     do {
         w = waitpid(pid, &status, 0);
     } while (w < 0 && errno == EINTR);
-    assert(w == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    if (w != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        std::cerr << "oracle process failed: " << oracle_bin << "\n";
+        std::abort();
+    }
     std::vector<std::string> moves;
     size_t pos = out.find("\"moves\":[");
-    assert(pos != std::string::npos);
+    if (pos == std::string::npos) {
+        std::cerr << "oracle output missing moves array\n";
+        std::abort();
+    }
     pos += 9;
     while (pos < out.size() && out[pos] != ']') {
         if (out[pos] == '"') {
             size_t endq = out.find('"', pos + 1);
-            assert(endq != std::string::npos);
+            if (endq == std::string::npos) {
+                std::cerr << "oracle output malformed string\n";
+                std::abort();
+            }
             moves.push_back(out.substr(pos + 1, endq - pos - 1));
             pos = endq + 1;
         } else {

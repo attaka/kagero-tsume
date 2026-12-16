@@ -87,7 +87,46 @@ int main() {
             KAGERO_TEST_REQUIRE(r_unver.strict_claim == "unverified_search_only");
         } else if (r_true.verdict == Verdict::NO_MATE) {
             KAGERO_TEST_REQUIRE(r_unver.verdict == Verdict::NO_MATE);
+            KAGERO_TEST_REQUIRE(!r_unver.verified);
+            KAGERO_TEST_REQUIRE(r_unver.strict_claim == "unverified_search_only");
         }
+    }
+
+    // 1b. P2-01 regression: pure search (verify_proof=false, no cert) UNKNOWN abort paths must keep strict_claim="unknown"
+    {
+        auto check_unver_unknown = [](const char* label, const char* sfen, auto setup_cfg) {
+            Position p;
+            KAGERO_TEST_REQUIRE(p.parse_sfen(sfen));
+            DfPnSolver s(1u << 14);
+            SolverConfig cfg;
+            cfg.verify_proof = false;
+            cfg.generate_proof_cert = false;
+            cfg.generate_shortest_proof = false;
+            setup_cfg(cfg);
+            auto r = s.solve(p, cfg);
+            std::cout << "[P2_01_UNKNOWN] case=" << label
+                      << " verdict=" << static_cast<int>(r.verdict)
+                      << " verified=" << r.verified
+                      << " claim=\"" << r.strict_claim << "\"\n";
+            KAGERO_TEST_REQUIRE(r.verdict == Verdict::UNKNOWN);
+            KAGERO_TEST_REQUIRE(!r.verified);
+            KAGERO_TEST_REQUIRE(r.strict_claim == "unknown");
+        };
+
+        check_unver_unknown("invalid_side_w", "7lk/9/8G/9/9/9/9/9/9 w G 1", [](SolverConfig&) {});
+        std::atomic<bool> stop_flag{true};
+        check_unver_unknown("pre_external_stop", "7lk/9/8G/9/9/9/9/9/9 b G 1", [&](SolverConfig& c) {
+            c.external_stop = &stop_flag;
+        });
+        check_unver_unknown("force_deadline", "7lk/9/8G/9/9/9/9/9/9 b G 1", [](SolverConfig& c) {
+            c.force_deadline_expired = true;
+        });
+        check_unver_unknown("node_limit_non_m1", "7nk/6pg1/5PPPP/9/9/9/9/9/9 b R2G 1", [](SolverConfig& c) {
+            c.max_nodes = 1;
+        });
+        check_unver_unknown("depth_limit_3ply", "7lk/7n1/6R2/6B2/9/9/9/9/9 b p 1", [](SolverConfig& c) {
+            c.max_depth = 1;
+        });
     }
 
     // 2. R3 guard: verify_proof=false + generate_shortest_proof=true must fail closed at entry on 3-ply mate

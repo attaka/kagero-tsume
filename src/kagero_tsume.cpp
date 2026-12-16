@@ -2233,6 +2233,20 @@ public:
         path_.clear();
         tt_.new_search();
 
+        auto finalize = [&]() -> SolveResult {
+            if (!cfg.verify_proof && !cfg.generate_proof_cert && !cfg.generate_shortest_proof) {
+                res.verified = false;
+                if (res.verdict == Verdict::MATE || res.verdict == Verdict::NO_MATE) {
+                    res.strict_claim = "unverified_search_only";
+                } else {
+                    res.strict_claim = "unknown";
+                }
+            }
+            res.stats = stats_;
+            res.stats.elapsed_ms = elapsed_ms(t0);
+            return res;
+        };
+
         if (!cfg.verify_proof && (cfg.generate_proof_cert || cfg.generate_shortest_proof)) {
             res.verdict = Verdict::UNKNOWN;
             res.verified = false;
@@ -2246,23 +2260,19 @@ public:
             res.lb_proof_message = res.proof_message;
             res.shortest_proof_status = proof::ShortestProofStatus::UNDETERMINED_VERIFICATION_FAILED;
             res.shortest_proof_message = res.proof_message;
-            res.stats = stats_;
-            res.stats.elapsed_ms = elapsed_ms(t0);
-            return res;
+            return finalize();
         }
 
         if (pos.side != BLACK || pos.king_sq[WHITE] == SQ_NONE) {
             res.verdict = Verdict::UNKNOWN;
-            return res;
+            return finalize();
         }
         AbortReason pre_abort = AbortReason::NONE;
         if (check_time_or_stop(pre_abort)) {
             record_abort(pre_abort);
             res.verdict = Verdict::UNKNOWN;
             res.abort_reason = abort_reason_;
-            res.stats = stats_;
-            res.stats.elapsed_ms = elapsed_ms(t0);
-            return res;
+            return finalize();
         }
 
         Move m1 = pos.find_mate_in_1();
@@ -2318,9 +2328,7 @@ public:
             if (cfg.generate_proof_cert || cfg.generate_shortest_proof) {
                 extract_and_verify_proof_cert(pos, cfg, res);
             }
-            res.stats = stats_;
-            res.stats.elapsed_ms = elapsed_ms(t0);
-            return res;
+            return finalize();
         }
 
         auto t_search = std::chrono::steady_clock::now();
@@ -2506,9 +2514,7 @@ public:
             extract_and_verify_proof_cert(pos, cfg, res);
         }
 
-        res.stats = stats_;
-        res.stats.elapsed_ms = elapsed_ms(t0);
-        return res;
+        return finalize();
     }
 
     static proof::ExactBoardKey exact_key_from_pos(const Position& pos) {

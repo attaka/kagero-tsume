@@ -3040,7 +3040,7 @@ public:
         int surplus_count = 0;
         uint64_t bloom_lo = 0;
         uint64_t bloom_hi = 0;
-        bool reusable = true;
+        std::vector<Move> pv;
     };
 
     struct BoundedMemoEntry {
@@ -3054,21 +3054,7 @@ public:
         std::unordered_map<ExactVerifyKey, int, ExactVerifyKeyHash> fail_memo;
         std::vector<ExactVerifyKey> active;
         uint64_t root_blo = 0, root_bhi = 0;
-        auto vr = verify_rec(root_pos, 0, 200, memo, fail_memo, active, root_blo, root_bhi);
-        if (!vr.ok) return vr;
-        Position cur = root_pos;
-        vr.pv.reserve(static_cast<size_t>(vr.plies));
-        std::unordered_map<ExactVerifyKey, uint8_t, ExactVerifyKeyHash> seen;
-        for (int p = 0; p < vr.plies; ++p) {
-            ExactVerifyKey ek = make_verify_key(cur);
-            if (!seen.emplace(ek, 1u).second) break;
-            auto it = memo.find(ek);
-            if (it == memo.end() || it->second.best_move.is_none()) break;
-            Move m = it->second.best_move;
-            vr.pv.push_back(m);
-            cur.do_move(m);
-        }
-        return vr;
+        return verify_rec(root_pos, 0, 200, memo, fail_memo, active, root_blo, root_bhi);
     }
 
     // Check all root checking moves to detect alternative first moves (余詰 / Yozume)
@@ -5034,12 +5020,12 @@ private:
             }
         }
         auto it = memo.find(ekey);
-        if (it != memo.end() && it->second.reusable) {
+        if (it != memo.end()) {
             if (depth + it->second.plies > max_plies) return {false, 0, {}, 0};
             if (!bloom_may_intersect(it->second.bloom_lo, it->second.bloom_hi, active)) {
                 out_blo = it->second.bloom_lo;
                 out_bhi = it->second.bloom_hi;
-                return {true, it->second.plies, {}, it->second.surplus_count};
+                return {true, it->second.plies, it->second.pv, it->second.surplus_count};
             }
         }
         int rem = max_plies - depth;
@@ -5064,6 +5050,7 @@ private:
             int best_plies = 0;
             int best_surplus = 999;
             Move best_move = Move::none();
+            std::vector<Move> best_pv;
             uint64_t best_blo = 0, best_bhi = 0;
             bool any_unstable = false;
 
@@ -5084,17 +5071,22 @@ private:
                             int plies = ch.plies + 1;
                             int min_possible_r = std::max(0, cur_hand_n - (plies + 1) / 2);
                             bloom_add(ch_blo, ch_bhi, ekey.hash_val);
+                            std::vector<Move> cand_pv;
+                            cand_pv.reserve(ch.pv.size() + 1);
+                            cand_pv.push_back(m);
+                            cand_pv.insert(cand_pv.end(), ch.pv.begin(), ch.pv.end());
                             if (!any_unstable && ch.surplus_count <= min_possible_r) {
                                 active.pop_back();
-                                memo[ekey] = {plies, m, ch.surplus_count, ch_blo, ch_bhi, true};
+                                memo[ekey] = {plies, m, ch.surplus_count, ch_blo, ch_bhi, cand_pv};
                                 out_blo = ch_blo;
                                 out_bhi = ch_bhi;
-                                return {true, plies, {}, ch.surplus_count};
+                                return {true, plies, std::move(cand_pv), ch.surplus_count};
                             }
                             best_ok = true;
                             best_plies = plies;
                             best_surplus = ch.surplus_count;
                             best_move = m;
+                            best_pv = std::move(cand_pv);
                             best_blo = ch_blo;
                             best_bhi = ch_bhi;
                         }
@@ -5134,6 +5126,10 @@ private:
                             best_plies = plies;
                             best_surplus = ch.surplus_count;
                             best_move = m;
+                            best_pv.clear();
+                            best_pv.reserve(ch.pv.size() + 1);
+                            best_pv.push_back(m);
+                            best_pv.insert(best_pv.end(), ch.pv.begin(), ch.pv.end());
                             best_blo = ch_blo;
                             best_bhi = ch_bhi;
                             bloom_add(best_blo, best_bhi, ekey.hash_val);
@@ -5148,16 +5144,13 @@ private:
             active.pop_back();
             if (best_ok) {
                 if (!any_unstable) {
-                    memo[ekey] = {best_plies, best_move, best_surplus, best_blo, best_bhi, true};
+                    memo[ekey] = {best_plies, best_move, best_surplus, best_blo, best_bhi, best_pv};
                 } else {
                     out_unstable = true;
-                    if (memo.find(ekey) == memo.end()) {
-                        memo[ekey] = {best_plies, best_move, best_surplus, best_blo, best_bhi, false};
-                    }
                 }
                 out_blo = best_blo;
                 out_bhi = best_bhi;
-                return {true, best_plies, {}, best_surplus};
+                return {true, best_plies, std::move(best_pv), best_surplus};
             }
             if (any_unstable) {
                 out_unstable = true;
@@ -5178,7 +5171,7 @@ private:
                 active.pop_back();
                 uint64_t blo = 0, bhi = 0;
                 bloom_add(blo, bhi, ekey.hash_val);
-                memo[ekey] = {0, Move::none(), leaf_surplus, blo, bhi, true};
+                memo[ekey] = {0, Move::none(), leaf_surplus, blo, bhi, {}};
                 out_blo = blo;
                 out_bhi = bhi;
                 return {true, 0, {}, leaf_surplus};
@@ -5187,6 +5180,7 @@ private:
             int worst_plies = -1;
             int worst_surplus = -1;
             Move worst_move = Move::none();
+            std::vector<Move> worst_pv;
             uint64_t acc_blo = 0, acc_bhi = 0;
             bloom_add(acc_blo, acc_bhi, ekey.hash_val);
             bool any_unstable = false;
@@ -5215,20 +5209,21 @@ private:
                     worst_plies = cand_plies;
                     worst_surplus = ch.surplus_count;
                     worst_move = m;
+                    worst_pv.clear();
+                    worst_pv.reserve(ch.pv.size() + 1);
+                    worst_pv.push_back(m);
+                    worst_pv.insert(worst_pv.end(), ch.pv.begin(), ch.pv.end());
                 }
             }
             active.pop_back();
             if (!any_unstable) {
-                memo[ekey] = {worst_plies, worst_move, worst_surplus, acc_blo, acc_bhi, true};
+                memo[ekey] = {worst_plies, worst_move, worst_surplus, acc_blo, acc_bhi, worst_pv};
             } else {
                 out_unstable = true;
-                if (memo.find(ekey) == memo.end()) {
-                    memo[ekey] = {worst_plies, worst_move, worst_surplus, acc_blo, acc_bhi, false};
-                }
             }
             out_blo = acc_blo;
             out_bhi = acc_bhi;
-            return {true, worst_plies, {}, worst_surplus};
+            return {true, worst_plies, std::move(worst_pv), worst_surplus};
         }
     }
 

@@ -428,39 +428,67 @@ def main() -> int:
                 ok = (rc1 == 0 and rc2 == 0 and "Summary: 52/52 passed" in out2)
                 pgo_counts: Dict[str, int] = {}
                 if ok:
-                    pgo_profgen = pgo_dir / "kagero_pgo_tests.profgen"
-                    pgo_profdata = pgo_dir / "pgo_tests.profdata"
-                    pgo_srcs = [str(pgo_dir / "src" / "kagero_tsume.cpp"), *sorted(str(p) for p in (pgo_dir / "src" / "proof").glob("*.cpp"))]
-                    rc_g, _, _ = run_cmd(
-                        [
-                            "clang++", "-O3", "-std=c++20", "-mcpu=apple-m2", "-flto=thin",
-                            "-Wall", "-Wextra", "-Werror", "-pthread",
-                            f"-I{pgo_dir / 'src'}", "-fprofile-instr-generate=kagero_t_%p.profraw",
-                            *pgo_srcs, "-o", str(pgo_profgen),
-                        ],
-                        pgo_dir, lp, append=True,
-                    )
-                    rc_b, _, _ = run_cmd([str(pgo_profgen), "--bench"], pgo_dir, lp, append=True) if rc_g == 0 else (rc_g, "", 0.0)
-                    raw_files = sorted(str(p) for p in pgo_dir.glob("kagero_t_*.profraw"))
-                    if rc_g == 0 and rc_b == 0 and raw_files:
-                        rc_m, _, _ = run_cmd(["xcrun", "llvm-profdata", "merge", "-output", str(pgo_profdata), *raw_files], pgo_dir, lp, append=True)
-                    else:
-                        rc_m = 1
-                    if rc_m == 0 and pgo_profdata.is_file():
-                        pgo_tdir = compile_phase2_tests(
-                            pgo_dir,
-                            bdir,
-                            "pgo",
-                            ["-O3", "-mcpu=apple-m2", "-flto=thin", "-Wno-profile-instr-unprofiled", f"-fprofile-instr-use={pgo_profdata}"],
+                    pgo_proof_srcs = sorted(str(p) for p in (pgo_dir / "src" / "proof").glob("*.cpp"))
+                    for letter in "abcdef":
+                        profraw_pat = str(pgo_dir / f"pgo_2{letter}_%p.profraw")
+                        profdata = pgo_dir / f"pgo_2{letter}.profdata"
+                        profgen_bin = bdir / f"pgo_profgen_2{letter}"
+                        pgo_bin = bdir / f"pgo_use_2{letter}"
+                        rc_g, _, _ = run_cmd(
+                            [
+                                "clang++", "-O3", "-std=c++20", "-mcpu=apple-m2", "-flto=thin",
+                                "-Wall", "-Wextra", "-Werror", "-pthread",
+                                f"-I{pgo_dir / 'src'}", f"-I{pgo_dir / 'tests'}",
+                                f"-fprofile-instr-generate={profraw_pat}",
+                                str(pgo_dir / "tests" / f"test_phase2{letter}.cpp"),
+                                *pgo_proof_srcs, "-o", str(profgen_bin),
+                            ],
+                            pgo_dir, lp, append=True,
                         )
-                        for letter in "abcdef":
-                            rc_t, out_t, _ = run_cmd([str(pgo_tdir / f"test_phase2{letter}")], pgo_dir, lp, env_runtime, append=True)
-                            ok_t, cnt = check_phase2_output(letter, rc_t, out_t, "PLAIN")
-                            pgo_counts[f"2{letter}"] = cnt
-                            if not ok_t:
-                                ok = False
-                    else:
-                        ok = False
+                        rc_prun, _, _ = (
+                            run_cmd(
+                                [str(profgen_bin)],
+                                pgo_dir,
+                                lp,
+                                {**env_runtime, "LLVM_PROFILE_FILE": profraw_pat},
+                                append=True,
+                            )
+                            if rc_g == 0
+                            else (rc_g, "", 0.0)
+                        )
+                        raw_files = sorted(str(p) for p in pgo_dir.glob(f"pgo_2{letter}_*.profraw"))
+                        if rc_g == 0 and rc_prun == 0 and raw_files:
+                            rc_m, _, _ = run_cmd(
+                                ["xcrun", "llvm-profdata", "merge", "-output", str(profdata), *raw_files],
+                                pgo_dir, lp, append=True,
+                            )
+                        else:
+                            rc_m = 1
+                        rc_u, _, _ = (
+                            run_cmd(
+                                [
+                                    "clang++", "-O3", "-std=c++20", "-mcpu=apple-m2", "-flto=thin",
+                                    "-Wall", "-Wextra", "-Werror", "-pthread",
+                                    "-Wno-profile-instr-unprofiled",
+                                    f"-fprofile-instr-use={profdata}",
+                                    f"-I{pgo_dir / 'src'}", f"-I{pgo_dir / 'tests'}",
+                                    str(pgo_dir / "tests" / f"test_phase2{letter}.cpp"),
+                                    *pgo_proof_srcs, "-o", str(pgo_bin),
+                                ],
+                                pgo_dir, lp, append=True,
+                            )
+                            if rc_m == 0 and profdata.is_file()
+                            else (rc_m, "", 0.0)
+                        )
+                        rc_t, out_t, _ = (
+                            run_cmd([str(pgo_bin)], pgo_dir, lp, env_runtime, append=True)
+                            if rc_u == 0
+                            else (rc_u, "", 0.0)
+                        )
+                        ok_t, cnt = check_phase2_output(letter, rc_t, out_t, "PLAIN")
+                        pgo_counts[f"2{letter}"] = cnt
+                        if not ok_t:
+                            ok = False
                 rec(item, "PASS" if ok else "FAIL", f"make pgo + --self-test 52/52 + phase2a..2f assertions={pgo_counts}", lp, {"assertions": pgo_counts})
 
             elif item == "BUILD_NDEBUG":

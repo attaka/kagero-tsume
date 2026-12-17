@@ -151,7 +151,9 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
     }
 
     CertificateHeader hdr;
-    hdr.format_version = "kagero.cert.v1";
+    const bool priced = (req.price.mode != PriceMode::NONE);
+    hdr.format_version = priced ? CERT_FORMAT_V2 : CERT_FORMAT_V1;
+    hdr.price = req.price;
     hdr.certificate_kind = req.kind;
     hdr.ruleset = req.ruleset;
     hdr.initial_sfen = req.initial_sfen;
@@ -238,6 +240,56 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
         return out;
     }
 
+    // Phase 3 pricing: with a price spec, "depth" counts cost (captures of priced interpositions
+    // cost 0) instead of plies, so bounds and ub values are V_S values.
+    pricing::PriceSet price_set;
+    if (priced) {
+        if (auto pr = pricing::PriceSet::build(req.price, hdr.ruleset, hdr.attacker,
+                                               ProfileScope::KAGERO_INTERNAL, price_set);
+            pr.status != VerificationStatus::VALID) {
+            out.status = ExtractionStatus::FAILED;
+            out.failure_kind = pr.failure_kind;
+            out.message = pr.message;
+            return out;
+        }
+    }
+    struct PriceCtx {
+        bool has = false;
+        ExactBoardKey parent{};
+        rules::UsiMove a{};
+    };
+    // A context matters only when some capture of `a` at `child` is priced 0; otherwise it is
+    // dropped so that the node can be shared with plain predecessors.
+    auto make_ctx = [&](const ExactBoardKey& parent, const rules::UsiMove& a,
+                        const ExactBoardKey& child) -> PriceCtx {
+        if (!priced || !pricing::is_interposition(parent, a, hdr.ruleset)) return {};
+        for (const auto& c : rules::generate_legal_checks(child, hdr.ruleset)) {
+            if (pricing::captures_interposition(a, c) && price_set.contains(pricing::PairKey{parent, a, c})) {
+                return {true, parent, a};
+            }
+        }
+        return {};
+    };
+    auto move_cost = [&](const PriceCtx& ctx, const rules::UsiMove& m) -> uint32_t {
+        if (!ctx.has || !pricing::captures_interposition(ctx.a, m)) return 1u;
+        return price_set.contains(pricing::PairKey{ctx.parent, ctx.a, m}) ? 0u : 1u;
+    };
+    std::optional<rules::UsiMove> root_move;
+    if (req.root_move.has_value()) {
+        root_move = rules::parse_usi_move(*req.root_move);
+        if (!root_move.has_value()) {
+            out.status = ExtractionStatus::FAILED;
+            out.failure_kind = VerificationFailureKind::ILLEGAL_MOVE;
+            out.message = "malformed root_move";
+            return out;
+        }
+    }
+    PriceCtx root_ctx;
+    if (priced && prefix_states.size() >= 2) {
+        auto last = rules::parse_usi_move(hdr.initial_history_moves.back());
+        root_ctx = make_ctx(prefix_states[prefix_states.size() - 2], *last, p0);
+    }
+
     uint32_t max_allowed_depth = req.budget.max_depth;
     if (req.kind == CertificateKind::VALUE_UPPER_BOUND && hdr.bound_plies.has_value()) {
         max_allowed_depth = std::min(max_allowed_depth, *hdr.bound_plies);
@@ -259,7 +311,27 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
     std::vector<DagNode> raw_nodes;
     std::vector<std::vector<uint64_t>> reach_hashes;
     std::vector<uint8_t> reach_overflow;
-    std::unordered_map<ExactBoardKey, MemoVal, ExactBoardKeyHash> memo;
+    struct MemoKey {
+        ExactBoardKey state;
+        bool has = false;
+        ExactBoardKey parent{};
+        rules::UsiMove a{};
+        bool operator==(const MemoKey&) const = default;
+    };
+    struct MemoKeyHash {
+        size_t operator()(const MemoKey& k) const noexcept {
+            size_t h = ExactBoardKeyHash{}(k.state);
+            if (k.has) {
+                h ^= ExactBoardKeyHash{}(k.parent) + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+                h ^= (static_cast<size_t>(k.a.to_sq) << 8 | k.a.from_sq) + (h << 6) + (h >> 2);
+            }
+            return h;
+        }
+    };
+    auto memo_key = [](const ExactBoardKey& st, const PriceCtx& ctx) {
+        return ctx.has ? MemoKey{st, true, ctx.parent, ctx.a} : MemoKey{st, false, {}, {}};
+    };
+    std::unordered_map<MemoKey, MemoVal, MemoKeyHash> memo;
     std::vector<ExactBoardKey> active;
     std::vector<uint64_t> active_hashes;
 
@@ -368,8 +440,8 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
         return true;
     };
 
-    std::function<DfsRes(const ExactBoardKey&, uint32_t)> dfs =
-        [&](const ExactBoardKey& state, uint32_t depth) -> DfsRes {
+    std::function<DfsRes(const ExactBoardKey&, uint32_t, const PriceCtx&)> dfs =
+        [&](const ExactBoardKey& state, uint32_t depth, const PriceCtx& ctx) -> DfsRes {
         ++visits;
         if (!check_budget()) return {};
         if (depth > max_allowed_depth) return {};
@@ -379,7 +451,8 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
             if (a == state) return {};
         }
 
-        if (auto mit = memo.find(state); mit != memo.end()) {
+        const MemoKey mkey = memo_key(state, ctx);
+        if (auto mit = memo.find(mkey); mit != memo.end()) {
             const MemoVal& mv = mit->second;
             if (mv.ub_plies <= max_allowed_depth && depth <= max_allowed_depth - mv.ub_plies && can_share_memo(mv.id)) {
                 return {true, mv.id, mv.ub_plies};
@@ -396,11 +469,17 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
         };
 
         if (state.turn == hdr.attacker) {
-            if (depth >= max_allowed_depth) {
+            // Unpriced: every check costs 1. Priced: a 0-cost capture may still fit.
+            if (!priced && depth >= max_allowed_depth) {
                 pop_active();
                 return {};
             }
             auto checks = rules::generate_legal_checks(state, hdr.ruleset);
+            if (root_move.has_value() && active.size() == 1) {
+                const bool legal = std::find(checks.begin(), checks.end(), *root_move) != checks.end();
+                checks.clear();
+                if (legal) checks.push_back(*root_move);
+            }
             if (checks.empty()) {
                 pop_active();
                 return {};
@@ -443,14 +522,21 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
                 }
             }
 
+            if (priced) {
+                std::stable_partition(ordered.begin(), ordered.end(),
+                                      [&](const rules::UsiMove& m) { return move_cost(ctx, m) == 0u; });
+            }
+
             for (size_t idx = 0; idx < ordered.size(); ++idx) {
                 if (aborted) break;
+                const auto& m = ordered[idx];
+                const uint32_t w = move_cost(ctx, m);
+                if (depth + w > max_allowed_depth) continue;
                 if (req.hint_fn && idx >= hinted_count) {
                     used_fallback = true;
                 }
-                const auto& m = ordered[idx];
                 ExactBoardKey child = rules::apply_move(state, m);
-                DfsRes sub = dfs(child, depth + 1);
+                DfsRes sub = dfs(child, depth + w, PriceCtx{});
                 if (sub.ok) {
                     std::vector<uint64_t> rh;
                     bool rover = false;
@@ -459,9 +545,9 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
                     edges.push_back({rules::format_usi_move(m), sub.id});
                     NodeId my_id = alloc_node(DagNodeKind::ATTACK_OR, std::move(edges),
                                               std::move(rh), rover);
-                    uint32_t my_ub = sub.ub_plies + 1u;
+                    uint32_t my_ub = sub.ub_plies + w;
                     if (!rover) {
-                        memo[state] = {my_id, my_ub};
+                        memo[mkey] = {my_id, my_ub};
                     }
                     pop_active();
                     return {true, my_id, my_ub};
@@ -478,7 +564,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
             if (evasions.empty()) {
                 std::vector<uint64_t> rh = {shash};
                 NodeId my_id = alloc_node(DagNodeKind::MATED, {}, std::move(rh), false);
-                memo[state] = {my_id, 0u};
+                memo[mkey] = {my_id, 0u};
                 pop_active();
                 return {true, my_id, 0u};
             }
@@ -499,7 +585,7 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
                     return {};
                 }
                 ExactBoardKey child = rules::apply_move(state, m);
-                DfsRes sub = dfs(child, depth + 1);
+                DfsRes sub = dfs(child, depth + 1, make_ctx(state, m, child));
                 if (!sub.ok) {
                     pop_active();
                     return {};
@@ -516,14 +602,14 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
                                       std::move(rh), rover);
             uint32_t my_ub = max_child_ub + 1u;
             if (!rover) {
-                memo[state] = {my_id, my_ub};
+                memo[mkey] = {my_id, my_ub};
             }
             pop_active();
             return {true, my_id, my_ub};
         }
     };
 
-    DfsRes root_res = dfs(p0, 0);
+    DfsRes root_res = dfs(p0, 0, root_ctx);
     if (!root_res.ok) {
         out.status = aborted ? ExtractionStatus::BUDGET_EXHAUSTED : ExtractionStatus::FAILED;
         out.failure_kind = aborted ? abort_kind : VerificationFailureKind::VERIFY_NODE_LIMIT;
@@ -561,6 +647,15 @@ MateExtractionResult MateDagExtractor::extract(const MateExtractionRequest& req)
         }
         final_edges += n.edges.size();
         cert.dag.nodes[i] = std::move(n);
+    }
+
+    if (priced) {
+        if (auto ar = pricing::assign_edge_costs(cert); ar.status != VerificationStatus::VALID) {
+            out.status = ExtractionStatus::FAILED;
+            out.failure_kind = ar.failure_kind;
+            out.message = "price assignment failed: " + ar.message;
+            return out;
+        }
     }
 
     out.status = ExtractionStatus::EXTRACTED;

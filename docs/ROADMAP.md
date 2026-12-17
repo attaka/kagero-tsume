@@ -230,5 +230,5 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
 
 ### 先行実施済み
 - Linux（gcc / clang + libstdc++）ビルド対応、`make test`（self-test + `tests/test_phase2{a..f}` + CLI）。
-- GitHub Actions CI（`.github/workflows/ci.yml`）：push ごとに gcc / clang の `make test`、ASan+UBSan の `make test`、TSan の self-test。
+- GitHub Actions CI（`.github/workflows/ci.yml`）：PR ごとに gcc / clang の `make test`（ccache 使用）。ASan+UBSan の `make test` と TSan の self-test は nightly・手動実行・PR ラベル `full-ci` で実行。
 - 1T / 並列探索本体の統合（`mid_impl<PAR>` / `mid_bounded_impl<PAR>`）。通常探索と有界探索の 2 本体は残る。

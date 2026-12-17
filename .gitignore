@@ -15,3 +15,4 @@ results_*.json
 .DS_Store
 .vscode/
 .idea/
+.ccache/

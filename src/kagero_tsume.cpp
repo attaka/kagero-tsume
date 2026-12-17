@@ -4402,11 +4402,18 @@ private:
                         if (c_trunc[i]) disproof_trunc = true;
                     }
                 } else {
+                    // Any one disproven child disproves this AND node. Prefer a pure one (neither
+                    // depth-truncated nor path-dependent) so the node can be stored in the TT;
+                    // otherwise fall back to a non-truncated one, as before.
                     size_t pick_dn = best_idx;
-                    if (c_trunc[pick_dn]) {
+                    if (c_trunc[pick_dn] || c_path_dep[pick_dn]) {
+                        size_t non_trunc = awake;
                         for (size_t i = 0; i < awake; ++i) {
-                            if (c_dn[i] == 0 && !c_trunc[i]) { pick_dn = i; break; }
+                            if (c_dn[i] != 0 || c_trunc[i]) continue;
+                            if (!c_path_dep[i]) { non_trunc = i; break; }
+                            if (non_trunc == awake) non_trunc = i;
                         }
+                        if (non_trunc < awake && (c_trunc[pick_dn] || !c_path_dep[non_trunc])) pick_dn = non_trunc;
                     }
                     best_idx = pick_dn;
                     disproof_pdep = (c_path_dep[pick_dn] != 0);
@@ -4997,11 +5004,18 @@ private:
                         if (c_trunc[i]) disproof_trunc = true;
                     }
                 } else {
+                    // Any one disproven child disproves this AND node. Prefer a pure one (neither
+                    // depth-truncated nor path-dependent) so the node can be stored in the TT;
+                    // otherwise fall back to a non-truncated one, as before.
                     size_t pick_dn = best_idx;
-                    if (c_trunc[pick_dn]) {
+                    if (c_trunc[pick_dn] || c_path_dep[pick_dn]) {
+                        size_t non_trunc = awake;
                         for (size_t i = 0; i < awake; ++i) {
-                            if (c_dn[i] == 0 && !c_trunc[i]) { pick_dn = i; break; }
+                            if (c_dn[i] != 0 || c_trunc[i]) continue;
+                            if (!c_path_dep[i]) { non_trunc = i; break; }
+                            if (non_trunc == awake) non_trunc = i;
                         }
+                        if (non_trunc < awake && (c_trunc[pick_dn] || !c_path_dep[non_trunc])) pick_dn = non_trunc;
                     }
                     best_idx = pick_dn;
                     disproof_pdep = (c_path_dep[pick_dn] != 0);
@@ -10298,6 +10312,36 @@ inline int run_self_test(bool verbose_stats = false) {
             }
             std::cout << (ok ? "[PASS] " : "[FAIL] ")
                       << std::left << std::setw(26) << "T53_unique_total_budget"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T54: AND-node disproof prefers a pure (non-path-dependent, non-truncated) disproven child.
+        // Loop-heavy synthetic positions must agree across 1T/4T x normal/--shortest.
+        {
+            extra_total++;
+            Position pn, pm;
+            bool ok = pn.parse_sfen("3s5/6n2/3g1k3/5b1G1/9/9/9/9/9 b RBP 1") &&   // NO_MATE, ~20k loop cuts
+                      pm.parse_sfen("9/3l5/3r1+S2k/8l/8S/9/9/9/9 b BGS 1");        // MATE, shortest 7
+            for (int nt : {1, 4}) {
+                for (bool sh : {false, true}) {
+                    if (!ok) break;
+                    DfPnSolver s1(1u << 17);
+                    DfPnSolver::Config c;
+                    c.max_nodes = 2000000;
+                    c.num_threads = nt;
+                    c.find_shortest = sh;
+                    c.verify_proof = true;
+                    auto rn = s1.solve(pn, c);
+                    DfPnSolver s2(1u << 17);
+                    auto rm = s2.solve(pm, c);
+                    if (rn.verdict != Verdict::NO_MATE) ok = false;
+                    if (rm.verdict != Verdict::MATE || !rm.verified) ok = false;
+                    if (sh && !(rm.shortest_proven && rm.verified_max_plies == 7)) ok = false;
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T54_and_pure_disproof"
                       << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
             if (ok) extra_passed++;
         }

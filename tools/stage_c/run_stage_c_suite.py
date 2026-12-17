@@ -492,7 +492,7 @@ def main() -> int:
                 lp = logs_dir / "build_plain.log"
                 rc_st, out_st, _ = run_cmd([str(plain_bin), "--self-test"], kt_dir, lp)
                 pdir = compile_phase2_tests(kt_dir, bdir, "plain", ["-O2"])
-                ok_all = (rc_st == 0 and "Summary: 53/53 passed" in out_st)
+                ok_all = (rc_st == 0 and "Summary: 54/54 passed" in out_st)
                 counts = {}
                 for letter in "abcdef":
                     rc_t, out_t, _ = run_cmd([str(pdir / f"test_phase2{letter}")], kt_dir, lp, env_runtime, append=True)
@@ -500,7 +500,7 @@ def main() -> int:
                     counts[f"2{letter}"] = cnt
                     if not ok_t:
                         ok_all = False
-                rec(item, "PASS" if ok_all else "FAIL", f"self-test 53/53 + phase2a..2f assertions={counts}", lp, {"assertions": counts})
+                rec(item, "PASS" if ok_all else "FAIL", f"self-test 54/54 + phase2a..2f assertions={counts}", lp, {"assertions": counts})
 
             elif item == "BUILD_PGO":
                 lp = logs_dir / "build_pgo.log"
@@ -508,7 +508,7 @@ def main() -> int:
                 extract_archive(args.kt_repo, kt_sha, pgo_dir)
                 rc1, _, _ = run_cmd(["make", "CXX=clang++", "pgo"], pgo_dir, lp)
                 rc2, out2, _ = run_cmd([str(pgo_dir / "kagero_tsume"), "--self-test"], pgo_dir, lp, append=True) if rc1 == 0 else (rc1, "", 0.0)
-                ok = (rc1 == 0 and rc2 == 0 and "Summary: 53/53 passed" in out2)
+                ok = (rc1 == 0 and rc2 == 0 and "Summary: 54/54 passed" in out2)
                 pgo_counts: Dict[str, int] = {}
                 if ok:
                     pgo_proof_srcs = sorted(str(p) for p in (pgo_dir / "src" / "proof").glob("*.cpp"))
@@ -572,7 +572,7 @@ def main() -> int:
                         pgo_counts[f"2{letter}"] = cnt
                         if not ok_t:
                             ok = False
-                rec(item, "PASS" if ok else "FAIL", f"make pgo + --self-test 53/53 + phase2a..2f assertions={pgo_counts}", lp, {"assertions": pgo_counts})
+                rec(item, "PASS" if ok else "FAIL", f"make pgo + --self-test 54/54 + phase2a..2f assertions={pgo_counts}", lp, {"assertions": pgo_counts})
 
             elif item == "BUILD_NDEBUG":
                 lp = logs_dir / "build_ndebug.log"
@@ -589,7 +589,7 @@ def main() -> int:
                 rc_st, out_st, _ = run_cmd([str(nd_bin), "--self-test"], kt_dir, lp, append=True)
                 p_plain = compile_phase2_tests(kt_dir, bdir, "nd_ref_plain", ["-O2"])
                 p_nd = compile_phase2_tests(kt_dir, bdir, "ndebug", ["-O2", "-DNDEBUG"])
-                ok = (rc_c == 0 and rc_st == 0 and "Summary: 53/53 passed" in out_st)
+                ok = (rc_c == 0 and rc_st == 0 and "Summary: 54/54 passed" in out_st)
                 parity: Dict[str, Tuple[int, int]] = {}
                 for letter in "abcdef":
                     r1, o1, _ = run_cmd([str(p_plain / f"test_phase2{letter}")], kt_dir, lp, env_runtime, append=True)

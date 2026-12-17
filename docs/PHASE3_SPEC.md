@@ -143,7 +143,7 @@ D_nominal とその他の値の状態は Phase 2D `ShortestProofStatus` と同�
 
 ### 5.1 `kagero.cert.v2`
 - v1 の各証明（mate / no_mate / value_upper_bound / value_lower_bound）に**辺価格を必須**で加えた形式。
-- 辺ごとに `cost ∈ {0,1}` と、cost = 0 の辺には参照する対の `pair_id` を持つ。
+- 辺ごとに `cost ∈ {0,1}` を持つ。対の識別子は辺に保存せず、検証器が親局面・直前の合駒・捕獲手から再計算する（`CERTIFICATE_FORMAT.md` §6）。
 - 合駒直後のノードは「局面＋直前の合駒」で識別する（2.1）。
 - v1 の検証器は `format_version` 不一致で UNKNOWN を返す（既存の fail-closed をそのまま利用）。v2 の検証器は v1 の証明を全辺 cost = 1 として受理してよい。
 
@@ -157,7 +157,7 @@ D_nominal とその他の値の状態は Phase 2D `ShortestProofStatus` と同�
 | `v_pair` | V_{e}(P) の区間 |
 | `verdict` | YES / NO / UNKNOWN |
 | `reason` | 4.2 の語彙 |
-| `proofs` | 判定を裏付ける証明（3.2 の表の各証明）のハッシュ |
+| `proofs` | 判定を裏付ける証明（3.2 の表の各証明）のハッシュ。各証明は P を初期局面・`[x]`（x は P の応手）を初期履歴とする（`CERTIFICATE_FORMAT.md` §7） |
 
 Unknown の対も理由付きで記録する。
 

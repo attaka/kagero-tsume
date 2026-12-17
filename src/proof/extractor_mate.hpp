@@ -37,6 +37,11 @@ struct MateExtractionRequest {
     HintProvider hint_fn{};
     bool strict_hint_only = false;       // If true, only try hinted moves at ATTACK_OR (tests hand_ge isolation)
     bool allow_unhinted_fallback = true; // If false, behaves like strict_hint_only when hint_fn is non-empty
+    // Phase 3: price spec S. NONE -> kagero.cert.v1. Otherwise depth, bound_plies and the proven
+    // value count cost (captures of interpositions in S cost 0) and the certificate is kagero.cert.v2.
+    PriceSpec price{};
+    // If set, the root ATTACK_OR node may only play this move (USI).
+    std::optional<std::string> root_move;
 };
 
 struct MateExtractionResult {

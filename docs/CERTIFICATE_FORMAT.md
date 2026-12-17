@@ -160,3 +160,39 @@ v1 の全フィールドに加えて、ヘッダの `price` と各辺の `cost` 
 6. 価格付き下界の攻方 `BOUND_EXHAUSTED` 葉は「L*_S ≥ 1」を主張するので、その局面の 0 手の王手がどれも即詰みにならないことを検査する。違反は `INVALID_TERMINAL`。
 
 `PRICE_MISMATCH` は `INVALID` に分類する（列挙子は既存値を変えないよう末尾に追加）。
+
+## 7. 根拠バンドル `kagero.bundle.v1`（Phase 3、`PHASE3_SPEC.md` §3・§5.2〜§5.4）
+
+D_nominal の区間と対ごとの判定を、参照する全証明とともに 1 ファイルにまとめる。実装は `src/proof/nominal.{hpp,cpp}`（`NominalEvaluator`・`bundle_to_json`・`parse_bundle_json`・`verify_bundle`）。
+
+### 7.1 フィールド
+| フィールド | 内容 |
+|---|---|
+| `format_version` | `"kagero.bundle.v1"`（それ以外は `UNKNOWN(UNSUPPORTED_FORMAT_VERSION)`） |
+| `root_sfen`, `attacker` | 根（空履歴、契約A） |
+| `strict` | `{proof, ub}`: 根の単位価格の詰み証明と、その値 |
+| `nominal` | `{status, lb, ub, reason, ub_proof, lb_proof}`: D_nominal の区間・状態・理由と、上界（`zero_set` = YES の対）・下界（`one_set` = NO の対）の証明 |
+| `records[]` | `{pair_id, parent_sfen, interposition, capture, v_base, v_pair, verdict, reason, proofs}`。区間は `[lb, ub]`（未証明は `null`） |
+| `records[].proofs` | `base_ub[]`・`pair_ub[]`（`{move, proof}`、P の全応手 x を 1 つずつ）、`after_capture`・`pair_lb`・`base_lb`（ハッシュか `null`） |
+| `proofs` | `{ハッシュ: 証明書 JSON 文字列}`。ハッシュは文字列の SHA-256（16 進小文字） |
+
+- 未知のフィールド・重複フィールドは `MALFORMED_HEADER_OR_SFEN`。
+- `pair_id` は `sha256("kagero.pair.v1|" + sfen(P) + "|" + a + "|" + c)` の先頭 16 桁（sfen は手数 1 で正規化）。
+- 対の証明はすべて P を `initial_sfen`、`[x]`（x は P の応手）を `initial_history_moves` とする。V_S(P) = 1 + max_x V_S(P·x) をこの形の証明で表す。
+
+### 7.2 判定ごとの証明（`PHASE3_SPEC.md` §3.2）
+| 判定 | 必要な証明 | 導く値 |
+|---|---|---|
+| YES | `base_ub`: 全応手の単位価格の詰み証明（u = 1 + max）。`after_capture`: P·a から根の手 c を指す単位価格の詰み証明。`pair_lb`: `zero_set {e}` の下界証明（ある応手 x、`bound_plies` ≥ u − 2） | `v_base` = `v_pair` = [u, u] |
+| NO | `pair_ub`: 全応手の `zero_set {e}` 詰み証明（u' = 1 + max）。`base_lb`: 単位価格の下界証明（ある応手 x、`bound_plies` ≥ u' − 1）。`base_ub` は任意 | `v_pair` = [null, u']、`v_base` = [u' + 1, u または null] |
+| UNKNOWN | なし（値は主張しない） | `v_base` = `v_pair` = [null, null] |
+
+NoMate による NO（`PHASE3_SPEC.md` §3.2 の 1・2 番目）は v1 では扱わず UNKNOWN（`out_of_scope`）とする（`no_mate` 証明は初期履歴を持てないため）。
+
+### 7.3 検証規則（`verify_bundle`）
+1. 全証明のハッシュを再計算し、証明書 JSON が正規形（パース後の再出力と一致）であることを確かめ、`IndependentVerifier` で検証する。規則・攻方は strict 証明と一致すること。
+2. 各レコード: P・a・c の合法性（a は合駒、c は a を取る合法な王手）、`pair_id`、7.2 の証明の根の形（初期局面 P、初期履歴 `[x]`、種別、価格）、応手の網羅（`base_ub` / `pair_ub` が P の合法応手と一致）、値の再計算と主張の一致。
+3. 局所網羅: 上界証明の `zero_set` の対はすべて YES のレコード、下界証明の `one_set` の対はすべて NO のレコードに一致すること。
+4. 主張された区間・状態・理由（`CERTIFIED` のときだけ `none`）が再計算と一致すること。
+5. 結果: すべて一致すれば `VALID`。改ざん・証明の失敗・裏付けのない主張は `INVALID`、予算超過だけなら `UNKNOWN`。再計算した判定・区間は失敗した主張を `UNKNOWN` に落とした値で返す（昇格はしない）。
+6. strict 証明のないバンドルは、何も主張しない（区間・レコード・証明が空で `UNKNOWN`）場合に限り `VALID`。

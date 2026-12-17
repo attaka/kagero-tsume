@@ -14,7 +14,7 @@ else
 LLVM_PROFDATA ?= llvm-profdata
 endif
 TARGET   := kagero_tsume
-SRC      := src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp
+SRC      := src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp src/proof/nominal.cpp
 PROFDATA := kagero.profdata
 
 .PHONY: all pgo test test-self test-phase2 test-phase3 test-cli bench clean
@@ -34,7 +34,7 @@ pgo: $(SRC)
 PROOF_SRC   := $(filter src/proof/%.cpp,$(SRC))
 PHASE2      := a b c d e f
 PHASE2_BINS := $(addprefix build_test/test_phase2,$(PHASE2))
-PHASE3      := a
+PHASE3      := a b
 PHASE3_BINS := $(addprefix build_test/test_phase3,$(PHASE3))
 TEST_CXXFLAGS ?= -O2 -std=c++20 -Wall -Wextra -Werror -pthread
 

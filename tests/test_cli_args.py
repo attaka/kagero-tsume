@@ -17,6 +17,8 @@ from typing import List, Optional
 
 VALID_1PLY_SFEN = "7lk/9/8G/9/9/9/9/9/9 b G 1"
 NO_MATE_SFEN = "9/9/9/9/9/9/9/8k/9 b G 1"
+# Synthetic 9-ply mate whose normal-mode PV is 21 plies (nominal search needs budget to shorten it).
+NOMINAL_GAP_SFEN = "9/7k1/9/9/9/5+S3/9/9/9 b 2R2GP 1"
 
 
 def run_cli(
@@ -167,6 +169,24 @@ def main() -> int:
             0,
             "Verdict : MATE",
         )
+        # D5-5: an unfinished operational nominal search must report UNKNOWN, never same_as_strict.
+        nm_budget = run_cli(bin_path, ["--sfen", NOMINAL_GAP_SFEN, "--nodes", "200000", "--nominal-nodes", "1000"])
+        assert_case("nomudaai_budget_unknown", nm_budget, 0,
+                    "status=UNKNOWN reason=nominal_budget_exhausted")
+        if "method=same_as_strict" in nm_budget.stdout:
+            raise AssertionError(f"[nomudaai_budget_unknown] same_as_strict on exhausted budget: {nm_budget.stdout!r}")
+        assert_case(
+            "nomudaai_disabled_unknown",
+            run_cli(bin_path, ["--sfen", NOMINAL_GAP_SFEN, "--nodes", "200000", "--no-nominal"]),
+            0,
+            "status=UNKNOWN reason=nominal_disabled",
+        )
+        assert_case(
+            "nomudaai_completed_operational",
+            run_cli(bin_path, ["--sfen", NOMINAL_GAP_SFEN, "--shortest"], timeout=120),
+            0,
+            "NoMudaai: plies=9 claim=operational_mudaai_length method=same_as_strict",
+        )
         assert_case(
             "sfen_unique",
             run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--unique", "--nodes", "10000"]),
@@ -179,7 +199,7 @@ def main() -> int:
             0,
             "readyok",
         )
-        passed += 5
+        passed += 8
 
         # --- R2: --verify-cert standalone (TT uninitialized) ---
         assert_verify_json(

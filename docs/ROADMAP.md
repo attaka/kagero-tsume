@@ -82,6 +82,19 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
 - 改ざんされた証明書を検証器が拒否すること。
 - 証明できない結果を `UNKNOWN` として扱うこと。
 - 証明書と出力 PV の整合性が保証されること。
+- **状態**：ゲート A（Kagero 単独）完了・`main` マージ済み（`edbbf4f`）。仕様凍結 `b4d88dc`（`docs/PHASE2_FREEZE_RECORD.md`）、`2A`〜`2F` 実装、Stage C 独立最終監査承認（`docs/stage_c_remediation/`：75 ケース敵対的データセット、`--export-cert` / `--verify-cert`、35/35 変異 KILLED、Sanitizer・`-DNDEBUG` 全構成通過）。`2G` のうち C++ オラクル照合・改ざんテスト・Sanitizer は Stage C で実施済み。RT 完全相互運用（ゲート B）は Phase 7 で継続する。
+
+### Phase 2 からの持ち越し課題（Stage C 残存証明義務 `PO-01`〜`PO-06`）
+`docs/stage_c_remediation/STAGE_C_FINAL_RULINGS.md` の残存義務を以下へ割り当てる。いずれも現行の公開入口では `IndependentVerifier` と fail-closed により誤判定は遮断済み。
+
+| ID | 内容 | 割当先 |
+|---|---|---|
+| `PO-01` | `ExactBoardKey`・合法手生成の Lean ⇔ C++ refinement 機械証明 | 理論トラック（Phase 8 と並行） |
+| `PO-02` | DAG 上 `Dep(v)` 伝播と Lean 木帰納法定理の同値性機械証明 | 理論トラック（Phase 8 と並行） |
+| `PO-03` | 探索中 `ST_PROVEN` 再利用の `THM-03(1)` 直接保証、または TT 再設計 | Phase 6（TT） |
+| `PO-04` | USI 初期履歴の探索引渡しと BTT 再入世代管理 | Phase 6（有界探索間の証明再利用と併せて） |
+| `PO-05` | 移動合の代数的ショートカット許容条件と無駄合認定の一般証明 | **Phase 3** |
+| `PO-06` | 超長手数・大合駒空間（`D59`）の性能改善。`D35` 最短性 `UNKNOWN`（`R6`）も含む | Phase 6 |
 
 ---
 
@@ -214,3 +227,8 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
 - `bench`：性能評価
 
 あわせて、CI、Sanitizer、静的解析、設計ドキュメント・API 仕様を整備する。
+
+### 先行実施済み
+- Linux（gcc / clang + libstdc++）ビルド対応、`make test`（self-test + `tests/test_phase2{a..f}` + CLI）。
+- GitHub Actions CI（`.github/workflows/ci.yml`）：push ごとに gcc / clang の `make test`、ASan+UBSan の `make test`、TSan の self-test。
+- 1T / 並列探索本体の統合（`mid_impl<PAR>` / `mid_bounded_impl<PAR>`）。通常探索と有界探索の 2 本体は残る。

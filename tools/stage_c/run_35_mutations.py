@@ -222,7 +222,7 @@ MUTANT_SPECS: List[Tuple[str, str, str, List[Tuple[str, str]], List[str]]] = [
     ("M07_ALLOW_NEGATIVE_BOUND", "proof/cert_json.cpp", "any", [("if (*p >= 0) return static_cast<uint64_t>(*p);", "return static_cast<uint64_t>(static_cast<uint32_t>(*p));")], ["ADV-11K"]),
     ("M08_SKIP_UB_CHECK", "proof/verifier.cpp", "any", [('VerificationFailureKind::BOUND_VIOLATION, "longest path exceeds bound_plies");', 'VerificationFailureKind::NONE, "mutated");')], ["ADV-04C"]),
     ("M08_SKIP_LB_CHECK", "proof/verifier.cpp", "any", [('VerificationFailureKind::BOUND_VIOLATION, "proven_lower_bound < required bound_plies");', 'VerificationFailureKind::NONE, "mutated");')], ["ADV-08C"]),
-    ("M09_IGNORE_VERSION", "proof/cert_json.cpp", "any", [('if (out_cert.header.format_version != "kagero.cert.v1") {', 'if (false && out_cert.header.format_version != "kagero.cert.v1") {')], ["NAT-07"]),
+    ("M09_IGNORE_VERSION", "proof/cert_json.cpp", "any", [('if (out_cert.header.format_version != CERT_FORMAT_V1 && !is_v2) {', 'if (false && out_cert.header.format_version != CERT_FORMAT_V1 && !is_v2) {')], ["NAT-07"]),
     ("M09_IGNORE_CLAIM", "proof/types.hpp", "any", [("if (!claim_matches_certificate_kind(h.certificate_kind, h.claim)) {", "if (false && !claim_matches_certificate_kind(h.certificate_kind, h.claim)) {")], ["ADV-11B"]),
     ("M09_IGNORE_KING_MODE", "proof/types.hpp", "any", [("if (king_cnt[atk_ci] != 0 || king_cnt[def_ci] != 1) {", "if (false && (king_cnt[atk_ci] != 0 || king_cnt[def_ci] != 1)) {")], ["ADV-11C"]),
     ("M09_ALLOW_FORBIDDEN_KIND", "proof/verifier.cpp", "any", [('VerificationFailureKind::FORBIDDEN_NODE_KIND, "node kind forbidden for certificate_kind");', 'VerificationFailureKind::NONE, "mutated");')], ["ADV-03A"]),
@@ -230,7 +230,7 @@ MUTANT_SPECS: List[Tuple[str, str, str, List[Tuple[str, str]], List[str]]] = [
     ("M09_IGNORE_BUDGET", "proof/verifier.cpp", "any", [('VerificationFailureKind::VERIFY_NODE_LIMIT, "max_verify_nodes exceeded");', 'VerificationFailureKind::NONE, "mutated");')], ["ADV-10A"]),
     ("M10_SKIP_BE_NOT_MATED", "proof/verifier.cpp", "any", [('VerificationFailureKind::INVALID_TERMINAL, "BOUND_EXHAUSTED on MATED/non-check position");', 'VerificationFailureKind::NONE, "mutated");')], ["NAT-BE-01"]),
     ("M10_SKIP_BE_TERM_ORDER", "proof/verifier.cpp", "any", [("if (st.turn != atk) {\n                    if (!rules::is_in_check(st, def) ||", "if (false && st.turn != atk) {\n                    if (!rules::is_in_check(st, def) ||")], ["NAT-BE-01"]),
-    ("M11_SKIP_EVAL_ORDER_VER_FIRST", "proof/cert_json.cpp", "any", [('if (out_cert.header.format_version != "kagero.cert.v1") {', 'if (false && out_cert.header.format_version != "kagero.cert.v1") {')], ["NAT-07"]),
+    ("M11_SKIP_EVAL_ORDER_VER_FIRST", "proof/cert_json.cpp", "any", [('if (out_cert.header.format_version != CERT_FORMAT_V1 && !is_v2) {', 'if (false && out_cert.header.format_version != CERT_FORMAT_V1 && !is_v2) {')], ["NAT-07"]),
     ("M11_SKIP_UNKNOWN_FIELD_REJECT", "proof/cert_json.cpp", "any", [('return malformed("unknown root JSON field: " + k);', "continue;")], ["NAT-04"]),
     ("M12_SKIP_CORE_V1_EMPTY_HIST", "proof/types.hpp", "any", [("if (scope == ProfileScope::CORE_V1 && has_hist) {", "if (false && scope == ProfileScope::CORE_V1 && has_hist) {")], ["NAT-09-COREV1"]),
     (

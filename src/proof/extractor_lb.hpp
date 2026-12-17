@@ -26,6 +26,9 @@ struct LowerBoundExtractionRequest {
     ExtractionBudget budget{};
     LowerBoundHintProvider hint_fn{};
     bool strict_hint_only = false; // If true, only try hinted moves at DEFEND_CHOICE
+    // Phase 3: price spec S. NONE -> kagero.cert.v1 (unit costs). Otherwise the bound is proven for
+    // V_S (0-cost captures of interpositions in S) and the certificate is kagero.cert.v2.
+    PriceSpec price{};
 };
 
 struct LowerBoundExtractionResult {

@@ -62,7 +62,9 @@ enum class VerificationFailureKind : uint8_t {
     VERIFY_TIME_LIMIT,
     VERIFY_MEMORY_LIMIT,
     VERIFY_EXTERNAL_STOP,
-    VERIFY_BOUND_OVERFLOW
+    VERIFY_BOUND_OVERFLOW,
+    // INVALID (Phase 3, kagero.cert.v2): edge cost differs from the price required by the header
+    PRICE_MISMATCH
 };
 
 inline constexpr VerificationStatus failure_status(VerificationFailureKind k) {
@@ -82,6 +84,7 @@ inline constexpr VerificationStatus failure_status(VerificationFailureKind k) {
         case VerificationFailureKind::UNREACHABLE_NODE:
         case VerificationFailureKind::STATE_MISMATCH:
         case VerificationFailureKind::FORBIDDEN_NODE_KIND:
+        case VerificationFailureKind::PRICE_MISMATCH:
             return VerificationStatus::INVALID;
         case VerificationFailureKind::UNSUPPORTED_FORMAT_VERSION:
         case VerificationFailureKind::UNSUPPORTED_PROFILE:
@@ -129,6 +132,7 @@ inline constexpr const char* to_string(VerificationFailureKind k) {
         case VerificationFailureKind::VERIFY_MEMORY_LIMIT:        return "VERIFY_MEMORY_LIMIT";
         case VerificationFailureKind::VERIFY_EXTERNAL_STOP:       return "VERIFY_EXTERNAL_STOP";
         case VerificationFailureKind::VERIFY_BOUND_OVERFLOW:      return "VERIFY_BOUND_OVERFLOW";
+        case VerificationFailureKind::PRICE_MISMATCH:             return "PRICE_MISMATCH";
     }
     return "UNKNOWN";
 }
@@ -259,6 +263,30 @@ struct Ruleset {
     }
 };
 
+// Phase 3 (PHASE3_SPEC.md §2.1, §5.1): designated pairs e = (P, a, c) priced at 0 plies.
+// a is an interposition at the defender position P, c is the attacker check capturing a.
+enum class PriceMode : uint8_t {
+    NONE = 0,     // kagero.cert.v1: every move costs 1
+    ZERO_SET = 1, // S = listed pairs
+    ONE_SET = 2   // S = every designated pair except the listed ones
+};
+
+struct PricePair {
+    std::string parent_sfen;   // P (defender to move, in check)
+    std::string interposition; // a (USI)
+    std::string capture;       // c (USI)
+    bool operator==(const PricePair&) const = default;
+};
+
+struct PriceSpec {
+    PriceMode mode = PriceMode::NONE;
+    std::vector<PricePair> pairs;
+    bool operator==(const PriceSpec&) const = default;
+};
+
+inline constexpr const char* CERT_FORMAT_V1 = "kagero.cert.v1";
+inline constexpr const char* CERT_FORMAT_V2 = "kagero.cert.v2";
+
 struct CertificateHeader {
     std::string format_version = "kagero.cert.v1";
     CertificateKind certificate_kind = CertificateKind::MATE;
@@ -269,6 +297,7 @@ struct CertificateHeader {
     std::optional<uint32_t> bound_plies;
     ClaimKind claim = ClaimKind::FORCED_MATE;
     ClaimScope claim_scope = ClaimScope::POSITIONAL_AND_HISTORY;
+    PriceSpec price; // mode == NONE iff format_version == kagero.cert.v1
 };
 
 inline VerificationFailureKind check_ruleset_support(const Ruleset& r, ProfileScope scope) {
@@ -311,7 +340,8 @@ inline constexpr bool claim_matches_certificate_kind(CertificateKind ck, ClaimKi
 inline VerificationResult validate_header_metadata(
     const CertificateHeader& h,
     ProfileScope scope = ProfileScope::KAGERO_INTERNAL) {
-    if (h.format_version != "kagero.cert.v1") {
+    const bool is_v2 = (h.format_version == CERT_FORMAT_V2);
+    if (h.format_version != CERT_FORMAT_V1 && !is_v2) {
         return VerificationResult::make_failure(
             VerificationFailureKind::UNSUPPORTED_FORMAT_VERSION,
             "unsupported format_version");
@@ -319,6 +349,16 @@ inline VerificationResult validate_header_metadata(
     if (auto prof_err = check_ruleset_support(h.ruleset, scope);
         prof_err != VerificationFailureKind::NONE) {
         return VerificationResult::make_failure(prof_err, "unsupported ruleset/profile");
+    }
+    if (is_v2 != (h.price.mode != PriceMode::NONE)) {
+        return VerificationResult::make_failure(
+            VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
+            "price spec required iff format_version is kagero.cert.v2");
+    }
+    if (is_v2 && h.certificate_kind == CertificateKind::NO_MATE) {
+        return VerificationResult::make_failure(
+            VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
+            "no_mate is price-independent and must use kagero.cert.v1");
     }
     if (!claim_matches_certificate_kind(h.certificate_kind, h.claim)) {
         return VerificationResult::make_failure(
@@ -361,7 +401,8 @@ inline VerificationResult validate_header_metadata(
                     VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
                     "value_upper_bound requires bound_plies");
             }
-            if ((*h.bound_plies % 2u) == 0u ||
+            // Priced values change parity (a 0-cost capture removes one ply), so v2 only bounds the range.
+            if ((!is_v2 && (*h.bound_plies % 2u) == 0u) ||
                 *h.bound_plies > std::numeric_limits<uint32_t>::max() - 2u) {
                 return VerificationResult::make_failure(
                     VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,

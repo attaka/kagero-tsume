@@ -17,7 +17,7 @@ TARGET   := kagero_tsume
 SRC      := src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp
 PROFDATA := kagero.profdata
 
-.PHONY: all pgo test test-self test-phase2 test-cli bench clean
+.PHONY: all pgo test test-self test-phase2 test-phase3 test-cli bench clean
 
 all: $(TARGET)
 
@@ -34,11 +34,13 @@ pgo: $(SRC)
 PROOF_SRC   := $(filter src/proof/%.cpp,$(SRC))
 PHASE2      := a b c d e f
 PHASE2_BINS := $(addprefix build_test/test_phase2,$(PHASE2))
+PHASE3      := a
+PHASE3_BINS := $(addprefix build_test/test_phase3,$(PHASE3))
 TEST_CXXFLAGS ?= -O2 -std=c++20 -Wall -Wextra -Werror -pthread
 
 # `make test` runs every self-contained check. Oracle-dependent checks in phase2b/2f are
 # skipped unless KAGERO_ORACLE_BIN points at the external oracle binary.
-test: test-self test-phase2 test-cli
+test: test-self test-phase2 test-phase3 test-cli
 
 test-self: $(TARGET)
 	./$(TARGET) --self-test
@@ -54,10 +56,17 @@ build_test/test_phase2%: tests/test_phase2%.cpp tests/test_assert.hpp $(PROOF_OB
 	@mkdir -p build_test
 	$(CXX) $(TEST_CXXFLAGS) -MMD -MP -Isrc -Itests -o $@ $< $(PROOF_OBJ)
 
--include $(PROOF_OBJ:.o=.d) $(PHASE2_BINS:=.d)
+build_test/test_phase3%: tests/test_phase3%.cpp tests/test_assert.hpp $(PROOF_OBJ)
+	@mkdir -p build_test
+	$(CXX) $(TEST_CXXFLAGS) -MMD -MP -Isrc -Itests -o $@ $< $(PROOF_OBJ)
+
+-include $(PROOF_OBJ:.o=.d) $(PHASE2_BINS:=.d) $(PHASE3_BINS:=.d)
 
 test-phase2: $(PHASE2_BINS)
 	@set -e; for t in $(PHASE2_BINS); do echo "== $$t"; KAGERO_SKIP_ORACLE=1 ./$$t; done
+
+test-phase3: $(PHASE3_BINS)
+	@set -e; for t in $(PHASE3_BINS); do echo "== $$t"; ./$$t; done
 
 test-cli: $(TARGET)
 	python3 tests/test_cli_args.py --bin ./$(TARGET) --skip-self-test

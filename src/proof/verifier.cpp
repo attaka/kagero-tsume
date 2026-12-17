@@ -845,6 +845,176 @@ std::vector<UsiMove> generate_legal_checks(const ExactBoardKey& k, const Ruleset
 
 } // namespace rules
 
+// ===== Phase 3 pricing =====
+namespace pricing {
+
+bool is_interposition(const ExactBoardKey& p, const rules::UsiMove& a, const Ruleset& r) {
+    const Color def = p.turn;
+    if (!rules::is_in_check(p, def)) return false;
+    if (!a.is_drop) {
+        const Piece mp = p.board[a.from_sq];
+        if (mp == EMPTY_PIECE || piece_type(mp) == PieceType::KING) return false;
+        if (p.board[a.to_sq] != EMPTY_PIECE) return false; // capture of the checker
+    }
+    auto legal = rules::generate_legal_evasions(p, r);
+    return std::find(legal.begin(), legal.end(), a) != legal.end();
+}
+
+size_t PairKeyHash::operator()(const PairKey& k) const noexcept {
+    size_t h = ExactBoardKeyHash{}(k.parent);
+    auto mix = [&](const rules::UsiMove& m) {
+        size_t v = (static_cast<size_t>(m.is_drop) << 0) | (static_cast<size_t>(m.promote) << 1) |
+                   (static_cast<size_t>(m.from_sq) << 2) | (static_cast<size_t>(m.to_sq) << 10) |
+                   (static_cast<size_t>(m.drop_pt) << 18);
+        h ^= v + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+    };
+    mix(k.interposition);
+    mix(k.capture);
+    return h;
+}
+
+VerificationResult PriceSet::build(const PriceSpec& spec, const Ruleset& r, Color attacker,
+                                   ProfileScope scope, PriceSet& out) {
+    out.mode_ = spec.mode;
+    out.listed_.clear();
+    out.listed_.reserve(spec.pairs.size());
+    const Color def = opp(attacker);
+    for (const auto& pp : spec.pairs) {
+        auto sres = parse_sfen_checked(pp.parent_sfen, r, attacker, scope, def);
+        if (sres.status.status != VerificationStatus::VALID) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, "price pair: invalid parent_sfen");
+        }
+        auto a = rules::parse_usi_move(pp.interposition);
+        auto c = rules::parse_usi_move(pp.capture);
+        if (!a || !c) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, "price pair: malformed USI move");
+        }
+        if (!is_interposition(sres.key, *a, r)) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, "price pair: not an interposition");
+        }
+        const ExactBoardKey pa = rules::apply_move(sres.key, *a);
+        auto checks = rules::generate_legal_checks(pa, r);
+        if (!captures_interposition(*a, *c) || std::find(checks.begin(), checks.end(), *c) == checks.end()) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, "price pair: capture is not a legal capturing check");
+        }
+        PairKey k{sres.key, *a, *c};
+        if (std::find(out.listed_.begin(), out.listed_.end(), k) != out.listed_.end()) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, "price pair: duplicate");
+        }
+        out.listed_.push_back(k);
+    }
+    return VerificationResult::make_valid();
+}
+
+bool PriceSet::contains(const PairKey& k) const {
+    if (mode_ == PriceMode::NONE) return false;
+    const bool listed = std::find(listed_.begin(), listed_.end(), k) != listed_.end();
+    return (mode_ == PriceMode::ZERO_SET) ? listed : !listed;
+}
+
+} // namespace pricing
+
+namespace {
+
+// Incoming price contexts of attacker nodes: (P, a) for each incoming interposition edge, plus a
+// "plain" flag when some incoming edge (or the root) is not an interposition.
+struct PriceContexts {
+    std::vector<std::vector<std::pair<size_t, rules::UsiMove>>> interpos; // parent node idx, a
+    std::vector<uint8_t> plain;
+    std::optional<std::pair<ExactBoardKey, rules::UsiMove>> root_interpos;
+};
+
+// Price of attacker move c at node idx under every incoming context; nullopt on disagreement.
+std::optional<uint8_t> required_attacker_cost(
+    size_t idx, const rules::UsiMove& c, const PriceContexts& ctx,
+    const std::vector<ExactBoardKey>& node_state, size_t root_idx, const pricing::PriceSet& S) {
+    std::optional<uint8_t> req;
+    auto merge = [&](uint8_t v) -> bool {
+        if (req.has_value() && *req != v) return false;
+        req = v;
+        return true;
+    };
+    if (ctx.plain[idx] && !merge(1)) return std::nullopt;
+    for (const auto& [pidx, a] : ctx.interpos[idx]) {
+        uint8_t v = (pricing::captures_interposition(a, c) &&
+                     S.contains(pricing::PairKey{node_state[pidx], a, c})) ? 0 : 1;
+        if (!merge(v)) return std::nullopt;
+    }
+    if (idx == root_idx && ctx.root_interpos.has_value()) {
+        const auto& [pst, a] = *ctx.root_interpos;
+        uint8_t v = (pricing::captures_interposition(a, c) &&
+                     S.contains(pricing::PairKey{pst, a, c})) ? 0 : 1;
+        if (!merge(v)) return std::nullopt;
+    }
+    return req.value_or(1);
+}
+
+PriceContexts collect_price_contexts(
+    const ProofCertificate& cert, const std::vector<ExactBoardKey>& node_state,
+    const std::vector<size_t>& id_to_idx, size_t root_idx,
+    const std::optional<std::pair<ExactBoardKey, rules::UsiMove>>& root_last_move) {
+    const size_t n = cert.dag.nodes.size();
+    PriceContexts ctx;
+    ctx.interpos.assign(n, {});
+    ctx.plain.assign(n, 0);
+    const Color atk = cert.header.attacker;
+    for (size_t i = 0; i < n; ++i) {
+        const DagNode& u = cert.dag.nodes[i];
+        for (const auto& e : u.edges) {
+            const size_t v = id_to_idx[e.child];
+            if (node_state[v].turn != atk) continue;
+            auto a = rules::parse_usi_move(e.move);
+            if (a && node_state[i].turn != atk &&
+                pricing::is_interposition(node_state[i], *a, cert.header.ruleset)) {
+                ctx.interpos[v].push_back({i, *a});
+            } else {
+                ctx.plain[v] = 1;
+            }
+        }
+    }
+    if (root_last_move.has_value() &&
+        pricing::is_interposition(root_last_move->first, root_last_move->second, cert.header.ruleset)) {
+        ctx.root_interpos = root_last_move;
+    } else {
+        ctx.plain[root_idx] = 1;
+    }
+    return ctx;
+}
+
+// Computes the required price of every edge; returns PRICE_MISMATCH on context disagreement.
+VerificationResult compute_required_costs(
+    const ProofCertificate& cert, const std::vector<ExactBoardKey>& node_state,
+    size_t root_idx, const PriceContexts& ctx,
+    const pricing::PriceSet& S, std::vector<std::vector<uint8_t>>& req) {
+    const size_t n = cert.dag.nodes.size();
+    req.assign(n, {});
+    const Color atk = cert.header.attacker;
+    for (size_t i = 0; i < n; ++i) {
+        const DagNode& u = cert.dag.nodes[i];
+        req[i].assign(u.edges.size(), 1);
+        if (node_state[i].turn != atk || !S.active()) continue;
+        for (size_t j = 0; j < u.edges.size(); ++j) {
+            auto c = rules::parse_usi_move(u.edges[j].move);
+            if (!c) continue; // legality is checked elsewhere
+            auto rc = required_attacker_cost(i, *c, ctx, node_state, root_idx, S);
+            if (!rc.has_value()) {
+                return VerificationResult::make_failure(
+                    VerificationFailureKind::PRICE_MISMATCH,
+                    "shared node requires different prices for different incoming contexts");
+            }
+            req[i][j] = *rc;
+        }
+    }
+    return VerificationResult::make_valid();
+}
+
+} // namespace
+
 namespace {
 
 struct BudgetTracker {
@@ -1297,6 +1467,69 @@ VerificationResult IndependentVerifier::verify(
         }
     }
 
+    // Step 4e': Edge prices (kagero.cert.v2). v1 edges must all cost 1.
+    const bool priced = (cert.header.format_version == CERT_FORMAT_V2);
+    pricing::PriceSet price_set;
+    PriceContexts price_ctx;
+    if (priced) {
+        if (auto pr = pricing::PriceSet::build(cert.header.price, cert.header.ruleset, atk, scope, price_set);
+            pr.status != VerificationStatus::VALID) {
+            return pr;
+        }
+        std::optional<std::pair<ExactBoardKey, rules::UsiMove>> root_last;
+        if (!hist_moves.empty()) {
+            root_last = std::make_pair(prefix_states[prefix_states.size() - 2],
+                                       *rules::parse_usi_move(hist_moves.back()));
+        }
+        price_ctx = collect_price_contexts(cert, node_state, id_to_idx, root_idx, root_last);
+        std::vector<std::vector<uint8_t>> req;
+        if (auto rr = compute_required_costs(cert, node_state, root_idx, price_ctx, price_set, req);
+            rr.status != VerificationStatus::VALID) {
+            return rr;
+        }
+        for (size_t i = 0; i < n_nodes; ++i) {
+            const auto& edges = cert.dag.nodes[i].edges;
+            for (size_t j = 0; j < edges.size(); ++j) {
+                if (edges[j].cost != req[i][j]) {
+                    return VerificationResult::make_failure(
+                        VerificationFailureKind::PRICE_MISMATCH, "edge cost differs from the required price");
+                }
+            }
+        }
+        // A priced BOUND_EXHAUSTED attacker leaf claims L* >= 1: no 0-cost check may mate immediately.
+        if (cert.header.certificate_kind == CertificateKind::VALUE_LOWER_BOUND) {
+            for (size_t i = 0; i < n_nodes; ++i) {
+                const DagNode& u = cert.dag.nodes[i];
+                if (u.kind != DagNodeKind::BOUND_EXHAUSTED || node_state[i].turn != atk) continue;
+                if (auto err = tracker.charge_node()) return *err;
+                for (const auto& c : rules::generate_legal_checks(node_state[i], cert.header.ruleset)) {
+                    auto rc = required_attacker_cost(i, c, price_ctx, node_state, root_idx, price_set);
+                    if (!rc.has_value()) {
+                        return VerificationResult::make_failure(
+                            VerificationFailureKind::PRICE_MISMATCH,
+                            "shared BOUND_EXHAUSTED node with conflicting price contexts");
+                    }
+                    if (*rc != 0) continue;
+                    ExactBoardKey ch = rules::apply_move(node_state[i], c);
+                    if (rules::generate_legal_evasions(ch, cert.header.ruleset).empty()) {
+                        return VerificationResult::make_failure(
+                            VerificationFailureKind::INVALID_TERMINAL,
+                            "priced BOUND_EXHAUSTED: a 0-cost check mates immediately");
+                    }
+                }
+            }
+        }
+    } else {
+        for (const auto& node : cert.dag.nodes) {
+            for (const auto& e : node.edges) {
+                if (e.cost != 1) {
+                    return VerificationResult::make_failure(
+                        VerificationFailureKind::PRICE_MISMATCH, "kagero.cert.v1 edges must cost 1");
+                }
+            }
+        }
+    }
+
     // Step 4f: Certificate-kind-specific global proofs
     if (cert.header.certificate_kind == CertificateKind::MATE ||
         cert.header.certificate_kind == CertificateKind::VALUE_UPPER_BOUND) {
@@ -1353,9 +1586,9 @@ VerificationResult IndependentVerifier::verify(
             for (const auto& e : cert.dag.nodes[u_idx].edges) {
                 has_child = true;
                 size_t v_idx = id_to_idx[e.child];
-                mx = std::max(mx, longest_path[v_idx]);
+                mx = std::max(mx, static_cast<uint64_t>(e.cost) + longest_path[v_idx]);
             }
-            longest_path[u_idx] = has_child ? (1ULL + mx) : 0ULL;
+            longest_path[u_idx] = has_child ? mx : 0ULL;
         }
         const uint64_t root_h = longest_path[root_idx];
         if (cert.header.certificate_kind == CertificateKind::VALUE_UPPER_BOUND) {
@@ -1397,6 +1630,30 @@ VerificationResult IndependentVerifier::verify(
                     proven_lb[u_idx] = REPETITION_LB;
                     break;
                 case DagNodeKind::ATTACK_ALL: {
+                    if (priced) {
+                        // L*_S(u) = min_c (cost(c) + L*_S(child)): 0-cost edges add nothing.
+                        SatBound min_p = SatBound::infinite();
+                        for (const auto& e : u.edges) {
+                            size_t v_idx = id_to_idx[e.child];
+                            SatBound term = proven_lb[v_idx];
+                            if (e.cost == 1) {
+                                auto ar = sat_add1(term);
+                                if (ar.overflow) {
+                                    return VerificationResult::make_failure(
+                                        VerificationFailureKind::VERIFY_BOUND_OVERFLOW, "SatBound overflow in priced ATTACK_ALL");
+                                }
+                                term = ar.bound;
+                            }
+                            min_p = sat_min(min_p, term);
+                            for (const auto& dk : dep[v_idx]) {
+                                if (dep[u_idx].insert(dk).second) {
+                                    if (auto err = tracker.charge_bytes(sizeof(ExactBoardKey))) return *err;
+                                }
+                            }
+                        }
+                        proven_lb[u_idx] = min_p;
+                        break;
+                    }
                     SatBound min_c = SatBound::infinite();
                     for (const auto& e : u.edges) {
                         size_t v_idx = id_to_idx[e.child];
@@ -1498,6 +1755,79 @@ VerificationResult IndependentVerifier::verify(
 
     // NO_MATE: all nodes already verified for FORBIDDEN_NODE_KIND, STATE_MISMATCH, UNREACHABLE_NODE, and branches
     return VerificationResult::make_valid(tracker.nodes_visited, total_edges, SatBound::infinite(), 0);
+}
+
+VerificationResult pricing::assign_edge_costs(ProofCertificate& cert, ProfileScope scope) {
+    const PriceMode mode = cert.header.price.mode;
+    cert.header.format_version = (mode == PriceMode::NONE) ? CERT_FORMAT_V1 : CERT_FORMAT_V2;
+    const size_t n = cert.dag.nodes.size();
+    if (mode == PriceMode::NONE) {
+        for (auto& node : cert.dag.nodes)
+            for (auto& e : node.edges) e.cost = 1;
+        return VerificationResult::make_valid();
+    }
+    pricing::PriceSet S;
+    if (auto pr = pricing::PriceSet::build(cert.header.price, cert.header.ruleset, cert.header.attacker, scope, S);
+        pr.status != VerificationStatus::VALID) {
+        return pr;
+    }
+    // Replay states (structure is validated later by IndependentVerifier::verify).
+    std::vector<size_t> id_to_idx(n, n);
+    for (size_t i = 0; i < n; ++i) {
+        if (cert.dag.nodes[i].id >= n) {
+            return VerificationResult::make_failure(VerificationFailureKind::NODE_ID_OUT_OF_RANGE, "node id out of range");
+        }
+        id_to_idx[cert.dag.nodes[i].id] = i;
+    }
+    if (cert.dag.root >= n || id_to_idx[cert.dag.root] == n) {
+        return VerificationResult::make_failure(VerificationFailureKind::NODE_ID_OUT_OF_RANGE, "root out of range");
+    }
+    const auto& hist = cert.header.initial_history_moves;
+    const Color start_turn = ((hist.size() % 2u) == 0u) ? cert.header.attacker : opp(cert.header.attacker);
+    auto sres = parse_sfen_checked(cert.header.initial_sfen, cert.header.ruleset, cert.header.attacker, scope, start_turn);
+    if (sres.status.status != VerificationStatus::VALID) return sres.status;
+    ExactBoardKey cur = sres.key, prev = sres.key;
+    for (const auto& h : hist) {
+        auto m = rules::parse_usi_move(h);
+        if (!m) return VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, "bad history move");
+        prev = cur;
+        cur = rules::apply_move(cur, *m);
+    }
+    const size_t root_idx = id_to_idx[cert.dag.root];
+    std::vector<ExactBoardKey> node_state(n);
+    std::vector<uint8_t> seen(n, 0);
+    std::vector<size_t> stack{root_idx};
+    node_state[root_idx] = cur;
+    seen[root_idx] = 1;
+    while (!stack.empty()) {
+        size_t u = stack.back();
+        stack.pop_back();
+        for (const auto& e : cert.dag.nodes[u].edges) {
+            if (e.child >= n || id_to_idx[e.child] == n) {
+                return VerificationResult::make_failure(VerificationFailureKind::NODE_ID_OUT_OF_RANGE, "edge child out of range");
+            }
+            auto m = rules::parse_usi_move(e.move);
+            if (!m) return VerificationResult::make_failure(VerificationFailureKind::ILLEGAL_MOVE, "malformed USI move");
+            size_t v = id_to_idx[e.child];
+            if (!seen[v]) {
+                seen[v] = 1;
+                node_state[v] = rules::apply_move(node_state[u], *m);
+                stack.push_back(v);
+            }
+        }
+    }
+    std::optional<std::pair<ExactBoardKey, rules::UsiMove>> root_last;
+    if (!hist.empty()) root_last = std::make_pair(prev, *rules::parse_usi_move(hist.back()));
+    auto ctx = collect_price_contexts(cert, node_state, id_to_idx, root_idx, root_last);
+    std::vector<std::vector<uint8_t>> req;
+    if (auto rr = compute_required_costs(cert, node_state, root_idx, ctx, S, req);
+        rr.status != VerificationStatus::VALID) {
+        return rr;
+    }
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < cert.dag.nodes[i].edges.size(); ++j)
+            cert.dag.nodes[i].edges[j].cost = req[i][j];
+    return VerificationResult::make_valid();
 }
 
 VerificationResult verify_certificate_json(

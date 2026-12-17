@@ -662,6 +662,21 @@ std::optional<std::string> ProofStore::certificate_to_json(const ProofCertificat
     }
     out += "  \"claim\": " + json_escape(claim_str(cert.header.claim)) + ",\n";
     out += "  \"claim_scope\": " + json_escape(claim_scope_str(cert.header.claim_scope)) + ",\n";
+    const bool is_v2 = (cert.header.format_version == CERT_FORMAT_V2);
+    if (is_v2 != (cert.header.price.mode != PriceMode::NONE)) return std::nullopt;
+    if (is_v2) {
+        out += "  \"price\": {\"mode\": ";
+        out += json_escape(cert.header.price.mode == PriceMode::ZERO_SET ? "zero_set" : "one_set");
+        out += ", \"pairs\": [";
+        for (size_t i = 0; i < cert.header.price.pairs.size(); ++i) {
+            const auto& pp = cert.header.price.pairs[i];
+            if (i > 0) out += ", ";
+            out += "{\"parent_sfen\": " + json_escape(pp.parent_sfen) +
+                   ", \"interposition\": " + json_escape(pp.interposition) +
+                   ", \"capture\": " + json_escape(pp.capture) + "}";
+        }
+        out += "]},\n";
+    }
     out += "  \"dag\": {\n";
     out += "    \"root\": " + std::to_string(cert.dag.root) + ",\n";
     out += "    \"nodes\": [\n";
@@ -674,7 +689,9 @@ std::optional<std::string> ProofStore::certificate_to_json(const ProofCertificat
         for (size_t j = 0; j < n.edges.size(); ++j) {
             if (j > 0) out += ", ";
             out += "{\"move\": " + json_escape(n.edges[j].move) +
-                   ", \"child\": " + std::to_string(n.edges[j].child) + "}";
+                   ", \"child\": " + std::to_string(n.edges[j].child);
+            if (is_v2) out += ", \"cost\": " + std::to_string(static_cast<unsigned>(n.edges[j].cost));
+            out += "}";
         }
         out += "]}";
         if (i + 1 < cert.dag.nodes.size()) out += ",";

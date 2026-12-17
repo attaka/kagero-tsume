@@ -10,18 +10,47 @@ namespace kagero::proof {
 
 namespace {
 
-struct MemoKey {
+// Price context of an attacker node: the interposition a that was just played (the parent P is
+// recoverable from the state and a). Only set when pricing is active.
+struct PriceCtx {
+    bool has = false;
+    ExactBoardKey parent{};
+    rules::UsiMove a{};
+};
+
+struct StateCtxKey {
     ExactBoardKey state;
+    bool has_ctx = false;
+    rules::UsiMove a{};
+
+    bool operator==(const StateCtxKey& o) const noexcept {
+        return has_ctx == o.has_ctx && state == o.state && (!has_ctx || a == o.a);
+    }
+};
+
+struct StateCtxKeyHash {
+    size_t operator()(const StateCtxKey& k) const noexcept {
+        size_t h = ExactBoardKeyHash{}(k.state);
+        if (k.has_ctx) {
+            h ^= (static_cast<size_t>(k.a.to_sq) << 8 | k.a.from_sq | static_cast<size_t>(k.a.drop_pt) << 16 |
+                  static_cast<size_t>(k.a.is_drop) << 24) * 0xC2B2AE3D27D4EB4FULL;
+        }
+        return h;
+    }
+};
+
+struct MemoKey {
+    StateCtxKey sc;
     uint32_t rem_plies = 0;
 
     bool operator==(const MemoKey& o) const noexcept {
-        return rem_plies == o.rem_plies && state == o.state;
+        return rem_plies == o.rem_plies && sc == o.sc;
     }
 };
 
 struct MemoKeyHash {
     size_t operator()(const MemoKey& k) const noexcept {
-        size_t h = ExactBoardKeyHash{}(k.state);
+        size_t h = StateCtxKeyHash{}(k.sc);
         h ^= static_cast<size_t>(k.rem_plies) * 0x9E3779B97F4A7C15ULL;
         return h;
     }
@@ -46,7 +75,8 @@ public:
         LowerBoundExtractionResult res;
 
         CertificateHeader hdr;
-        hdr.format_version = "kagero.cert.v1";
+        hdr.format_version = (req_.price.mode == PriceMode::NONE) ? CERT_FORMAT_V1 : CERT_FORMAT_V2;
+        hdr.price = req_.price;
         hdr.certificate_kind = CertificateKind::VALUE_LOWER_BOUND;
         hdr.ruleset = req_.ruleset;
         hdr.initial_sfen = req_.initial_sfen;
@@ -135,8 +165,27 @@ public:
             ++path_rec_[k];
         }
 
+        if (req_.price.mode != PriceMode::NONE) {
+            if (auto pr = pricing::PriceSet::build(req_.price, req_.ruleset, req_.attacker,
+                                                   ProfileScope::KAGERO_INTERNAL, price_set_);
+                pr.status != VerificationStatus::VALID) {
+                res.status = ExtractionStatus::FAILED;
+                res.failure_kind = pr.failure_kind;
+                res.message = pr.message;
+                return res;
+            }
+        }
+
         const ExactBoardKey& p0 = prefix_states.back();
-        BuildOutcome root_out = build(p0, req_.bound_plies, 0);
+        PriceCtx root_ctx;
+        if (price_set_.active() && prefix_states.size() >= 2) {
+            const ExactBoardKey& pp = prefix_states[prefix_states.size() - 2];
+            auto last = rules::parse_usi_move(req_.initial_history_moves.back());
+            if (last && pricing::is_interposition(pp, *last, req_.ruleset)) {
+                root_ctx = PriceCtx{true, pp, *last};
+            }
+        }
+        BuildOutcome root_out = build(p0, req_.bound_plies, 0, root_ctx);
         if (!root_out.ok) {
             res.status = root_out.aborted ? ExtractionStatus::BUDGET_EXHAUSTED : ExtractionStatus::FAILED;
             res.failure_kind = root_out.failure_kind;
@@ -179,6 +228,14 @@ public:
         cert.header = std::move(hdr);
         cert.dag.root = 0;
         cert.dag.nodes = std::move(compact);
+        if (price_set_.active()) {
+            if (auto ar = pricing::assign_edge_costs(cert); ar.status != VerificationStatus::VALID) {
+                res.status = ExtractionStatus::FAILED;
+                res.failure_kind = ar.failure_kind;
+                res.message = ar.message;
+                return res;
+            }
+        }
 
         res.status = ExtractionStatus::EXTRACTED;
         res.failure_kind = VerificationFailureKind::NONE;
@@ -197,7 +254,15 @@ private:
     std::unordered_set<ExactBoardKey, ExactBoardKeyHash> initial_rec_;
     std::unordered_map<ExactBoardKey, int, ExactBoardKeyHash> path_rec_;
     std::unordered_map<MemoKey, std::pair<NodeId, SatBound>, MemoKeyHash> memo_;
-    std::unordered_map<ExactBoardKey, uint32_t, ExactBoardKeyHash> min_failed_rem_;
+    std::unordered_map<StateCtxKey, uint32_t, StateCtxKeyHash> min_failed_rem_;
+    pricing::PriceSet price_set_;
+
+    // Price of attacker check c under context ctx (PHASE3_SPEC.md §2.1).
+    uint8_t attacker_cost(const PriceCtx& ctx, const rules::UsiMove& c) const {
+        if (!ctx.has) return 1;
+        return (pricing::captures_interposition(ctx.a, c) &&
+                price_set_.contains(pricing::PairKey{ctx.parent, ctx.a, c})) ? 0 : 1;
+    }
 
     std::optional<BuildOutcome> check_budget(uint32_t depth) const {
         if (req_.budget.external_stop &&
@@ -245,14 +310,15 @@ private:
         return id;
     }
 
-    void record_fail(const ExactBoardKey& st, uint32_t rem) {
-        auto it = min_failed_rem_.find(st);
+    void record_fail(const StateCtxKey& sk, uint32_t rem) {
+        auto it = min_failed_rem_.find(sk);
         if (it == min_failed_rem_.end() || rem < it->second) {
-            min_failed_rem_[st] = rem;
+            min_failed_rem_[sk] = rem;
         }
     }
 
-    BuildOutcome build(const ExactBoardKey& st, uint32_t rem, uint32_t depth) {
+    BuildOutcome build(const ExactBoardKey& st, uint32_t rem, uint32_t depth, const PriceCtx& ctx) {
+        const StateCtxKey sk{st, ctx.has, ctx.has ? ctx.a : rules::UsiMove{}};
         if (auto berr = check_budget(depth)) {
             return *berr;
         }
@@ -264,12 +330,12 @@ private:
         }
 
         // Check non-path-dependent memoization
-        MemoKey mkey{st, rem};
+        MemoKey mkey{sk, rem};
         if (auto mit = memo_.find(mkey); mit != memo_.end()) {
             return {true, false, VerificationFailureKind::NONE, {}, mit->second.first, mit->second.second, false};
         }
 
-        if (auto fit = min_failed_rem_.find(st); fit != min_failed_rem_.end() && rem >= fit->second) {
+        if (auto fit = min_failed_rem_.find(sk); fit != min_failed_rem_.end() && rem >= fit->second) {
             return {false, false, VerificationFailureKind::BOUND_VIOLATION,
                     "cached lower bound failure", 0, SatBound::zero(), false};
         }
@@ -286,6 +352,15 @@ private:
                 return {true, false, VerificationFailureKind::NONE, {}, id, NO_CHECKS_LB, false};
             }
             if (rem == 0) {
+                // Priced leaf claims L*_S >= 1: no 0-cost check may mate immediately.
+                for (const auto& c : checks) {
+                    if (attacker_cost(ctx, c) != 0) continue;
+                    if (rules::generate_legal_evasions(rules::apply_move(st, c), req_.ruleset).empty()) {
+                        record_fail(sk, 0);
+                        return {false, false, VerificationFailureKind::BOUND_VIOLATION,
+                                "0-cost capture mates immediately", 0, SatBound::zero(), false};
+                    }
+                }
                 NodeId id = alloc_node(DagNodeKind::BOUND_EXHAUSTED, {}, false);
                 memo_.emplace(mkey, std::make_pair(id, BOUND_EXHAUSTED_LB));
                 return {true, false, VerificationFailureKind::NONE, {}, id, BOUND_EXHAUSTED_LB, false};
@@ -296,21 +371,28 @@ private:
             std::vector<DagEdge> edges;
             edges.reserve(checks.size());
             SatBound min_lb = SatBound::infinite();
+            SatBound min_lb0 = SatBound::infinite();
             bool any_pdep = false;
 
             for (const auto& mv : checks) {
                 ExactBoardKey child_st = rules::apply_move(st, mv);
-                BuildOutcome ch = build(child_st, rem - 1, depth + 1);
+                const uint8_t cost = attacker_cost(ctx, mv);
+                BuildOutcome ch = build(child_st, rem - cost, depth + 1, PriceCtx{});
                 if (!ch.ok) {
                     if (inject_self) {
                         if (--path_rec_[st] == 0) path_rec_.erase(st);
                     }
                     if (!ch.aborted) {
-                        record_fail(st, rem);
+                        record_fail(sk, rem);
                     }
                     return ch;
                 }
-                min_lb = sat_min(min_lb, ch.proven_lb);
+                if (cost == 0) {
+                    // L*_S(u) <= L*_S(child): the 0-cost edge contributes child's bound directly.
+                    min_lb0 = sat_min(min_lb0, ch.proven_lb);
+                } else {
+                    min_lb = sat_min(min_lb, ch.proven_lb);
+                }
                 any_pdep = any_pdep || ch.path_dependent;
                 edges.push_back(DagEdge{rules::format_usi_move(mv), ch.node_id});
             }
@@ -324,6 +406,7 @@ private:
                 return {false, true, VerificationFailureKind::VERIFY_BOUND_OVERFLOW,
                         "SatBound overflow in ATTACK_ALL", 0, SatBound::zero(), false};
             }
+            add_res.bound = sat_min(add_res.bound, min_lb0);
             NodeId id = alloc_node(DagNodeKind::ATTACK_ALL, std::move(edges), any_pdep);
             if (!any_pdep) {
                 memo_.emplace(mkey, std::make_pair(id, add_res.bound));
@@ -338,7 +421,7 @@ private:
             auto evasions = rules::generate_legal_evasions(st, req_.ruleset);
             if (evasions.empty()) {
                 // Mated terminal: BOUND_EXHAUSTED is strictly forbidden here!
-                record_fail(st, 0);
+                record_fail(sk, 0);
                 return {false, false, VerificationFailureKind::INVALID_TERMINAL,
                         "position is mated; cannot prove lower bound", 0, SatBound::zero(), false};
             }
@@ -397,7 +480,13 @@ private:
 
             for (const auto& mv : ordered) {
                 ExactBoardKey child_st = rules::apply_move(st, mv);
-                BuildOutcome ch = build(child_st, rem - 1, depth + 1);
+                PriceCtx child_ctx;
+                if (price_set_.active()) {
+                    const bool interpos = mv.is_drop ||
+                        (piece_type(st.board[mv.from_sq]) != PieceType::KING && st.board[mv.to_sq] == EMPTY_PIECE);
+                    if (interpos) child_ctx = PriceCtx{true, st, mv};
+                }
+                BuildOutcome ch = build(child_st, rem - 1, depth + 1, child_ctx);
                 if (ch.aborted) {
                     if (inject_self) {
                         if (--path_rec_[st] == 0) path_rec_.erase(st);
@@ -426,7 +515,7 @@ private:
             if (inject_self) {
                 if (--path_rec_[st] == 0) path_rec_.erase(st);
             }
-            record_fail(st, rem);
+            record_fail(sk, rem);
             return {false, false, VerificationFailureKind::BOUND_VIOLATION,
                     "no defender refutation achieves required lower bound", 0, SatBound::zero(), false};
         }
@@ -436,6 +525,10 @@ private:
 bool headers_compatible(const CertificateHeader& a, const CertificateHeader& b, ProfileScope scope, std::string& err_msg) {
     if (a.format_version != b.format_version) {
         err_msg = "format_version mismatch";
+        return false;
+    }
+    if (!(a.price == b.price)) {
+        err_msg = "price spec mismatch";
         return false;
     }
     if (a.ruleset.king_mode != b.ruleset.king_mode ||

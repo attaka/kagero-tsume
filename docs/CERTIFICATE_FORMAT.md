@@ -127,3 +127,36 @@ enum class VerificationFailureKind : uint8_t {
 ## 5. 正準 JSON (`kagero.cert.v1`) と `tsume.cert.v1` の関係
 
 `kagero.cert.v1` は Phase 2 本体（`2A`〜`2F`）の一次検証形式であり、`claim_scope` を必須フィールドとして保持する。`tsume.cert.v1`（`docs/interop/CERTIFICATE_SPEC.md`）への変換出力は Phase 2F 以降の外部アダプタとして実装し、未対応プロファイル（`dual_king`, `explicit`, `contract_a`）や未証明変換（`payload.positional_envelope.v1`）に対しては `UNKNOWN` を返す。
+
+---
+
+## 6. 価格付き証明書 `kagero.cert.v2`（Phase 3、`PHASE3_SPEC.md` §2.1・§5.1）
+
+v1 の全フィールドに加えて、ヘッダの `price` と各辺の `cost` を**必須**とする。v1 のパーサは `format_version` 不一致で `UNKNOWN(UNSUPPORTED_FORMAT_VERSION)` を返す。
+
+### 6.1 フィールド
+| フィールド | 型 | 内容 |
+|---|---|---|
+| `price.mode` | `"zero_set"` / `"one_set"` | `zero_set`: 列挙した対だけを 0 手（S = 列挙）。`one_set`: 列挙した対以外の全ての指定対を 0 手（S = 全指定対 − 列挙） |
+| `price.pairs[]` | `{parent_sfen, interposition, capture}` | 指定対 e = (P, a, c)。P は玉方手番で王手がかかった局面、a は P での合駒、c は P·a で a を取る合法な王手 |
+| `edges[].cost` | `0` / `1` | 辺の価格 |
+
+- `no_mate` は価格に依存しないため v2 では禁止（`MALFORMED_HEADER_OR_SFEN`）。
+- `value_upper_bound` の `bound_plies` は v2 では奇数制約を外す（0 手の捕獲で手数の偶奇が変わるため）。
+- 対の識別子は保存しない。検証器が辺の構造（親局面・直前の合駒・捕獲手）から再計算する。
+
+### 6.2 合駒と捕獲の判定
+- **合駒**: 王手を受けている玉方局面での合法な応手のうち、玉を動かさず、駒を取らないもの（駒打ちは常に合駒）。
+- **捕獲**: 盤上の駒を合駒の着地点へ動かす攻方の合法な王手。
+
+### 6.3 検証規則（`IndependentVerifier`）
+1. `price.pairs` の各対を検査する（P が玉方手番で王手中、a が合駒、c が合駒を取る合法な王手、重複なし）。違反は `MALFORMED_HEADER_OR_SFEN`。
+2. 攻方ノード u の**価格文脈**を、u へ入る各辺から作る: 合駒 a による入辺は (親局面 P, a)、それ以外の入辺（および根、ただし初期履歴の最後の手が合駒ならその手）は「通常」。
+3. 攻方の辺 c の必要価格は、各文脈で「(P, a, c) が捕獲で S に属すれば 0、それ以外は 1」。文脈ごとに値が食い違う共有ノードは `PRICE_MISMATCH`。玉方の辺は常に 1。
+4. 各辺の `cost` が必要価格と一致しなければ `PRICE_MISMATCH`。v1 で `cost != 1` の辺も `PRICE_MISMATCH`。
+5. 値の再計算:
+   - 上界（`mate` / `value_upper_bound`）: h(u) = max_e (cost(e) + h(child))、葉は 0。
+   - 下界（`value_lower_bound`）: `ATTACK_ALL` は min_e (cost(e) + lb(child))、`DEFEND_CHOICE` は +1。
+6. 価格付き下界の攻方 `BOUND_EXHAUSTED` 葉は「L*_S ≥ 1」を主張するので、その局面の 0 手の王手がどれも即詰みにならないことを検査する。違反は `INVALID_TERMINAL`。
+
+`PRICE_MISMATCH` は `INVALID` に分類する（列挙子は既存値を変えないよう末尾に追加）。

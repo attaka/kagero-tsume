@@ -168,7 +168,7 @@ static void test_json_strictness_and_4step() {
     // 2. Unknown format_version beats unknown fields & unsupported profile -> UNKNOWN(UNSUPPORTED_FORMAT_VERSION)
     {
         std::string j = R"({
-            "format_version": "kagero.cert.v2",
+            "format_version": "kagero.cert.v9",
             "unknown_field": true,
             "ruleset": {"king_mode": "dual_king", "defender_hand_mode": "explicit"}
         })";

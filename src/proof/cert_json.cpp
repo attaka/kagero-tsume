@@ -435,7 +435,8 @@ VerificationResult parse_certificate_json(
         return malformed("missing or non-string format_version");
     }
     out_cert.header.format_version = std::get<std::string>(fv->data);
-    if (out_cert.header.format_version != "kagero.cert.v1") {
+    const bool is_v2 = (out_cert.header.format_version == CERT_FORMAT_V2);
+    if (out_cert.header.format_version != CERT_FORMAT_V1 && !is_v2) {
         return VerificationResult::make_failure(
             VerificationFailureKind::UNSUPPORTED_FORMAT_VERSION,
             "unsupported format_version: " + out_cert.header.format_version);
@@ -446,7 +447,8 @@ VerificationResult parse_certificate_json(
         const std::string& k = kv.first;
         if (k != "format_version" && k != "certificate_kind" && k != "ruleset" &&
             k != "initial_sfen" && k != "initial_history_moves" && k != "attacker" &&
-            k != "bound_plies" && k != "claim" && k != "claim_scope" && k != "dag") {
+            k != "bound_plies" && k != "claim" && k != "claim_scope" && k != "dag" &&
+            !(is_v2 && k == "price")) {
             return malformed("unknown root JSON field: " + k);
         }
     }
@@ -558,6 +560,40 @@ VerificationResult parse_certificate_json(
         out_cert.header.bound_plies = *u;
     }
 
+    // Step 3b (v2): price spec
+    out_cert.header.price = PriceSpec{};
+    if (is_v2) {
+        const JsonValue* pr_val = find_field(root, "price");
+        if (!pr_val || !pr_val->is_obj()) return malformed("kagero.cert.v2 requires object price");
+        const auto& pr_obj = std::get<JsonObject>(pr_val->data);
+        for (const auto& kv : pr_obj) {
+            if (kv.first != "mode" && kv.first != "pairs") return malformed("unknown price JSON field: " + kv.first);
+        }
+        std::string mode_str;
+        if (!get_req_str(pr_obj, "mode", mode_str)) return malformed("missing price.mode");
+        if (mode_str == "zero_set") out_cert.header.price.mode = PriceMode::ZERO_SET;
+        else if (mode_str == "one_set") out_cert.header.price.mode = PriceMode::ONE_SET;
+        else return malformed("invalid price.mode: " + mode_str);
+        const JsonValue* pairs_val = find_field(pr_obj, "pairs");
+        if (!pairs_val || !pairs_val->is_arr()) return malformed("missing or non-array price.pairs");
+        for (const auto& pv : std::get<JsonArray>(pairs_val->data)) {
+            if (!pv.is_obj()) return malformed("price.pairs element must be object");
+            const auto& p_obj = std::get<JsonObject>(pv.data);
+            for (const auto& kv : p_obj) {
+                if (kv.first != "parent_sfen" && kv.first != "interposition" && kv.first != "capture") {
+                    return malformed("unknown price pair JSON field: " + kv.first);
+                }
+            }
+            PricePair pp;
+            if (!get_req_str(p_obj, "parent_sfen", pp.parent_sfen) ||
+                !get_req_str(p_obj, "interposition", pp.interposition) ||
+                !get_req_str(p_obj, "capture", pp.capture)) {
+                return malformed("missing price pair field");
+            }
+            out_cert.header.price.pairs.push_back(std::move(pp));
+        }
+    }
+
     if (auto hdr_res = validate_header_metadata(out_cert.header, scope);
         hdr_res.status != VerificationStatus::VALID) {
         return hdr_res;
@@ -639,7 +675,7 @@ VerificationResult parse_certificate_json(
             if (!ev.is_obj()) return malformed("edge element must be object");
             const auto& e_obj = std::get<JsonObject>(ev.data);
             for (const auto& kv : e_obj) {
-                if (kv.first != "move" && kv.first != "child") {
+                if (kv.first != "move" && kv.first != "child" && !(is_v2 && kv.first == "cost")) {
                     return malformed("unknown edge JSON field: " + kv.first);
                 }
             }
@@ -650,7 +686,14 @@ VerificationResult parse_certificate_json(
             }
             auto ch_u32 = ch_v->as_u32();
             if (!ch_u32.has_value()) return malformed("edge.child must be uint32");
-            node.edges.push_back(DagEdge{std::get<std::string>(mv_v->data), *ch_u32});
+            uint8_t cost = 1;
+            if (is_v2) {
+                const JsonValue* c_v = find_field(e_obj, "cost");
+                auto c_u32 = c_v ? c_v->as_u32() : std::nullopt;
+                if (!c_u32.has_value() || *c_u32 > 1u) return malformed("kagero.cert.v2 edge requires cost 0 or 1");
+                cost = static_cast<uint8_t>(*c_u32);
+            }
+            node.edges.push_back(DagEdge{std::get<std::string>(mv_v->data), *ch_u32, cost});
         }
         out_cert.dag.nodes.push_back(std::move(node));
     }

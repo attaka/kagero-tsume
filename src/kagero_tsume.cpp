@@ -2031,6 +2031,10 @@ struct SolveResult {
     std::string strict_claim = "unknown";
     std::string mudaai_claim = "operational_mudaai_length";
     std::string mudaai_method = "same_as_strict";
+    // D5 (Phase 3): OPERATIONAL when the operational search finished its length descent,
+    // UNKNOWN when it was skipped, disabled or ran out of budget (value is then an upper bound).
+    std::string mudaai_status = "OPERATIONAL";
+    std::string mudaai_reason = "none";
     uint64_t nominal_nodes = 0;
     int verified_max_plies = 0;
     int mudaai_excluded_plies = 0;
@@ -2461,12 +2465,21 @@ public:
                             eff_nom_ms = std::min(eff_nom_ms, rem_ms);
                         }
                     }
+                    bool nom_exact = false;
+                    if (skip_nom) {
+                        res.mudaai_reason = (abort_reason_ == AbortReason::EXTERNAL_STOP)
+                            ? "external_stop" : "time_limit";
+                    } else if (!(cfg.find_nominal || cfg.sakui_mode)) {
+                        res.mudaai_reason = "nominal_disabled";
+                    }
                     if (!skip_nom && (cfg.find_nominal || cfg.sakui_mode)) {
                         auto nom = NominalExclusionSolver::select_nominal_pv(
                             pos, res.mudaai_excluded_pv, res.verified_max_plies,
                             cfg.nominal_max_nodes, eff_nom_ms, this,
                             cfg.sakui_mode, cfg.sakui_max_pvs);
                         res.nominal_nodes = nom.nodes;
+                        nom_exact = nom.found && !nom.pv.empty() && nom.length_exact;
+                        if (!nom_exact) res.mudaai_reason = "nominal_budget_exhausted";
                         if (nom.found && !nom.pv.empty()) {
                             if (nom.pv != res.mudaai_excluded_pv) {
                                 res.mudaai_excluded_pv = std::move(nom.pv);
@@ -2491,6 +2504,12 @@ public:
                     res.mudaai_excluded_plies = static_cast<int>(res.mudaai_excluded_pv.size());
                     res.mudaai_excluded_surplus_count = compute_pv_surplus_count(pos, res.mudaai_excluded_pv);
                     res.mudaai_excluded_surplus = (res.mudaai_excluded_surplus_count > 0);
+                    if (!nom_exact) {
+                        // Never present an unfinished search as "same as strict" (D5-5).
+                        res.mudaai_status = "UNKNOWN";
+                        res.mudaai_claim = "operational_mudaai_upper_bound";
+                        res.mudaai_method = "incomplete";
+                    }
                     if (cfg.sakui_mode && res.sakui_candidates.empty()) {
                         if (btt_ && bdom_) {
                             res.sakui_candidates = enumerate_sakui_from_bounded_tt(
@@ -6226,6 +6245,9 @@ private:
             uint64_t nodes = 0;
             std::vector<SakuiCandidate> sakui_candidates;
             bool sakui_truncated = false;
+            // True only when the length search proved no shorter nominal mate exists
+            // (descent ended by a disproof, not by budget exhaustion).
+            bool length_exact = false;
         };
 
         enum class EvalStatus { MATED, NO_MATE_IN_BOUND, UNKNOWN };
@@ -6377,6 +6399,7 @@ private:
 
             Eval best_ev;
             bool have_best = false;
+            bool exhausted = false;
             auto descend_from_best = [&](int init_lb) {
                 int best_len = static_cast<int>(best_ev.pv.size());
                 int cur_sur = compute_pv_surplus_count(root, best_ev.pv);
@@ -6400,6 +6423,7 @@ private:
                     } else if (r == 0) {
                         lb = std::max(lb, d);
                     } else {
+                        exhausted = true;
                         break; // budget exhausted; keep verified best_ev
                     }
                 }
@@ -6444,6 +6468,7 @@ private:
                     } else if (r == 0) {
                         lb = d;
                     } else {
+                        exhausted = true;
                         break;
                     }
                 }
@@ -6498,7 +6523,7 @@ private:
             int sur1 = compute_pv_surplus_count(root, best_ev.pv);
             int target_len = static_cast<int>(best_ev.pv.size());
             if (sur1 == 0) {
-                Result res{std::move(best_ev.pv), true, s1.nodes_, {}, false};
+                Result res{std::move(best_ev.pv), true, s1.nodes_, {}, false, !exhausted};
                 build_sakui_cands(s1, target_len, res);
                 return res;
             }
@@ -6527,7 +6552,7 @@ private:
                         s2.minimize_proven_pv(root, ev2.pv);
                         total_nodes += s2.nodes_;
                         int len2 = static_cast<int>(ev2.pv.size());
-                        Result res{std::move(ev2.pv), true, total_nodes, {}, false};
+                        Result res{std::move(ev2.pv), true, total_nodes, {}, false, !exhausted};
                         build_sakui_cands(s2, len2, res);
                         return res;
                     }
@@ -6537,7 +6562,7 @@ private:
                 }
                 if (s2.aborted_) break;
             }
-            Result res{std::move(best_ev.pv), true, total_nodes, {}, false};
+            Result res{std::move(best_ev.pv), true, total_nodes, {}, false, !exhausted};
             build_sakui_cands(s1, target_len, res);
             return res;
         }
@@ -10599,7 +10624,9 @@ int main(int argc, char** argv) {
                           << " (removed_pairs=" << res.mudaai_removed_pairs
                           << ", cut_plies=" << res.mudaai_cut_plies
                           << ", nominal_nodes=" << res.nominal_nodes << ")"
-                          << " surplus_r=" << res.mudaai_excluded_surplus_count << "\n";
+                          << " surplus_r=" << res.mudaai_excluded_surplus_count
+                          << " status=" << res.mudaai_status
+                          << " reason=" << res.mudaai_reason << "\n";
                 if (res.mudaai_excluded_pv != res.pv) {
                     std::cout << "PV (NoMudaai JP) : " << format_pv_jp(res.mudaai_excluded_pv) << "\n"
                               << "PV (NoMudaai USI): " << format_pv_usi(res.mudaai_excluded_pv) << "\n";

@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -15,7 +16,10 @@ namespace {
 
 struct JsonValue;
 using JsonArray = std::vector<JsonValue>;
-using JsonObject = std::vector<std::pair<std::string, JsonValue>>;
+// std::pair<std::string, JsonValue> would instantiate std::pair with an incomplete type
+// (ill-formed; rejected by libstdc++). std::vector of an incomplete type is allowed (C++17).
+struct JsonMember;
+using JsonObject = std::vector<JsonMember>;
 
 struct JsonValue {
     using Storage = std::variant<std::nullptr_t, bool, int64_t, uint64_t, double, std::string, JsonArray, JsonObject>;
@@ -40,6 +44,12 @@ struct JsonValue {
         if (!u.has_value() || *u > std::numeric_limits<uint32_t>::max()) return std::nullopt;
         return static_cast<uint32_t>(*u);
     }
+};
+
+struct JsonMember {
+    std::string first;
+    JsonValue second;
+    JsonMember(std::string k, JsonValue v) : first(std::move(k)), second(std::move(v)) {}
 };
 
 class JsonParser {

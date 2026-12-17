@@ -380,6 +380,13 @@ struct MoveList {
         }
     }
     bool empty() const { return n == 0 && overflow_buf.empty(); }
+    // Size of the inline buffer only. Valid as the full size once `overflowed` has been
+    // rejected; the explicit bound lets the compiler see that per-child arrays sized
+    // MoveList::CAP are never indexed out of range (silences GCC -Warray-bounds).
+    size_t inline_size() const {
+        if (n < 0 || n > CAP) __builtin_unreachable();
+        return static_cast<size_t>(n);
+    }
     size_t size() const { return static_cast<size_t>(n) + overflow_buf.size(); }
     Move& operator[](size_t i) {
         return (i < static_cast<size_t>(CAP)) ? buf[i] : overflow_buf[i - static_cast<size_t>(CAP)];
@@ -2988,7 +2995,7 @@ public:
             bool updated_btt = false;
             while (rem >= 3) {
                 int d = rem - 2;
-                const uint64_t step_cap = std::min(saved_max, stats_.nodes + 100000ULL);
+                const uint64_t step_cap = std::min(saved_max, stats_.nodes + uint64_t{100000});
                 if (stats_.nodes >= step_cap) break;
                 aborted_ = false;
                 AbortReason saved_step_reason = abort_reason_;
@@ -3122,9 +3129,16 @@ public:
     struct UniqueResult {
         std::vector<std::pair<Move, std::vector<Move>>> solutions; // (first_move, full_pv)
         int unknown_branches = 0;
+        std::vector<std::pair<Move, AbortReason>> unknown_moves;  // unresolved first moves and why
+        uint64_t nodes = 0;  // nodes spent over all branches; never exceeds cfg.max_nodes (+ thread slack)
         double elapsed_ms = 0.0;
     };
 
+    // Root-move uniqueness: searches every legal first check independently.
+    // cfg.max_nodes is a TOTAL budget shared by all branches: each branch run gets
+    // remaining / (branches still pending). A branch that only hit its node cap stays pending
+    // and is resumed in the next round (TT is kept, so work is not lost) with the budget freed
+    // by branches that resolved cheaply. cfg.num_threads > 1 searches each branch in parallel.
     UniqueResult check_uniqueness(Position root_pos, const Config& cfg = Config{}) {
         auto t0 = std::chrono::steady_clock::now();
         UniqueResult ures;
@@ -3141,42 +3155,108 @@ public:
             deadline_ = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                 std::chrono::duration<double, std::milli>(cfg.max_time_ms));
         }
-        for (Move m : checks) {
-            stats_ = SolveStats{};
-            max_nodes_ = cfg.max_nodes;
-            max_depth_ = cfg.max_depth;
-            staged_interpositions_ = cfg.staged_interpositions;
-            aborted_ = false;
-            abort_reason_ = AbortReason::NONE;
-            path_.clear();
-            path_.push_back({root_pos.board_hash, root_pos.hand[BLACK], BLACK});
 
-            AbortReason pre_r = AbortReason::NONE;
-            if (check_time_or_stop(pre_r)) {
-                ures.unknown_branches++;
-                continue;
-            }
+        enum class BranchState : uint8_t { PENDING, WIN, NO_WIN, UNKNOWN };
+        struct Branch {
+            Move m;
+            BranchState st = BranchState::PENDING;
+            AbortReason reason = AbortReason::NONE;
+            std::vector<Move> pv;
+        };
+        std::vector<Branch> branches;
+        branches.reserve(checks.size());
+        for (Move m : checks) branches.push_back(Branch{m, BranchState::PENDING, AbortReason::NONE, {}});
 
-            root_pos.do_move(m);
-            if (!root_pos.has_any_evasion(WHITE)) {
-                ures.solutions.push_back({m, {m}});
-            } else {
-                NodeOutcome ch = mid(root_pos, INF_PN - 1, INF_PN - 1, 1);
+        const int threads = std::max(1, cfg.num_threads);
+        uint64_t remaining = cfg.max_nodes;
+        AbortReason stop_reason = AbortReason::NONE;  // TIME_LIMIT / EXTERNAL_STOP ends all branches
+
+        auto count_pending = [&]() {
+            size_t c = 0;
+            for (const auto& b : branches) c += (b.st == BranchState::PENDING) ? 1 : 0;
+            return c;
+        };
+
+        while (count_pending() > 0 && stop_reason == AbortReason::NONE) {
+            bool progressed = false;
+            for (auto& b : branches) {
+                if (b.st != BranchState::PENDING) continue;
+                AbortReason pre_r = AbortReason::NONE;
+                if (check_time_or_stop(pre_r)) {
+                    stop_reason = pre_r;
+                    break;
+                }
+                const uint64_t cap = remaining / count_pending();
+                if (cap == 0) break;
+
+                stats_ = SolveStats{};
+                max_nodes_ = cap;
+                max_depth_ = cfg.max_depth;
+                staged_interpositions_ = cfg.staged_interpositions;
+                aborted_ = false;
+                abort_reason_ = AbortReason::NONE;
+                path_.clear();
+                path_.push_back({root_pos.board_hash, root_pos.hand[BLACK], BLACK});
+
+                root_pos.do_move(b.m);
+                if (!root_pos.has_any_evasion(WHITE)) {
+                    b.st = BranchState::WIN;
+                    b.pv = {b.m};
+                    root_pos.undo_move(b.m);
+                    progressed = true;
+                    continue;
+                }
+                NodeOutcome ch = (threads > 1)
+                    ? solve_parallel(root_pos, threads, &path_, 1)
+                    : mid(root_pos, INF_PN - 1, INF_PN - 1, 1);
+                const uint64_t used = std::min(stats_.nodes, remaining);
+                remaining -= used;
+                ures.nodes += stats_.nodes;
+
                 if (ch.pn == 0) {
                     auto vr = verify_from_tt(root_pos);
                     if (vr.ok) {
-                        std::vector<Move> full_pv;
-                        full_pv.push_back(m);
-                        full_pv.insert(full_pv.end(), vr.pv.begin(), vr.pv.end());
-                        ures.solutions.push_back({m, std::move(full_pv)});
+                        b.st = BranchState::WIN;
+                        b.pv.push_back(b.m);
+                        b.pv.insert(b.pv.end(), vr.pv.begin(), vr.pv.end());
                     } else {
-                        ures.unknown_branches++;
+                        b.st = BranchState::UNKNOWN;
+                        b.reason = AbortReason::VERIFICATION_FAILED;
                     }
-                } else if (ch.dn != 0 || aborted_ || ch.depth_truncated) {
-                    ures.unknown_branches++;
+                } else if (ch.dn == 0 && !aborted_ && !ch.depth_truncated) {
+                    b.st = BranchState::NO_WIN;
+                } else if (ch.depth_truncated && !aborted_) {
+                    b.st = BranchState::UNKNOWN;
+                    b.reason = AbortReason::DEPTH_LIMIT;
+                } else if (aborted_ && abort_reason_ == AbortReason::NODE_LIMIT) {
+                    // stays PENDING: resumed next round with a fresh share of the remaining budget
+                } else {
+                    b.st = BranchState::UNKNOWN;
+                    b.reason = abort_reason_;
+                    if (abort_reason_ == AbortReason::TIME_LIMIT || abort_reason_ == AbortReason::EXTERNAL_STOP) {
+                        stop_reason = abort_reason_;
+                    }
                 }
+                if (b.st != BranchState::PENDING) progressed = true;
+                root_pos.undo_move(b.m);
+                if (stop_reason != AbortReason::NONE) break;
             }
-            root_pos.undo_move(m);
+            // No branch resolved and the budget can no longer be split: give up on the rest.
+            if (!progressed && remaining < count_pending()) break;
+            if (remaining == 0) break;
+        }
+
+        for (auto& b : branches) {
+            if (b.st == BranchState::PENDING) {
+                b.st = BranchState::UNKNOWN;
+                b.reason = (stop_reason != AbortReason::NONE) ? stop_reason : AbortReason::NODE_LIMIT;
+            }
+            if (b.st == BranchState::WIN) {
+                ures.solutions.push_back({b.m, std::move(b.pv)});
+            } else if (b.st == BranchState::UNKNOWN) {
+                ures.unknown_branches++;
+                ures.unknown_moves.push_back({b.m, b.reason});
+            }
         }
         ures.elapsed_ms = elapsed_ms(t0);
         return ures;
@@ -3852,7 +3932,11 @@ private:
         bool depth_truncated = false;
     };
 
-    NodeOutcome solve_parallel(const Position& root_pos, int num_threads) {
+    // `path_prefix` / `start_depth` let a caller search a non-root node (e.g. one root-move branch
+    // in check_uniqueness) with its ancestors on every worker's path stack, so repetition cuts and
+    // TT min_depth match the single-threaded mid() call made from the same position.
+    NodeOutcome solve_parallel(const Position& root_pos, int num_threads,
+                               const std::vector<PathNode>* path_prefix = nullptr, int start_depth = 0) {
         tt_.set_thread_safe(true);
         struct SharedControl {
             alignas(128) std::atomic<bool> stop_flag{false};
@@ -3879,6 +3963,8 @@ private:
             std::atomic<bool>* stop_flag;
             std::atomic<uint64_t>* total_nodes;
             std::atomic<uint8_t>* abort_reason;
+            const std::vector<PathNode>* path_prefix;
+            int start_depth;
         };
 
         auto worker_entry = [](void* raw) -> void* {
@@ -3889,10 +3975,11 @@ private:
             Position lpos = *(a->root_pos);
             std::vector<PathNode> lpath;
             lpath.reserve(256);
+            if (a->path_prefix) lpath = *(a->path_prefix);
             SolveStats lst{};
             bool labort = false;
             NodeOutcome out = a->self->mid_worker(
-                lpos, INF_PN - 1, INF_PN - 1, 0,
+                lpos, INF_PN - 1, INF_PN - 1, a->start_depth,
                 a->tid, lpath, lst, labort, *(a->stop_flag), *(a->total_nodes), *(a->abort_reason));
             *(a->out_stats) = lst;
             if (out.pn == 0 || (out.dn == 0 && !labort && !out.depth_truncated)) {
@@ -3923,7 +4010,8 @@ private:
             args[static_cast<size_t>(t)] = WorkerArg{
                 this, &root_pos, t, &worker_stats[static_cast<size_t>(t)].s,
                 &res_mtx, &final_out, &solved, &any_depth_truncated,
-                &ctrl.stop_flag, &ctrl.total_nodes, &ctrl.abort_reason
+                &ctrl.stop_flag, &ctrl.total_nodes, &ctrl.abort_reason,
+                path_prefix, start_depth
             };
             pthread_create(&pthreads[static_cast<size_t>(t)], &attr, worker_entry, &args[static_cast<size_t>(t)]);
         }
@@ -4125,10 +4213,11 @@ private:
         }
         lpath.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
 
-        const size_t n = moves.size();
+        const size_t n = moves.inline_size();
         size_t awake = (!is_or && has_interpose_sq)
             ? partition_staged_evasions(pos, moves, staged_interpositions_, lst)
             : n;
+        if (awake > n) __builtin_unreachable();  // partition never grows the list
         size_t rem_unproven = n - awake;
 
         uint32_t c_pn[MoveList::CAP];
@@ -4753,10 +4842,11 @@ private:
         }
         path_.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
 
-        const size_t n = moves.size();
+        const size_t n = moves.inline_size();
         size_t awake = (!is_or && has_interpose_sq)
             ? partition_staged_evasions(pos, moves, staged_interpositions_, stats_)
             : n;
+        if (awake > n) __builtin_unreachable();  // partition never grows the list
         size_t rem_unproven = n - awake;
 
         uint32_t c_pn[MoveList::CAP];
@@ -5391,10 +5481,11 @@ private:
             record_abort(AbortReason::MOVELIST_OVERFLOW);
             return {1, 1, Move::none(), HAND_EMPTY};
         }
-        const size_t n = moves.size();
+        const size_t n = moves.inline_size();
         size_t awake = (!is_or && has_interpose_sq)
             ? partition_staged_evasions(pos, moves, staged_interpositions_, stats_)
             : n;
+        if (awake > n) __builtin_unreachable();  // partition never grows the list
         size_t rem_unproven = n - awake;
 
         uint32_t c_pn[MoveList::CAP];
@@ -5812,10 +5903,11 @@ private:
             stop_flag.store(true, std::memory_order_relaxed);
             return {1, 1, Move::none(), HAND_EMPTY};
         }
-        const size_t n = moves.size();
+        const size_t n = moves.inline_size();
         size_t awake = (!is_or && has_interpose_sq)
             ? partition_staged_evasions(pos, moves, staged_interpositions_, lst)
             : n;
+        if (awake > n) __builtin_unreachable();  // partition never grows the list
         size_t rem_unproven = n - awake;
 
         uint32_t c_pn[MoveList::CAP];
@@ -7506,6 +7598,7 @@ private:
 
             MoveList checks;
             pos.generate_checks(checks);
+            if (checks.overflowed) { aborted_ = true; return {1, 1, 0, Move::none(), true}; }  // per-child arrays are MoveList::CAP-sized
             if (checks.empty()) {
                 ntt_store(key0, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
                 return {INF_PN, 0, 10000, Move::none(), false};
@@ -7557,7 +7650,7 @@ private:
             }
 
             path.push_back(key0);
-            const size_t n = checks.size();
+            const size_t n = checks.inline_size();
             uint32_t c_pn[MoveList::CAP];
             uint32_t c_dn[MoveList::CAP];
             uint16_t c_pl[MoveList::CAP];
@@ -7602,6 +7695,7 @@ private:
                 auto sc = scan_min2_and_sum(c_pn, c_dn, n);
                 uint32_t cur_pn = sc.min1, cur_dn = sc.sum;
                 size_t best_idx = sc.best_idx;
+                if (best_idx >= MoveList::CAP) __builtin_unreachable();
 
                 if (cur_pn == 0) {
                     uint16_t proven_pl = static_cast<uint16_t>(c_pl[best_idx] + 1);
@@ -7936,6 +8030,7 @@ private:
 
             MoveList evasions;
             pos.generate_evasions(evasions);
+            if (evasions.overflowed) { aborted_ = true; return {1, 1, 0, Move::none(), true}; }  // per-child arrays are MoveList::CAP-sized
             if (evasions.empty()) {
                 int sur_r = hand_total(pos.hand[BLACK]);
                 if (max_surplus_ >= 0 && static_cast<int>(path.size()) >= target_len_ && sur_r > max_surplus_) {
@@ -7978,7 +8073,7 @@ private:
 
             // Stage A: df-pn over real defences (king moves & captures of checking piece)
             if (!real.empty()) {
-                const size_t nr = real.size();
+                const size_t nr = real.inline_size();
                 uint32_t c_pn[MoveList::CAP];
                 uint32_t c_dn[MoveList::CAP];
                 uint16_t c_pl[MoveList::CAP];
@@ -9236,6 +9331,7 @@ private:
 
             MoveList evasions;
             pos.generate_evasions(evasions);
+            if (evasions.overflowed) { aborted_ = true; return {}; }  // per-child arrays are MoveList::CAP-sized
             if (evasions.empty()) {
                 int sur_r = hand_total(pos.hand[BLACK]);
                 if (max_surplus_ >= 0 && static_cast<int>(path.size()) >= target_len_ && sur_r > max_surplus_) {
@@ -9278,7 +9374,7 @@ private:
             Eval best;
 
             // Pass 1: single-pass fail-fast pre-scan + btt/killer ordering over real defences
-            const size_t nreal = real.size();
+            const size_t nreal = real.inline_size();
             size_t order[MoveList::CAP];
             int score[MoveList::CAP];
             const size_t ply_slot = path.size() & 127u;
@@ -10164,6 +10260,47 @@ inline int run_self_test(bool verbose_stats = false) {
                       << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
             if (ok) extra_passed++;
         }
+
+        // T53: check_uniqueness shares one TOTAL node budget across root moves, reports every
+        // unresolved first move with its reason, and agrees between 1T and 4T.
+        {
+            extra_total++;
+            Position p8;
+            bool ok = p8.parse_sfen(suite[7].sfen); // T08_5ply_knight_gold
+            std::vector<uint32_t> first_moves[2];
+            for (int k = 0; ok && k < 2; ++k) {
+                const int nt = (k == 0) ? 1 : 4;
+                DfPnSolver su(1u << 14);
+                DfPnSolver::Config c;
+                c.max_nodes = 1000000;  // 4T spends ~1.5x the nodes of 1T on this position
+                c.num_threads = nt;
+                auto ur = su.check_uniqueness(p8, c);
+                if (ur.unknown_branches != 0 || !ur.unknown_moves.empty() || ur.solutions.empty()) ok = false;
+                if (nt == 1 && ur.nodes > c.max_nodes) ok = false;
+                for (const auto& sol : ur.solutions) {
+                    if (sol.second.empty() || sol.second.front() != sol.first) ok = false;
+                    first_moves[k].push_back(sol.first.pack24());
+                }
+                std::sort(first_moves[k].begin(), first_moves[k].end());
+            }
+            if (ok && first_moves[0] != first_moves[1]) ok = false;
+            if (ok) {
+                // Tiny budget: total spend stays within it; every unresolved move is listed as node_limit.
+                DfPnSolver su(1u << 14);
+                DfPnSolver::Config c;
+                c.max_nodes = 40;
+                auto ur = su.check_uniqueness(p8, c);
+                ok = (ur.nodes <= c.max_nodes && ur.unknown_branches > 0 &&
+                      ur.unknown_moves.size() == static_cast<size_t>(ur.unknown_branches));
+                for (const auto& um : ur.unknown_moves) {
+                    if (um.second != AbortReason::NODE_LIMIT) ok = false;
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T53_unique_total_budget"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
     }
 
     const int total_cases = static_cast<int>(suite.size()) + extra_total;
@@ -10975,13 +11112,23 @@ int main(int argc, char** argv) {
             auto ures = solver.check_uniqueness(pos, cfg);
             std::cout << "Root-move uniqueness check: " << ures.solutions.size()
                       << " winning first move(s), unknown=" << ures.unknown_branches
-                      << " (" << std::fixed << std::setprecision(2) << ures.elapsed_ms << "ms)\n";
+                      << " (" << std::fixed << std::setprecision(2) << ures.elapsed_ms << "ms, nodes="
+                      << ures.nodes << ")\n";
             for (size_t i = 0; i < ures.solutions.size(); ++i) {
                 std::cout << "  [" << (i + 1) << "] " << ures.solutions[i].first.to_jp(BLACK)
                           << " (" << ures.solutions[i].second.size() << " plies): "
                           << format_pv_jp(ures.solutions[i].second) << "\n";
             }
-            return 0;
+            for (const auto& um : ures.unknown_moves) {
+                std::cout << "  [?] " << um.first.to_jp(BLACK) << " (" << um.first.to_usi()
+                          << "): unresolved, reason=" << abort_reason_str(um.second) << "\n";
+            }
+            // >= 2 winning first moves settles non-uniqueness even if other branches are unresolved.
+            const char* uverdict = (ures.solutions.size() >= 2) ? "NOT_UNIQUE"
+                                 : (ures.unknown_branches > 0) ? "UNKNOWN"
+                                 : (ures.solutions.size() == 1) ? "UNIQUE" : "NO_WINNING_MOVE";
+            std::cout << "Uniqueness: " << uverdict << "\n";
+            return (std::string(uverdict) == "UNKNOWN") ? 2 : 0;
         }
         if (export_cert_requested) {
             if (cert_kind_explicit) {

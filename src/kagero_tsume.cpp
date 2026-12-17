@@ -4110,30 +4110,70 @@ private:
     }
 
     // Thread-local df-pn+ worker sharing `tt_` with staggered hysteresis + light branch diversification
-    NodeOutcome mid_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth,
-                           int tid, std::vector<PathNode>& lpath, SolveStats& lst, bool& labort,
-                           std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes,
-                           std::atomic<uint8_t>& shared_abort_reason) {
-        if (labort || stop_flag.load(std::memory_order_relaxed)) {
-            labort = true;
-            return {1, 1, HAND_EMPTY, Move::none(), false, false};
+    // Search context for mid_impl / mid_bounded_impl. 1T: members; workers: per-thread state.
+    struct MidCtx {
+        int tid;
+        std::vector<PathNode>& path;
+        SolveStats& st;
+        bool& abort;
+        std::atomic<bool>* stop_flag;
+        std::atomic<uint64_t>* total_nodes;
+        std::atomic<uint8_t>* shared_abort_reason;
+    };
+    struct BoundedCtx {
+        int tid;
+        SolveStats& st;
+        bool& abort;
+        std::atomic<bool>* stop_flag;
+        std::atomic<uint64_t>* total_nodes;
+        std::atomic<uint8_t>* shared_abort_reason;
+    };
+    template <class Ctx>
+    static void par_abort(Ctx& cx, AbortReason r) {
+        uint8_t expected = 0;
+        cx.shared_abort_reason->compare_exchange_strong(expected, static_cast<uint8_t>(r), std::memory_order_relaxed);
+        cx.abort = true;
+        cx.stop_flag->store(true, std::memory_order_relaxed);
+    }
+    // Shared body of mid() (PAR=false: 1 thread, members stats_/path_/aborted_) and
+    // mid_worker() (PAR=true: per-thread stats/path, shared stop flag and node counter).
+    // Keep the two modes in one place so search changes cannot diverge between 1T and 4T.
+    template <bool PAR>
+    NodeOutcome mid_impl(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth, MidCtx& cx) {
+        const int tid = cx.tid;
+        std::vector<PathNode>& lpath = cx.path;
+        SolveStats& lst = cx.st;
+        bool& labort = cx.abort;
+        if constexpr (PAR) {
+            if (labort || cx.stop_flag->load(std::memory_order_relaxed)) {
+                labort = true;
+                return {1, 1, HAND_EMPTY, Move::none(), false, false};
+            }
+        } else {
+            if (labort) return {1, 1, HAND_EMPTY, Move::none(), true, false};
         }
         lst.nodes++;
-        if ((lst.nodes & 1023u) == 0) {
-            if (total_nodes.fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
-                uint8_t expected = 0;
-                shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::NODE_LIMIT), std::memory_order_relaxed);
-                labort = true;
-                stop_flag.store(true, std::memory_order_relaxed);
+        if constexpr (!PAR) {
+            if (lst.nodes >= max_nodes_) {
+                record_abort(AbortReason::NODE_LIMIT);
+                return {1, 1, HAND_EMPTY, Move::none(), true, false};
+            }
+            if ((lst.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+                AbortReason r = AbortReason::NONE;
+                if (check_time_or_stop(r)) {
+                    record_abort(r);
+                    return {1, 1, HAND_EMPTY, Move::none(), true, false};
+                }
+            }
+        } else if ((lst.nodes & 1023u) == 0) {
+            if (cx.total_nodes->fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
+                par_abort(cx, AbortReason::NODE_LIMIT);
                 return {1, 1, HAND_EMPTY, Move::none(), false, false};
             }
             if ((lst.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
                 AbortReason r = AbortReason::NONE;
                 if (check_time_or_stop(r)) {
-                    uint8_t expected = 0;
-                    shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(r), std::memory_order_relaxed);
-                    labort = true;
-                    stop_flag.store(true, std::memory_order_relaxed);
+                    par_abort(cx, r);
                     return {1, 1, HAND_EMPTY, Move::none(), false, false};
                 }
             }
@@ -4205,10 +4245,8 @@ private:
         }
 
         if (moves.overflowed) {
-            uint8_t expected = 0;
-            shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::MOVELIST_OVERFLOW), std::memory_order_relaxed);
-            labort = true;
-            stop_flag.store(true, std::memory_order_relaxed);
+            if constexpr (PAR) par_abort(cx, AbortReason::MOVELIST_OVERFLOW);
+            else record_abort(AbortReason::MOVELIST_OVERFLOW);
             return {1, 1, HAND_EMPTY, Move::none(), true, false};
         }
         lpath.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
@@ -4239,6 +4277,8 @@ private:
                 c_hash[i] = pos.child_board_hash(moves[i]);
                 c_hand[i] = pos.child_black_hand(moves[i]);
             }
+            c_pn[i] = 1;
+            c_dn[i] = 1;
             c_ph[i] = HAND_EMPTY;
             c_dh[i] = c_hand[i];
             c_path_dep[i] = 0;
@@ -4324,9 +4364,9 @@ private:
         const uint32_t hshift = HYST_SHIFT[tid & 3];
         uint32_t iter = 0;
 
-        while (!labort && !stop_flag.load(std::memory_order_relaxed)) {
-            // Periodic cooperative TT refresh (lock-free seqlock probe)
-            if ((++iter & 7u) == 0) {
+        while (!labort && !(PAR && cx.stop_flag->load(std::memory_order_relaxed))) {
+            // Periodic cooperative TT refresh (lock-free seqlock probe); workers only
+            if (PAR && (++iter & 7u) == 0) {
                 auto self_lr = tt_.probe_dom(pos.board_hash, pos.hand[BLACK]);
                 if (self_lr.found) {
                     if (self_lr.status == ST_PROVEN) {
@@ -4363,7 +4403,8 @@ private:
             }
 
             uint32_t cur_pn = 0, cur_dn = 0;
-            size_t best_idx = 0, second_idx = 0;
+            size_t best_idx = 0;
+            [[maybe_unused]] size_t second_idx = 0;
             uint32_t min1 = INF_PN, min2 = INF_PN;
 
             if (is_or) {
@@ -4402,11 +4443,18 @@ private:
                         if (c_trunc[i]) disproof_trunc = true;
                     }
                 } else {
+                    // Any one disproven child disproves this AND node. Prefer a pure one (neither
+                    // depth-truncated nor path-dependent) so the node can be stored in the TT;
+                    // otherwise fall back to a non-truncated one, as before.
                     size_t pick_dn = best_idx;
-                    if (c_trunc[pick_dn]) {
+                    if (c_trunc[pick_dn] || c_path_dep[pick_dn]) {
+                        size_t non_trunc = awake;
                         for (size_t i = 0; i < awake; ++i) {
-                            if (c_dn[i] == 0 && !c_trunc[i]) { pick_dn = i; break; }
+                            if (c_dn[i] != 0 || c_trunc[i]) continue;
+                            if (!c_path_dep[i]) { non_trunc = i; break; }
+                            if (non_trunc == awake) non_trunc = i;
                         }
+                        if (non_trunc < awake && (c_trunc[pick_dn] || !c_path_dep[non_trunc])) pick_dn = non_trunc;
                     }
                     best_idx = pick_dn;
                     disproof_pdep = (c_path_dep[pick_dn] != 0);
@@ -4454,7 +4502,7 @@ private:
 
             // Bounded shallow-depth portfolio diversification for non-zero workers
             size_t pick = best_idx;
-            if (tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
+            if (PAR && tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
                 const uint32_t bound = sat_add(min1, std::max<uint32_t>(4u, min1));
                 if (tid >= 2 && awake > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
                     const uint32_t* arr = is_or ? c_pn : c_dn;
@@ -4482,8 +4530,7 @@ private:
             }
 
             pos.do_move(moves[pick]);
-            NodeOutcome ch = mid_worker(pos, child_th_pn, child_th_dn, depth + 1,
-                                        tid, lpath, lst, labort, stop_flag, total_nodes, shared_abort_reason);
+            NodeOutcome ch = mid_impl<PAR>(pos, child_th_pn, child_th_dn, depth + 1, cx);
             pos.undo_move(moves[pick]);
 
             c_pn[pick] = ch.pn;
@@ -4549,7 +4596,15 @@ private:
             }
         }
         lpath.pop_back();
-        return {1, 1, HAND_EMPTY, Move::none(), any_path_dep};
+        return {1, 1, HAND_EMPTY, Move::none(), PAR ? any_path_dep : true};
+    }
+
+    NodeOutcome mid_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth,
+                           int tid, std::vector<PathNode>& lpath, SolveStats& lst, bool& labort,
+                           std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes,
+                           std::atomic<uint8_t>& shared_abort_reason) {
+        MidCtx cx{tid, lpath, lst, labort, &stop_flag, &total_nodes, &shared_abort_reason};
+        return mid_impl<true>(pos, th_pn, th_dn, depth, cx);
     }
 
 
@@ -4752,381 +4807,8 @@ private:
     }
 
     NodeOutcome mid(Position& pos, uint32_t th_pn, uint32_t th_dn, int depth) {
-        if (aborted_) return {1, 1, HAND_EMPTY, Move::none(), true, false};
-        stats_.nodes++;
-        if (stats_.nodes >= max_nodes_) {
-            record_abort(AbortReason::NODE_LIMIT);
-            return {1, 1, HAND_EMPTY, Move::none(), true, false};
-        }
-        if ((stats_.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
-            AbortReason r = AbortReason::NONE;
-            if (check_time_or_stop(r)) {
-                record_abort(r);
-                return {1, 1, HAND_EMPTY, Move::none(), true, false};
-            }
-        }
-        if (depth >= max_depth_) {
-            return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true, true};
-        }
-
-        // 1. TT Probe
-        auto tt_res = tt_.probe(pos.board_hash, pos.hand[BLACK]);
-        if (tt_res.found) {
-            if (tt_res.status == ST_PROVEN) {
-                stats_.tt_hits++;
-                return {0, INF_PN, tt_res.dom_hand, tt_res.best_move, false};
-            }
-            if (tt_res.status == ST_DISPROVEN) {
-                stats_.tt_hits++;
-                return {INF_PN, 0, tt_res.dom_hand, Move::none(), false};
-            }
-            if (tt_res.pn >= th_pn || tt_res.dn >= th_dn) {
-                stats_.tt_hits++;
-                return {tt_res.pn, tt_res.dn, pos.hand[BLACK], tt_res.best_move, false};
-            }
-        }
-
-        // 2. Path-stack repetition / inferior-cycle guard
-        for (const auto& anc : path_) {
-            if (anc.board_hash == pos.board_hash && anc.side == pos.side) {
-                if (hand_ge(anc.black_hand, pos.hand[BLACK])) {
-                    stats_.loop_cuts++;
-                    return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
-                }
-            }
-        }
-
-        const bool is_or = (pos.side == BLACK);
-        const uint16_t udepth = static_cast<uint16_t>(depth);
-
-        // 3 & 4. Single-pass Move Generation + Fast Mate-in-1 at OR nodes (zero heap allocs)
-        MoveList moves;
-        bool has_interpose_sq = false;
-        if (is_or) {
-            pos.generate_checks(moves);
-            for (Move m : moves) {
-                pos.do_move(m);
-                bool mated = !pos.has_any_evasion(WHITE);
-                Hand child_ph = HAND_EMPTY;
-                if (mated) {
-                    child_ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
-                }
-                pos.undo_move(m);
-                if (mated) {
-                    stats_.mate1_hits++;
-                    Hand ph = backprop_proof_or(pos, m, child_ph);
-                    tt_.store(pos.board_hash, ph, 0, INF_PN, m, ST_PROVEN, udepth);
-                    return {0, INF_PN, ph, m, false};
-                }
-            }
-        } else {
-            pos.generate_evasions(moves);
-            has_interpose_sq = has_interpose_square(pos);
-        }
-
-        if (moves.empty()) {
-            if (is_or) {
-                Hand dh = backprop_disproof_leaf_or(pos);
-                tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
-                return {INF_PN, 0, dh, Move::none(), false};
-            } else {
-                Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_sq);
-                tt_.store(pos.board_hash, ph, 0, INF_PN, Move::none(), ST_PROVEN, udepth);
-                return {0, INF_PN, ph, Move::none(), false};
-            }
-        }
-
-        if (moves.overflowed) {
-            record_abort(AbortReason::MOVELIST_OVERFLOW);
-            return {1, 1, HAND_EMPTY, Move::none(), true, false};
-        }
-        path_.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
-
-        const size_t n = moves.inline_size();
-        size_t awake = (!is_or && has_interpose_sq)
-            ? partition_staged_evasions(pos, moves, staged_interpositions_, stats_)
-            : n;
-        if (awake > n) __builtin_unreachable();  // partition never grows the list
-        size_t rem_unproven = n - awake;
-
-        uint32_t c_pn[MoveList::CAP];
-        uint32_t c_dn[MoveList::CAP];
-        Hand c_ph[MoveList::CAP];
-        Hand c_dh[MoveList::CAP];
-        uint8_t c_path_dep[MoveList::CAP] = {};
-        uint8_t c_trunc[MoveList::CAP] = {};
-        uint8_t c_skipped[MoveList::CAP] = {};
-        bool has_old_child = false;
-        bool any_path_dep = false;
-        bool any_trunc = false;
-
-        uint64_t c_hash[MoveList::CAP];
-        Hand c_hand[MoveList::CAP];
-        const Color child_side = opp(pos.side);
-        auto init_child = [&](size_t i, bool prehashed) {
-            if (!prehashed) {
-                c_hash[i] = pos.child_board_hash(moves[i]);
-                c_hand[i] = pos.child_black_hand(moves[i]);
-            }
-            c_pn[i] = 1;
-            c_dn[i] = 1;
-            c_ph[i] = HAND_EMPTY;
-            c_dh[i] = c_hand[i];
-            c_path_dep[i] = 0;
-            c_trunc[i] = 0;
-            bool looped = false;
-            for (const auto& anc : path_) {
-                if (anc.board_hash == c_hash[i] && anc.side == child_side &&
-                    hand_ge(anc.black_hand, c_hand[i])) {
-                    looped = true;
-                    break;
-                }
-            }
-            if (looped) {
-                c_pn[i] = INF_PN;
-                c_dn[i] = 0;
-                c_path_dep[i] = 1;
-                any_path_dep = true;
-                stats_.loop_cuts++;
-            } else {
-                auto lr = tt_.probe(c_hash[i], c_hand[i]);
-                if (lr.found) {
-                    stats_.tt_hits++;
-                    c_pn[i] = lr.pn;
-                    c_dn[i] = lr.dn;
-                    if (lr.status == ST_PROVEN) c_ph[i] = lr.dom_hand;
-                    if (lr.status == ST_DISPROVEN) c_dh[i] = lr.dom_hand;
-                    if (lr.status == ST_WORKING && lr.min_depth <= udepth) {
-                        has_old_child = true;
-                    }
-                } else {
-                    auto init = initial_pndn(pos, moves[i]);
-                    c_pn[i] = init.first;
-                    c_dn[i] = init.second;
-                }
-            }
-        };
-        for (size_t i = 0; i < awake; ++i) {
-            c_hash[i] = pos.child_board_hash(moves[i]);
-            c_hand[i] = pos.child_black_hand(moves[i]);
-            tt_.prefetch(c_hash[i], c_hand[i]);
-        }
-        for (size_t i = 0; i < awake; ++i) {
-            init_child(i, true);
-        }
-
-        Move best_move = moves[0];
-        const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
-        if (!is_or && has_interpose_sq && single_king) {
-            const Square wksq = pos.king_sq[WHITE];
-            const int wkx = sq_x(wksq), wky = sq_y(wksq);
-            for (size_t i = 0; i < awake; ++i) {
-                if (c_pn[i] == 0 || !moves[i].is_drop()) continue;
-                Square sq = moves[i].to();
-                if (std::max(std::abs(sq_x(sq) - wkx), std::abs(sq_y(sq) - wky)) != 1) continue;
-                Move win = find_instant_mudaai_cap(pos, moves[i]);
-                if (!win.is_none()) {
-                    for (size_t j = 0; j < n; ++j) {
-                        if (j < awake) {
-                            if (c_pn[j] == 0) continue;
-                        } else {
-                            if (c_skipped[j]) continue;
-                        }
-                        if (!moves[j].is_drop() || moves[j].to() != sq) continue;
-                        uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
-                        c_pn[j] = 0;
-                        c_dn[j] = INF_PN;
-                        c_ph[j] = HAND_EMPTY;
-                        if (j >= awake) {
-                            c_hash[j] = j_hash;
-                            c_skipped[j] = 1;
-                            --rem_unproven;
-                        }
-                        stats_.mudaai_skips++;
-                        Move adapted_cap = Move::make_move(
-                            win.from(), win.to(), win.moved_pt(), moves[j].drop_pt(), win.is_promo());
-                        tt_.store(j_hash, HAND_EMPTY, 0, INF_PN,
-                                  adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
-                    }
-                }
-                break;
-            }
-        }
-
-        // TCA: if an old child exists in the DAG, slightly raise local thresholds to break thrashing
-        bool tca_applied = false;
-
-        while (!aborted_) {
-            uint32_t cur_pn = 0, cur_dn = 0;
-            size_t best_idx = 0;
-            uint32_t min1 = INF_PN, min2 = INF_PN;
-
-            if (is_or) {
-                auto sc = scan_min2_and_sum(c_pn, c_dn, n);
-                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
-                cur_pn = min1; cur_dn = sc.sum;
-            } else {
-                auto sc = scan_min2_and_sum(c_dn, c_pn, awake);
-                uint32_t defer_pen = (rem_unproven > 0) ? static_cast<uint32_t>((rem_unproven + 7) / 8) : 0;
-                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
-                cur_dn = (rem_unproven > 0 && min1 >= INF_PN) ? 1u : min1;
-                cur_pn = sat_add(sc.sum, defer_pen);
-            }
-
-            best_move = moves[best_idx];
-
-            if (cur_pn == 0) {
-                Hand ph = HAND_EMPTY;
-                if (is_or) {
-                    ph = backprop_proof_or(pos, moves[best_idx], c_ph[best_idx]);
-                } else {
-                    Hand merged = HAND_EMPTY;
-                    for (size_t i = 0; i < n; ++i) merged = hand_max(merged, c_ph[i]);
-                    ph = backprop_proof_and(pos, merged, has_interpose_sq);
-                }
-                path_.pop_back();
-                tt_.store(pos.board_hash, ph, 0, INF_PN, is_or ? best_move : Move::none(), ST_PROVEN, udepth);
-                return {0, INF_PN, ph, is_or ? best_move : Move::none(), false};
-            }
-            if (cur_dn == 0) {
-                bool disproof_pdep = false;
-                bool disproof_trunc = false;
-                if (is_or) {
-                    for (size_t i = 0; i < n; ++i) {
-                        if (c_path_dep[i]) disproof_pdep = true;
-                        if (c_trunc[i]) disproof_trunc = true;
-                    }
-                } else {
-                    size_t pick_dn = best_idx;
-                    if (c_trunc[pick_dn]) {
-                        for (size_t i = 0; i < awake; ++i) {
-                            if (c_dn[i] == 0 && !c_trunc[i]) { pick_dn = i; break; }
-                        }
-                    }
-                    best_idx = pick_dn;
-                    disproof_pdep = (c_path_dep[pick_dn] != 0);
-                    disproof_trunc = (c_trunc[pick_dn] != 0);
-                }
-                const bool impure = disproof_pdep || disproof_trunc;
-                Hand dh = impure
-                    ? pos.hand[BLACK]
-                    : (is_or ? backprop_disproof_or(pos, moves, c_dh, n)
-                             : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]));
-                path_.pop_back();
-                if (!impure) {
-                    tt_.store(pos.board_hash, dh, INF_PN, 0, Move::none(), ST_DISPROVEN, udepth);
-                }
-                return {INF_PN, 0, dh, Move::none(), impure, disproof_trunc};
-            }
-            if (cur_pn >= th_pn || cur_dn >= th_dn) {
-                if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
-                    // TCA bump: allow one extra threshold expansion when DAG old-child is detected
-                    tca_applied = true;
-                    stats_.tca_bumps++;
-                    if (cur_pn >= th_pn) th_pn = sat_add(cur_pn, 1);
-                    if (cur_dn >= th_dn) th_dn = sat_add(cur_dn, 1);
-                } else {
-                    path_.pop_back();
-                    // ST_WORKING stores only finite (pn>=1, dn>=1) heuristic priority estimates
-                    // and never proves/disproves a node; keeping it across loop-cut (path_dep)
-                    // siblings prevents df-pn thrashing while still excluding depth-truncated work.
-                    if (!any_trunc && !aborted_) {
-                        tt_.store(pos.board_hash, pos.hand[BLACK], cur_pn, cur_dn, best_move, ST_WORKING, udepth);
-                    }
-                    return {cur_pn, cur_dn, pos.hand[BLACK], best_move, any_path_dep, any_trunc};
-                }
-            }
-
-            if (!is_or && rem_unproven > 0 && (c_pn[best_idx] == 0 || c_dn[best_idx] >= INF_PN)) {
-                while (awake < n && c_skipped[awake]) ++awake;
-                if (awake < n) {
-                    init_child(awake, false);
-                    ++awake;
-                    --rem_unproven;
-                    stats_.staged_inter_opened++;
-                    continue;
-                }
-            }
-
-            uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 / 8u));
-            uint32_t child_th_pn, child_th_dn;
-            if (is_or) {
-                child_th_pn = std::min(th_pn, next_th);
-                child_th_dn = (th_dn >= INF_PN) ? INF_PN : sat_add(th_dn - cur_dn, c_dn[best_idx]);
-            } else {
-                child_th_pn = (th_pn >= INF_PN) ? INF_PN : sat_add(th_pn - cur_pn, c_pn[best_idx]);
-                child_th_dn = std::min(th_dn, next_th);
-            }
-
-            pos.do_move(moves[best_idx]);
-            NodeOutcome ch = mid(pos, child_th_pn, child_th_dn, depth + 1);
-            pos.undo_move(moves[best_idx]);
-
-            c_pn[best_idx] = ch.pn;
-            c_dn[best_idx] = ch.dn;
-            if (ch.pn == 0) c_ph[best_idx] = ch.dom_hand;
-            if (ch.dn == 0) c_dh[best_idx] = ch.dom_hand;
-            c_path_dep[best_idx] = ch.path_dependent ? 1 : 0;
-            c_trunc[best_idx] = ch.depth_truncated ? 1 : 0;
-            if (ch.path_dependent) any_path_dep = true;
-            if (ch.depth_truncated) any_trunc = true;
-
-            if (!is_or && single_king && ch.pn == 0 && moves[best_idx].is_drop() &&
-                !ch.winning_move.is_none() && !ch.winning_move.is_drop() &&
-                ch.winning_move.to() == moves[best_idx].to()) {
-                Square drop_sq = moves[best_idx].to();
-                // Verify that the post-capture proof hand doesn't depend on the dropped piece type:
-                // Since `ch.winning_move` captures `moves[best_idx].drop_pt()`, if the winning child's
-                // proof hand `ch.dom_hand` is already <= `pos.hand[BLACK]` AND after capture the
-                // sub-proof did not need the extra captured piece, check via child TT:
-                const Hand pre_hand = pos.hand[BLACK];
-                pos.do_move(moves[best_idx]);
-                pos.do_move(ch.winning_move);
-                auto after_cap = tt_.probe_dom(pos.board_hash, pos.hand[BLACK]);
-                bool dom_ok = (after_cap.found && after_cap.status == ST_PROVEN &&
-                               hand_ge(pre_hand, after_cap.dom_hand));
-                Hand skip_ph = dom_ok ? after_cap.dom_hand : HAND_EMPTY;
-                if (!dom_ok && !pos.has_any_evasion(WHITE) && !has_interpose_square(pos)) {
-                    dom_ok = true;
-                    skip_ph = HAND_EMPTY;
-                }
-                pos.undo_move(ch.winning_move);
-                pos.undo_move(moves[best_idx]);
-
-                if (dom_ok) {
-                    // The proof after capturing at `drop_sq` did NOT use the dropped piece at all!
-                    // Therefore every other drop on `drop_sq` is strictly dominated (futile interposition).
-                    for (size_t j = 0; j < n; ++j) {
-                        if (j < awake) {
-                            if (j == best_idx || c_pn[j] == 0) continue;
-                        } else {
-                            if (c_skipped[j]) continue;
-                        }
-                        if (moves[j].is_drop() && moves[j].to() == drop_sq) {
-                            uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
-                            c_pn[j] = 0;
-                            c_dn[j] = INF_PN;
-                            c_ph[j] = skip_ph;
-                            if (j >= awake) {
-                                c_hash[j] = j_hash;
-                                c_skipped[j] = 1;
-                                --rem_unproven;
-                            }
-                            stats_.mudaai_skips++;
-                            Move adapted_cap = Move::make_move(
-                                ch.winning_move.from(), ch.winning_move.to(),
-                                ch.winning_move.moved_pt(), moves[j].drop_pt(),
-                                ch.winning_move.is_promo());
-                            tt_.store(j_hash, skip_ph, 0, INF_PN,
-                                      adapted_cap, ST_PROVEN, static_cast<uint16_t>(depth + 1));
-                        }
-                    }
-                }
-            }
-        }
-
-        path_.pop_back();
-        return {1, 1, HAND_EMPTY, Move::none(), true};
+        MidCtx cx{0, path_, stats_, aborted_, nullptr, nullptr, nullptr};
+        return mid_impl<false>(pos, th_pn, th_dn, depth, cx);
     }
 
     // ------------------------------------------------------------------------
@@ -5394,312 +5076,8 @@ private:
     }
 
     BoundedOutcome mid_bounded(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left) {
-        if (aborted_) return {1, 1, Move::none(), HAND_EMPTY};
-        stats_.nodes++;
-        if (stats_.nodes >= max_nodes_) {
-            record_abort(AbortReason::NODE_LIMIT);
-            return {1, 1, Move::none(), HAND_EMPTY};
-        }
-        if ((stats_.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
-            AbortReason r = AbortReason::NONE;
-            if (check_time_or_stop(r)) {
-                record_abort(r);
-                return {1, 1, Move::none(), HAND_EMPTY};
-            }
-        }
-
-        const bool is_or = (pos.side == BLACK);
-        if (plies_left <= 0) {
-            if (is_or) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
-            if (pos.has_any_evasion(WHITE)) return {INF_PN, 0, Move::none(), pos.hand[BLACK]};
-            Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
-            return {0, INF_PN, Move::none(), ph};
-        }
-
-        const uint64_t bhash = pos.board_hash;
-        const Hand bhand = pos.hand[BLACK];
-        const uint16_t upl = static_cast<uint16_t>(plies_left);
-        BoundedOutcome cached;
-        if (btt_probe(bhash, bhand, upl, cached)) {
-            if (cached.pn == 0 || cached.dn == 0 || cached.pn >= th_pn || cached.dn >= th_dn) {
-                stats_.tt_hits++;
-                return cached;
-            }
-        }
-
-        // Cross-layer pruning from main df-pn TT: globally disproven => disproven for any bound
-        auto main_lr = tt_.probe_dom(bhash, bhand);
-        if (main_lr.found && main_lr.status == ST_DISPROVEN) {
-            btt_store(bhash, main_lr.dom_hand, BTT_INF_PLIES, INF_PN, 0, Move::none(), ST_DISPROVEN);
-            return {INF_PN, 0, Move::none(), main_lr.dom_hand};
-        }
-
-        MoveList moves;
-        bool has_interpose_sq = false;
-        if (is_or) {
-            pos.generate_checks(moves);
-            // Instant Mate-in-1 check
-            for (Move m : moves) {
-                pos.do_move(m);
-                bool mated = !pos.has_any_evasion(WHITE);
-                Hand child_ph = HAND_EMPTY;
-                if (mated) {
-                    child_ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_square(pos));
-                }
-                pos.undo_move(m);
-                if (mated) {
-                    stats_.mate1_hits++;
-                    Hand ph = backprop_proof_or(pos, m, child_ph);
-                    if (btt_store(bhash, ph, 1, 0, INF_PN, m, ST_PROVEN))
-                        bproof_store(bhash, BLACK, ph, 1, m);
-                    return {0, INF_PN, m, ph};
-                }
-            }
-            if (plies_left <= 1) {
-                Hand dh = moves.empty() ? backprop_disproof_leaf_or(pos) : bhand;
-                btt_store(bhash, dh, moves.empty() ? BTT_INF_PLIES : 1, INF_PN, 0, Move::none(), ST_DISPROVEN);
-                return {INF_PN, 0, Move::none(), dh};
-            }
-        } else {
-            pos.generate_evasions(moves);
-            has_interpose_sq = has_interpose_square(pos);
-            if (moves.empty()) {
-                Hand ph = backprop_proof_and(pos, HAND_EMPTY, has_interpose_sq);
-                if (btt_store(bhash, ph, 0, 0, INF_PN, Move::none(), ST_PROVEN))
-                    bproof_store(bhash, WHITE, ph, 0, Move::none());
-                return {0, INF_PN, Move::none(), ph};
-            }
-        }
-
-        if (moves.empty()) {
-            Hand dh = backprop_disproof_leaf_or(pos);
-            btt_store(bhash, dh, BTT_INF_PLIES, INF_PN, 0, Move::none(), ST_DISPROVEN);
-            return {INF_PN, 0, Move::none(), dh};
-        }
-
-        if (moves.overflowed) {
-            record_abort(AbortReason::MOVELIST_OVERFLOW);
-            return {1, 1, Move::none(), HAND_EMPTY};
-        }
-        const size_t n = moves.inline_size();
-        size_t awake = (!is_or && has_interpose_sq)
-            ? partition_staged_evasions(pos, moves, staged_interpositions_, stats_)
-            : n;
-        if (awake > n) __builtin_unreachable();  // partition never grows the list
-        size_t rem_unproven = n - awake;
-
-        uint32_t c_pn[MoveList::CAP];
-        uint32_t c_dn[MoveList::CAP];
-        Hand c_ph[MoveList::CAP];
-        Hand c_dh[MoveList::CAP];
-        uint8_t c_skipped[MoveList::CAP] = {};
-        const uint16_t child_pl = static_cast<uint16_t>(plies_left - 1);
-
-        uint64_t c_hash[MoveList::CAP];
-        Hand c_hand[MoveList::CAP];
-        auto init_child = [&](size_t i, bool prehashed) {
-            if (!prehashed) {
-                c_hash[i] = pos.child_board_hash(moves[i]);
-                c_hand[i] = pos.child_black_hand(moves[i]);
-            }
-            c_ph[i] = HAND_EMPTY;
-            c_dh[i] = c_hand[i];
-            BoundedOutcome co;
-            if (btt_probe(c_hash[i], c_hand[i], child_pl, co)) {
-                c_pn[i] = co.pn;
-                c_dn[i] = co.dn;
-                if (co.pn == 0) c_ph[i] = co.dom_hand;
-                if (co.dn == 0) c_dh[i] = co.dom_hand;
-            } else {
-                auto lr = tt_.probe_dom(c_hash[i], c_hand[i]);
-                if (lr.found && lr.status == ST_DISPROVEN) {
-                    c_pn[i] = INF_PN;
-                    c_dn[i] = 0;
-                    c_dh[i] = lr.dom_hand;
-                } else {
-                    auto init = initial_pndn(pos, moves[i]);
-                    if (is_or && main_lr.found && main_lr.best_move == moves[i]) {
-                        c_pn[i] = 1;
-                        c_dn[i] = init.second;
-                    } else {
-                        c_pn[i] = init.first;
-                        c_dn[i] = init.second;
-                    }
-                }
-            }
-        };
-        for (size_t i = 0; i < awake; ++i) {
-            c_hash[i] = pos.child_board_hash(moves[i]);
-            c_hand[i] = pos.child_black_hand(moves[i]);
-            __builtin_prefetch(&bdom_[c_hash[i] & BDOM_MASK], 0, 1);
-            __builtin_prefetch(&btt_[bwork_idx(c_hash[i], c_hand[i], child_pl)], 0, 1);
-            tt_.prefetch(c_hash[i]);
-        }
-        for (size_t i = 0; i < awake; ++i) {
-            init_child(i, true);
-        }
-
-        const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
-        if (!is_or && has_interpose_sq && single_king && child_pl >= 1) {
-            const Square wksq = pos.king_sq[WHITE];
-            const int wkx = sq_x(wksq), wky = sq_y(wksq);
-            for (size_t i = 0; i < awake; ++i) {
-                if (c_pn[i] == 0 || !moves[i].is_drop()) continue;
-                Square sq = moves[i].to();
-                if (std::max(std::abs(sq_x(sq) - wkx), std::abs(sq_y(sq) - wky)) != 1) continue;
-                Move win = find_instant_mudaai_cap(pos, moves[i]);
-                if (!win.is_none()) {
-                    for (size_t j = 0; j < n; ++j) {
-                        if (j < awake) {
-                            if (c_pn[j] == 0) continue;
-                        } else {
-                            if (c_skipped[j]) continue;
-                        }
-                        if (!moves[j].is_drop() || moves[j].to() != sq) continue;
-                        uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
-                        c_pn[j] = 0;
-                        c_dn[j] = INF_PN;
-                        c_ph[j] = HAND_EMPTY;
-                        if (j >= awake) {
-                            c_hash[j] = j_hash;
-                            c_skipped[j] = 1;
-                            --rem_unproven;
-                        }
-                        stats_.mudaai_skips++;
-                        Move adapted_cap = Move::make_move(
-                            win.from(), win.to(), win.moved_pt(), moves[j].drop_pt(), win.is_promo());
-                        if (btt_store(j_hash, HAND_EMPTY, 1, 0, INF_PN, adapted_cap, ST_PROVEN))
-                            bproof_store(j_hash, BLACK, HAND_EMPTY, 1, adapted_cap);
-                    }
-                }
-                break;
-            }
-        }
-        Move best_move = moves[0];
-        while (!aborted_) {
-            uint32_t cur_pn = 0, cur_dn = 0;
-            size_t best_idx = 0;
-            uint32_t min1 = INF_PN, min2 = INF_PN;
-
-            if (is_or) {
-                auto sc = scan_min2_and_sum(c_pn, c_dn, n);
-                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
-                cur_pn = min1; cur_dn = sc.sum;
-            } else {
-                auto sc = scan_min2_and_sum(c_dn, c_pn, awake);
-                uint32_t defer_pen = (rem_unproven > 0) ? static_cast<uint32_t>((rem_unproven + 7) / 8) : 0;
-                min1 = sc.min1; min2 = sc.min2; best_idx = sc.best_idx;
-                cur_dn = (rem_unproven > 0 && min1 >= INF_PN) ? 1u : min1;
-                cur_pn = sat_add(sc.sum, defer_pen);
-            }
-
-            best_move = moves[best_idx];
-
-            if (cur_pn == 0) {
-                Move wm = is_or ? best_move : Move::none();
-                Hand ph = HAND_EMPTY;
-                if (is_or) {
-                    ph = backprop_proof_or(pos, moves[best_idx], c_ph[best_idx]);
-                } else {
-                    Hand merged = HAND_EMPTY;
-                    for (size_t i = 0; i < n; ++i) merged = hand_max(merged, c_ph[i]);
-                    ph = backprop_proof_and(pos, merged, has_interpose_sq);
-                }
-                if (btt_store(bhash, ph, upl, 0, INF_PN, wm, ST_PROVEN))
-                    bproof_store(bhash, pos.side, ph, upl, wm);
-                return {0, INF_PN, wm, ph};
-            }
-            if (cur_dn == 0) {
-                Hand dh = is_or ? backprop_disproof_or(pos, moves, c_dh, n)
-                                : backprop_disproof_and(pos, moves[best_idx], c_dh[best_idx]);
-                btt_store(bhash, dh, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
-                return {INF_PN, 0, Move::none(), dh};
-            }
-            if (cur_pn >= th_pn || cur_dn >= th_dn) {
-                btt_store(bhash, bhand, upl, cur_pn, cur_dn, best_move, ST_WORKING);
-                return {cur_pn, cur_dn, best_move, bhand};
-            }
-
-            if (!is_or && rem_unproven > 0 && (c_pn[best_idx] == 0 || c_dn[best_idx] >= INF_PN)) {
-                while (awake < n && c_skipped[awake]) ++awake;
-                if (awake < n) {
-                    init_child(awake, false);
-                    ++awake;
-                    --rem_unproven;
-                    stats_.staged_inter_opened++;
-                    continue;
-                }
-            }
-
-            uint32_t next_th = (min2 >= INF_PN) ? INF_PN : sat_add(min2, std::max<uint32_t>(1u, min2 / 8u));
-            uint32_t child_th_pn, child_th_dn;
-            if (is_or) {
-                child_th_pn = std::min(th_pn, next_th);
-                child_th_dn = (th_dn >= INF_PN) ? INF_PN : sat_add(th_dn - cur_dn, c_dn[best_idx]);
-            } else {
-                child_th_pn = (th_pn >= INF_PN) ? INF_PN : sat_add(th_pn - cur_pn, c_pn[best_idx]);
-                child_th_dn = std::min(th_dn, next_th);
-            }
-
-            pos.do_move(moves[best_idx]);
-            BoundedOutcome ch = mid_bounded(pos, child_th_pn, child_th_dn, plies_left - 1);
-            pos.undo_move(moves[best_idx]);
-
-            c_pn[best_idx] = ch.pn;
-            c_dn[best_idx] = ch.dn;
-            if (ch.pn == 0) c_ph[best_idx] = ch.dom_hand;
-            if (ch.dn == 0) c_dh[best_idx] = ch.dom_hand;
-
-            // Sound 2-ply Muda-ai dominance skipping at WHITE drop-interposition nodes
-            if (!is_or && single_king && ch.pn == 0 && moves[best_idx].is_drop() &&
-                !ch.best_move.is_none() && !ch.best_move.is_drop() &&
-                ch.best_move.to() == moves[best_idx].to() && plies_left >= 2) {
-                Square drop_sq = moves[best_idx].to();
-                pos.do_move(moves[best_idx]);
-                pos.do_move(ch.best_move);
-                bool immediate_mate = !pos.has_any_evasion(WHITE) && !has_interpose_square(pos);
-                bool dom_proven = immediate_mate;
-                Hand dom_ph = HAND_EMPTY;
-                if (!dom_proven && plies_left >= 3) {
-                    BoundedOutcome after_co;
-                    if (btt_probe(pos.board_hash, bhand, static_cast<uint16_t>(plies_left - 2), after_co) &&
-                        after_co.pn == 0) {
-                        dom_proven = true;
-                        dom_ph = after_co.dom_hand;
-                    }
-                }
-                pos.undo_move(ch.best_move);
-                pos.undo_move(moves[best_idx]);
-                if (dom_proven) {
-                    for (size_t j = 0; j < n; ++j) {
-                        if (j < awake) {
-                            if (j == best_idx || c_pn[j] == 0) continue;
-                        } else {
-                            if (c_skipped[j]) continue;
-                        }
-                        if (moves[j].is_drop() && moves[j].to() == drop_sq) {
-                            uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
-                            c_pn[j] = 0;
-                            c_dn[j] = INF_PN;
-                            c_ph[j] = dom_ph;
-                            if (j >= awake) {
-                                c_hash[j] = j_hash;
-                                c_skipped[j] = 1;
-                                --rem_unproven;
-                            }
-                            stats_.mudaai_skips++;
-                            Move adapted_cap = Move::make_move(
-                                ch.best_move.from(), ch.best_move.to(),
-                                ch.best_move.moved_pt(), moves[j].drop_pt(),
-                                ch.best_move.is_promo());
-                            if (btt_store(j_hash, dom_ph, child_pl, 0, INF_PN, adapted_cap, ST_PROVEN))
-                                bproof_store(j_hash, BLACK, dom_ph, child_pl, adapted_cap);
-                        }
-                    }
-                }
-            }
-        }
-        return {1, 1, Move::none(), HAND_EMPTY};
+        BoundedCtx cx{0, stats_, aborted_, nullptr, nullptr, nullptr};
+        return mid_bounded_impl<false>(pos, th_pn, th_dn, plies_left, 0, cx);
     }
 
     BoundedOutcome solve_bounded_parallel(const Position& root_pos, int target_plies, int num_threads) {
@@ -5799,30 +5177,39 @@ private:
         return final_out;
     }
 
-    BoundedOutcome mid_bounded_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left, int depth,
-                                      int tid, SolveStats& lst, bool& labort,
-                                      std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes,
-                                      std::atomic<uint8_t>& shared_abort_reason) {
-        if (labort || stop_flag.load(std::memory_order_relaxed)) {
+    // Shared body of mid_bounded() (PAR=false) and mid_bounded_worker() (PAR=true); see mid_impl.
+    template <bool PAR>
+    BoundedOutcome mid_bounded_impl(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left, int depth,
+                                    BoundedCtx& cx) {
+        const int tid = cx.tid;
+        SolveStats& lst = cx.st;
+        bool& labort = cx.abort;
+        if (labort || (PAR && cx.stop_flag->load(std::memory_order_relaxed))) {
             labort = true;
             return {1, 1, Move::none(), HAND_EMPTY};
         }
         lst.nodes++;
-        if ((lst.nodes & 1023u) == 0) {
-            if (total_nodes.fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
-                uint8_t expected = 0;
-                shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::NODE_LIMIT), std::memory_order_relaxed);
-                labort = true;
-                stop_flag.store(true, std::memory_order_relaxed);
+        if constexpr (!PAR) {
+            if (lst.nodes >= max_nodes_) {
+                record_abort(AbortReason::NODE_LIMIT);
                 return {1, 1, Move::none(), HAND_EMPTY};
             }
             if ((lst.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
                 AbortReason r = AbortReason::NONE;
                 if (check_time_or_stop(r)) {
-                    uint8_t expected = 0;
-                    shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(r), std::memory_order_relaxed);
-                    labort = true;
-                    stop_flag.store(true, std::memory_order_relaxed);
+                    record_abort(r);
+                    return {1, 1, Move::none(), HAND_EMPTY};
+                }
+            }
+        } else if ((lst.nodes & 1023u) == 0) {
+            if (cx.total_nodes->fetch_add(1024, std::memory_order_relaxed) + 1024 >= max_nodes_) {
+                par_abort(cx, AbortReason::NODE_LIMIT);
+                return {1, 1, Move::none(), HAND_EMPTY};
+            }
+            if ((lst.nodes & 4095u) == 0 || (external_stop_ && external_stop_->load(std::memory_order_relaxed))) {
+                AbortReason r = AbortReason::NONE;
+                if (check_time_or_stop(r)) {
+                    par_abort(cx, r);
                     return {1, 1, Move::none(), HAND_EMPTY};
                 }
             }
@@ -5897,10 +5284,8 @@ private:
         }
 
         if (moves.overflowed) {
-            uint8_t expected = 0;
-            shared_abort_reason.compare_exchange_strong(expected, static_cast<uint8_t>(AbortReason::MOVELIST_OVERFLOW), std::memory_order_relaxed);
-            labort = true;
-            stop_flag.store(true, std::memory_order_relaxed);
+            if constexpr (PAR) par_abort(cx, AbortReason::MOVELIST_OVERFLOW);
+            else record_abort(AbortReason::MOVELIST_OVERFLOW);
             return {1, 1, Move::none(), HAND_EMPTY};
         }
         const size_t n = moves.inline_size();
@@ -6002,9 +5387,9 @@ private:
         const uint32_t hshift = HYST_SHIFT[tid & 3];
         uint32_t iter = 0;
 
-        while (!labort && !stop_flag.load(std::memory_order_relaxed)) {
-            // Periodic cooperative BTT refresh (lock-free seqlock probe)
-            if ((++iter & 7u) == 0) {
+        while (!labort && !(PAR && cx.stop_flag->load(std::memory_order_relaxed))) {
+            // Periodic cooperative BTT refresh (lock-free seqlock probe); workers only
+            if (PAR && (++iter & 7u) == 0) {
                 BoundedOutcome self_co;
                 if (btt_probe(bhash, bhand, upl, self_co)) {
                     if (self_co.pn == 0 || self_co.dn == 0) {
@@ -6025,7 +5410,8 @@ private:
             }
 
             uint32_t cur_pn = 0, cur_dn = 0;
-            size_t best_idx = 0, second_idx = 0;
+            size_t best_idx = 0;
+            [[maybe_unused]] size_t second_idx = 0;
             uint32_t min1 = INF_PN, min2 = INF_PN;
 
             if (is_or) {
@@ -6080,7 +5466,7 @@ private:
 
             // Bounded shallow-depth portfolio diversification for non-zero workers
             size_t pick = best_idx;
-            if (tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
+            if (PAR && tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
                 const uint32_t bound = sat_add(min1, std::max<uint32_t>(4u, min1));
                 if (tid >= 2 && awake > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
                     const uint32_t* arr = is_or ? c_pn : c_dn;
@@ -6108,8 +5494,7 @@ private:
             }
 
             pos.do_move(moves[pick]);
-            BoundedOutcome ch = mid_bounded_worker(pos, child_th_pn, child_th_dn, plies_left - 1, depth + 1,
-                                                   tid, lst, labort, stop_flag, total_nodes, shared_abort_reason);
+            BoundedOutcome ch = mid_bounded_impl<PAR>(pos, child_th_pn, child_th_dn, plies_left - 1, depth + 1, cx);
             pos.undo_move(moves[pick]);
 
             c_pn[pick] = ch.pn;
@@ -6167,6 +5552,14 @@ private:
             }
         }
         return {1, 1, Move::none(), HAND_EMPTY};
+    }
+
+    BoundedOutcome mid_bounded_worker(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left, int depth,
+                                      int tid, SolveStats& lst, bool& labort,
+                                      std::atomic<bool>& stop_flag, std::atomic<uint64_t>& total_nodes,
+                                      std::atomic<uint8_t>& shared_abort_reason) {
+        BoundedCtx cx{tid, lst, labort, &stop_flag, &total_nodes, &shared_abort_reason};
+        return mid_bounded_impl<true>(pos, th_pn, th_dn, plies_left, depth, cx);
     }
 
     VerifyResult verify_from_bounded_tt(Position pos, int max_plies,
@@ -10298,6 +9691,36 @@ inline int run_self_test(bool verbose_stats = false) {
             }
             std::cout << (ok ? "[PASS] " : "[FAIL] ")
                       << std::left << std::setw(26) << "T53_unique_total_budget"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T54: AND-node disproof prefers a pure (non-path-dependent, non-truncated) disproven child.
+        // Loop-heavy synthetic positions must agree across 1T/4T x normal/--shortest.
+        {
+            extra_total++;
+            Position pn, pm;
+            bool ok = pn.parse_sfen("3s5/6n2/3g1k3/5b1G1/9/9/9/9/9 b RBP 1") &&   // NO_MATE, ~20k loop cuts
+                      pm.parse_sfen("9/3l5/3r1+S2k/8l/8S/9/9/9/9 b BGS 1");        // MATE, shortest 7
+            for (int nt : {1, 4}) {
+                for (bool sh : {false, true}) {
+                    if (!ok) break;
+                    DfPnSolver s1(1u << 17);
+                    DfPnSolver::Config c;
+                    c.max_nodes = 2000000;
+                    c.num_threads = nt;
+                    c.find_shortest = sh;
+                    c.verify_proof = true;
+                    auto rn = s1.solve(pn, c);
+                    DfPnSolver s2(1u << 17);
+                    auto rm = s2.solve(pm, c);
+                    if (rn.verdict != Verdict::NO_MATE) ok = false;
+                    if (rm.verdict != Verdict::MATE || !rm.verified) ok = false;
+                    if (sh && !(rm.shortest_proven && rm.verified_max_plies == 7)) ok = false;
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T54_and_pure_disproof"
                       << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
             if (ok) extra_passed++;
         }

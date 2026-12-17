@@ -17,6 +17,7 @@
      - `mid_worker()`（並列通常探索）
      - `mid_bounded()`（1スレッド `--shortest` 探索）
      - `mid_bounded_worker()`（並列 `--shortest` 探索）
+   - 1T と並列は同じテンプレート本体を共有している（`mid()` / `mid_worker()` → `mid_impl<PAR>`、`mid_bounded()` / `mid_bounded_worker()` → `mid_bounded_impl<PAR>`）。本体を直せば両方に入るが、`if constexpr (PAR)` / `PAR &&` で分岐しているワーカー専用部分（停止フラグ・ノード集計・TT 再読込・ポートフォリオ選択）は個別に確認する。
 3. **ビルド・回帰テスト**
    - `make` が `-Wall -Wextra -Werror` で警告ゼロであること。
    - `./kagero_tsume --self-test` が全件 PASS すること。

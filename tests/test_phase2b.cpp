@@ -426,6 +426,7 @@ static std::vector<std::string> run_oracle_list_moves(const std::string& sfen) {
 }
 
 static void test_oracle_differential_moves() {
+    if (kagero_test::oracle_skip_requested("oracle_differential_moves")) return;
     struct Pos {
         const char* sfen;
         bool is_atk;

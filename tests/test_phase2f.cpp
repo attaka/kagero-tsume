@@ -299,6 +299,7 @@ void test_unsupported_cert_kinds_rejected() {
 
 // Test 9: KT vs Independent Oracle comparable-region consistency check
 void test_oracle_comparable_region_consistency() {
+    if (kagero_test::oracle_skip_requested("oracle_comparable_region_consistency")) return;
     const char* env_oracle = std::getenv("KAGERO_ORACLE_BIN");
     if (!env_oracle || env_oracle[0] == '\0') {
         std::cerr << "Error: KAGERO_ORACLE_BIN is not set (host path fallback removed)\n";

@@ -6476,6 +6476,23 @@ private:
                     }
                 }
             } else if (start_depth < max_depth) {
+                // The probe at the incumbent length was inconclusive (typically: the strict mate is long
+                // because futile interpositions count as real defences, while the nominal mate is much
+                // shorter). Deepen from below instead of jumping to max_depth: refuting a short depth is
+                // cheap, and the first depth that succeeds is the minimal one.
+                for (int d = 1; d < start_depth && !have_best; d += 2) {
+                    Eval cand;
+                    int r = try_depth(d, cand);
+                    if (r == 1) {
+                        best_ev = std::move(cand);
+                        have_best = true;
+                    } else if (r != 0) {
+                        exhausted = true;
+                        break;
+                    }
+                }
+            }
+            if (!have_best && !exhausted && start_depth < max_depth && r0 < 0) {
                 Eval cand;
                 if (try_depth(max_depth, cand) == 1) {
                     best_ev = std::move(cand);

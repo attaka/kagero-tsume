@@ -138,7 +138,7 @@ def main() -> int:
         passed += 3
 
         if not args.skip_self_test:
-            assert_case("self_test", run_cli(bin_path, ["--self-test"], timeout=120), 0, "52/52")
+            assert_case("self_test", run_cli(bin_path, ["--self-test"], timeout=120), 0, "53/53")
             passed += 1
 
         assert_case(

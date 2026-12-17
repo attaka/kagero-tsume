@@ -118,7 +118,7 @@ def main() -> int:
 
         def fake_partial_self_test(cmd, cwd, log_path, *rargs, **rkwargs):
             if "--self-test" in cmd:
-                return 0, "52/52", 1.0  # missing "Summary: 52/52 passed"
+                return 0, "53/53", 1.0  # missing "Summary: 53/53 passed"
             if "--sfen" in cmd:
                 return 0, "Verdict : MATE plies=1\nStats : nodes=1\n", 1.0
             return 0, "", 1.0

@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: make test (${{ matrix.cxx }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: make -j"$(nproc)" CXX=${{ matrix.cxx }} test
+
+  sanitizers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: asan+ubsan (make test)
+            san: -fsanitize=address,undefined -fno-sanitize-recover=undefined
+            target: test
+            cxx: g++
+          # clang: GCC rejects atomic_thread_fence (TT seqlock) under -fsanitize=thread (-Werror=tsan)
+          - name: tsan (self-test)
+            san: -fsanitize=thread
+            target: test-self
+            cxx: clang++
+    env:
+      SANFLAGS: -O1 -g -std=c++20 -pthread -Wall -Wextra -Werror -fno-omit-frame-pointer ${{ matrix.san }}
+      TSAN_OPTIONS: halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test under sanitizer
+        run: make -j"$(nproc)" CXX=${{ matrix.cxx }} CXXFLAGS="$SANFLAGS" TEST_CXXFLAGS="$SANFLAGS" ${{ matrix.target }}

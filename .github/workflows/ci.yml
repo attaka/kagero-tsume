@@ -1,29 +1,52 @@
 name: ci
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
-    branches: ["**"]
+    branches: [main]
+  schedule:
+    - cron: "17 18 * * *"   # nightly (03:17 JST): heavy checks
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # label events get their own group so adding an unrelated label never cancels a running check
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || (github.event.action == 'labeled' && format('label-{0}', github.event.label.name) || 'ci') }}
   cancel-in-progress: true
 
 jobs:
   test:
     name: make test (${{ matrix.cxx }})
+    if: github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         cxx: [g++, clang++]
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@v4
-      - name: Build and test
-        run: make -j"$(nproc)" CXX=${{ matrix.cxx }} test
+      - name: Install ccache
+        run: sudo apt-get install -y --no-install-recommends ccache
+      - uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.cxx }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.cxx }}-
+      - name: Build (-Werror)
+        run: make -j"$(nproc)" CXX="ccache ${{ matrix.cxx }}" all
+      - name: Test
+        run: make -j"$(nproc)" CXX="ccache ${{ matrix.cxx }}" test
+      - run: ccache -s
 
+  # Heavy checks: nightly, manual dispatch, or a PR labelled `full-ci`.
   sanitizers:
     name: ${{ matrix.name }}
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false

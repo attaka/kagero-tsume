@@ -43,9 +43,18 @@ test: test-self test-phase2 test-cli
 test-self: $(TARGET)
 	./$(TARGET) --self-test
 
-build_test/test_phase2%: tests/test_phase2%.cpp tests/test_assert.hpp $(PROOF_SRC) $(wildcard src/proof/*.hpp)
+# src/proof/*.cpp is compiled once into objects shared by all phase2 test binaries.
+PROOF_OBJ   := $(patsubst src/proof/%.cpp,build_test/proof/%.o,$(PROOF_SRC))
+
+build_test/proof/%.o: src/proof/%.cpp
+	@mkdir -p build_test/proof
+	$(CXX) $(TEST_CXXFLAGS) -MMD -MP -Isrc -c -o $@ $<
+
+build_test/test_phase2%: tests/test_phase2%.cpp tests/test_assert.hpp $(PROOF_OBJ)
 	@mkdir -p build_test
-	$(CXX) $(TEST_CXXFLAGS) -Isrc -Itests -o $@ $< $(PROOF_SRC)
+	$(CXX) $(TEST_CXXFLAGS) -MMD -MP -Isrc -Itests -o $@ $< $(PROOF_OBJ)
+
+-include $(PROOF_OBJ:.o=.d) $(PHASE2_BINS:=.d)
 
 test-phase2: $(PHASE2_BINS)
 	@set -e; for t in $(PHASE2_BINS); do echo "== $$t"; KAGERO_SKIP_ORACLE=1 ./$$t; done

@@ -3481,10 +3481,13 @@ public:
                     }
                     cur.undo_move(d);
                 }
-                // Pass 2: interpositions under D_nominal (exclude futile, check meaningful for variable-length)
+                // Pass 2: interpositions under D_nominal (exclude futile, check meaningful for variable-length).
+                // An alternative is futile against the longest other defence, which includes the main line when
+                // the main move is itself an interposition (not just the real defences behind l0).
+                const int fut_thr = is_interposition(cur, main_m) ? std::max(l0, rem) : l0;
                 for (Move d : inters) {
                     if (d == main_m) continue;
-                    int fut = nom_eval.check_interposition_futile(cur, d, std::max(l0, rem), l0, prefix_path, branch_max_nodes, BRANCH_MAX_MS);
+                    int fut = nom_eval.check_interposition_futile(cur, d, std::max(l0, rem), fut_thr, prefix_path, branch_max_nodes, BRANCH_MAX_MS);
                     if (fut == 1) continue;
                     if (fut < 0) {
                         eres.unknown_branches++;
@@ -6914,13 +6917,17 @@ private:
             dst.best_move = best_move; dst.plies_left = plies_left; dst.status = st;
         }
 
-        bool check_futile_dfpn(Position& pos, uint64_t key0, Move d, int l0, std::vector<uint64_t>& path) {
-            if (check_abort()) return false;
+        // Collapsed-capture futility test (the first half of check_futile_dfpn): some checking capture on
+        // d.to() mates at once, or mates within `thr` plies once the captured piece is handed back to the
+        // defender (i.e. without using it). Returns 1 = futile, 0 = not shown futile, -1 = the position
+        // after d repeats the path or the search aborted (the caller must not probe d further).
+        int check_strip_futile_dfpn(Position& pos, uint64_t key0, Move d, int thr, std::vector<uint64_t>& path) {
+            if (check_abort()) return -1;
             {
                 auto it = futile_cache_.find(FutileKey{key0, d.v});
-                if (it != futile_cache_.end() && it->second.bound <= l0 &&
+                if (it != futile_cache_.end() && it->second.bound <= thr &&
                     (it->second.any_path || path_is_subset(path, it->second.sorted_path))) {
-                    return true;
+                    return 1;
                 }
             }
             uint64_t rep0 = rep_events_;
@@ -6930,12 +6937,11 @@ private:
             if (path_contains(path, dk)) {
                 rep_events_++;
                 pos.undo_move(d);
-                return false;
+                return -1;
             }
             path.push_back(dk);
             MoveList checks;
             pos.generate_checks(checks);
-            // 1. Collapsed capture on d.to(): futile only if attacker still mates in <= l0 WITHOUT using the captured piece
             for (Move cap : checks) {
                 if (cap.is_drop() || cap.to() != d.to()) continue;
                 pos.do_move(cap);
@@ -6944,9 +6950,9 @@ private:
                     path.pop_back();
                     pos.undo_move(d);
                     note_futile(key0, d, 0, path, rep0, und0);
-                    return true;
+                    return 1;
                 }
-                if (l0 >= 2) {
+                if (thr >= 2) {
                     PieceType cap_pt = unpromote_pt(cap.captured_pt());
                     Hand saved_bh = pos.hand[BLACK];
                     Hand saved_wh = pos.hand[WHITE];
@@ -6956,16 +6962,16 @@ private:
                     }
                     uint64_t ck = nominal_key(pos);
                     if (!path_contains(path, ck)) {
-                        NominalOutcome sub = mid_nominal_and(pos, INF_PN - 1, INF_PN - 1, l0, path);
+                        NominalOutcome sub = mid_nominal_and(pos, INF_PN - 1, INF_PN - 1, thr, path);
                         pos.hand[BLACK] = saved_bh;
                         pos.hand[WHITE] = saved_wh;
                         pos.undo_move(cap);
-                        if (aborted_) { path.pop_back(); pos.undo_move(d); return false; }
+                        if (aborted_) { path.pop_back(); pos.undo_move(d); return -1; }
                         if (sub.pn == 0) {
                             path.pop_back();
                             pos.undo_move(d);
                             note_futile(key0, d, sub.plies, path, rep0, und0);
-                            return true;
+                            return 1;
                         }
                     } else {
                         rep_events_++;
@@ -6977,9 +6983,20 @@ private:
                     pos.undo_move(cap);
                 }
             }
+            path.pop_back();
+            pos.undo_move(d);
+            return 0;
+        }
+
+        bool check_futile_dfpn(Position& pos, uint64_t key0, Move d, int l0, std::vector<uint64_t>& path) {
+            // 1. Collapsed capture on d.to(): futile only if attacker still mates in <= l0 WITHOUT using the captured piece
+            int sf = check_strip_futile_dfpn(pos, key0, d, l0, path);
+            if (sf != 0) return sf > 0;
             // 2. General futility probe (any check mating in <= l0 - 1 plies => total <= l0)
             if (l0 >= 2) {
-                path.pop_back();
+                uint64_t rep0 = rep_events_;
+                uint64_t und0 = undecided_events_;
+                pos.do_move(d);
                 NominalOutcome sub = mid_nominal_or(pos, INF_PN - 1, INF_PN - 1, l0 - 1, path);
                 pos.undo_move(d);
                 if (aborted_) return false;
@@ -6987,11 +7004,18 @@ private:
                     note_futile(key0, d, sub.plies + 1, path, rep0, und0);
                     return true;
                 }
-                return false;
             }
-            path.pop_back();
-            pos.undo_move(d);
             return false;
+        }
+
+        // Futility of interposition d against threshold `thr` for the ascending-length scan below. Phase 2
+        // solvers (surplus-constrained) delegate to their Phase 1 oracle, as for the l0 test.
+        // Returns 1 = futile, 0 = not futile, -1 = aborted.
+        int strip_futile_at(Position& pos, uint64_t key0, Move d, int thr, std::vector<uint64_t>& path) {
+            NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
+            int r = fo->check_strip_futile_dfpn(pos, key0, d, thr, path);
+            if (fo->aborted_) { aborted_ = true; return -1; }
+            return (r > 0) ? 1 : 0;
         }
 
         NominalOutcome mid_nominal_or(Position& pos, uint32_t th_pn, uint32_t th_dn, int plies_left,
@@ -7571,6 +7595,29 @@ private:
             uint16_t i_pl[MoveList::CAP];
             uint8_t i_pdep[MoveList::CAP];
             uint8_t i_futile[MoveList::CAP];
+            uint8_t i_def[MoveList::CAP];
+            // Interpositions not mated within the budget that are futile against the full budget: their fate
+            // is decided only after the ascending-length scan, against the longest counted defence (which may be
+            // another interposition, not just the real defences behind l0).
+            MoveList deferred;
+            bool deferred_pdep = false;
+            // A futility threshold above l0 is reachable only when some other defence can reach plies_left.
+            const bool can_defer = (l0 < plies_left);
+            // Returns true when d (disproven within the budget) is futile at the full budget and so must be
+            // deferred; false when the AND node is disproven by d. Sets `pdep_out` for the disproof.
+            auto try_defer = [&](Move d, bool child_pdep, bool& pdep_out) -> bool {
+                pdep_out = child_pdep;
+                if (!can_defer) return false;
+                uint64_t rep_t = rep_events_, und_t = undecided_events_;
+                int f = strip_futile_at(pos, key0, d, plies_left, path);
+                if (f > 0) {
+                    deferred.push_back(d);
+                    deferred_pdep = deferred_pdep || child_pdep;
+                    return true;
+                }
+                if (rep_events_ != rep_t || undecided_events_ != und_t) pdep_out = true;
+                return false;
+            };
 
             const bool single_king = (pos.king_sq[BLACK] == SQ_NONE);
             const Square wksq = pos.king_sq[WHITE];
@@ -7629,19 +7676,23 @@ private:
                     size_t k = active_inters.size();
                     active_inters.push_back(d);
                     i_pn[k] = 0; i_dn[k] = INF_PN; i_pl[k] = co.plies;
-                    i_pdep[k] = 0; i_futile[k] = 0;
+                    i_pdep[k] = 0; i_futile[k] = 0; i_def[k] = 0;
                     continue;
                 }
                 if (has_co && co.dn == 0 && (futility_oracle_ != nullptr || l0 < plies_left)) {
+                    bool pdep = false;
+                    if (try_defer(d, false, pdep)) continue;
+                    if (aborted_) { path.pop_back(); return {1, 1, upl, Move::none(), true}; }
                     path.pop_back();
-                    ntt_store(key0, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
-                    return {INF_PN, 0, upl, Move::none(), false};
+                    if (!pdep) ntt_store(key0, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                    return {INF_PN, 0, upl, Move::none(), pdep};
                 }
 
                 size_t k = active_inters.size();
                 active_inters.push_back(d);
                 i_pdep[k] = 0;
                 i_futile[k] = 0;
+                i_def[k] = 0;
                 i_pl[k] = child_pl;
                 if (has_co && co.dn > 0) {
                     i_pn[k] = co.pn; i_dn[k] = co.dn; i_pl[k] = co.plies;
@@ -7691,6 +7742,19 @@ private:
                     i_pl[best_idx] = ch.plies;
                     i_pdep[best_idx] = ch.path_dep ? 1 : 0;
                     i_futile[best_idx] = is_fut ? 1 : 0;
+                    if (ch.dn == 0 && ch.pn != 0) {
+                        bool pdep = false;
+                        if (try_defer(cur_d, ch.path_dep, pdep)) {
+                            i_pn[best_idx] = 0;
+                            i_dn[best_idx] = INF_PN;
+                            i_def[best_idx] = 1;
+                            continue;
+                        }
+                        if (aborted_) break;
+                        path.pop_back();
+                        if (!pdep) ntt_store(key0, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                        return {INF_PN, 0, upl, Move::none(), pdep};
+                    }
                     // Same-square drop futility propagation: if cur_d was proven futile via a stripped-hand
                     // capture (independent of the dropped piece type), every other drop on cur_d.to() is futile.
                     if (is_strip_fut && ch.pn == 0 && cur_d.is_drop() && single_king && futility_oracle_ == nullptr) {
@@ -7709,17 +7773,59 @@ private:
                     }
                 }
                 if (aborted_) { path.pop_back(); return {1, 1, upl, Move::none(), true}; }
+            }
+
+            // Ascending-length scan: an interposition counts only if it outlasts every shorter counted defence v
+            // and is not futile against v. Judging it against l0 (real defences) alone let a futile interposition
+            // count whenever the defender had a longer meaningful interposition elsewhere (a near interposition
+            // captured by the checker, after which the same meaningful 中合 follows), adding two plies and leaving
+            // the captured piece unused in the attacker's hand. Interpositions not mated within the budget are
+            // decided last, against the final v.
+            {
+                uint16_t order[MoveList::CAP];
+                size_t nc = 0;
                 for (size_t k = 0; k < ni; ++k) {
-                    if (i_futile[k]) continue;
+                    if (i_futile[k] || i_def[k]) continue;
                     int dpl = static_cast<int>(i_pl[k]) + 1;
                     if (dpl <= l0) {
                         if (futility_oracle_ == nullptr) {
                             note_futile(key0, active_inters[k], dpl, path, rep_events_, undecided_events_);
                         }
-                    } else if (dpl > max_meaningful_pl) {
-                        max_meaningful_pl = dpl;
+                        continue;
+                    }
+                    order[nc++] = static_cast<uint16_t>(k);
+                }
+                std::stable_sort(order, order + nc, [&](uint16_t a, uint16_t b) { return i_pl[a] < i_pl[b]; });
+                const uint64_t rep_s = rep_events_;
+                const uint64_t und_s = undecided_events_;
+                int v = l0;
+                for (size_t j = 0; j < nc; ++j) {
+                    const size_t k = order[j];
+                    int dpl = static_cast<int>(i_pl[k]) + 1;
+                    if (dpl <= v) {
+                        if (futility_oracle_ == nullptr) {
+                            note_futile(key0, active_inters[k], dpl, path, rep_events_, undecided_events_);
+                        }
+                        continue;
+                    }
+                    if (v > l0) {
+                        int f = strip_futile_at(pos, key0, active_inters[k], v, path);
+                        if (f < 0) { path.pop_back(); return {1, 1, upl, Move::none(), true}; }
+                        if (f > 0) continue;
+                    }
+                    v = dpl;
+                }
+                for (Move d : deferred) {
+                    int f = (v > l0) ? strip_futile_at(pos, key0, d, v, path) : 0;
+                    if (f < 0) { path.pop_back(); return {1, 1, upl, Move::none(), true}; }
+                    if (f == 0) {
+                        bool pdep = deferred_pdep || rep_events_ != rep_s || undecided_events_ != und_s;
+                        path.pop_back();
+                        if (!pdep) ntt_store(key0, upl, INF_PN, 0, Move::none(), ST_DISPROVEN);
+                        return {INF_PN, 0, upl, Move::none(), pdep};
                     }
                 }
+                max_meaningful_pl = v;
             }
 
             path.pop_back();
@@ -7865,6 +7971,10 @@ private:
                 }
             }
             int l0 = has_best ? best.plies : 0;
+            // Interpositions: same ascending-length scan as mid_nominal_and (see there).
+            struct InterCand { Move d; Eval sub; int plies; };
+            std::vector<InterCand> cands;
+            MoveList deferred;
             for (Move d : inters) {
                 NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
                 if (fo->check_futile_dfpn(pos, key0, d, l0, path)) continue;
@@ -7874,20 +7984,43 @@ private:
                 if (path_contains(path, dk)) { pos.undo_move(d); path.pop_back(); return {}; }
                 Eval sub = extract_dfpn_pv_or(pos, plies_left - 1, path);
                 pos.undo_move(d);
-                if (aborted_ || !sub.mated) { path.pop_back(); return {}; }
+                if (aborted_) { path.pop_back(); return {}; }
+                if (!sub.mated) {
+                    if (l0 >= plies_left) { path.pop_back(); return {}; }
+                    deferred.push_back(d);
+                    continue;
+                }
                 int cand_plies = sub.plies + 1;
                 if (cand_plies <= l0) continue;
-                if (!has_best || cand_plies > best.plies ||
-                    (cand_plies == best.plies && sub.surplus_count > best.surplus_count)) {
-                    has_best = true;
-                    best.mated = true;
-                    best.plies = cand_plies;
-                    best.surplus_count = sub.surplus_count;
-                    best.pv.clear();
-                    best.pv.reserve(sub.pv.size() + 1);
-                    best.pv.push_back(d);
-                    best.pv.insert(best.pv.end(), sub.pv.begin(), sub.pv.end());
+                cands.push_back({d, std::move(sub), cand_plies});
+            }
+            std::stable_sort(cands.begin(), cands.end(),
+                             [](const InterCand& a, const InterCand& b) { return a.plies < b.plies; });
+            int v = l0;
+            for (auto& c : cands) {
+                if (c.plies < v) continue;
+                // A tie cannot change the length; it is futile only if capturing it and mating without the
+                // piece is itself a best line (threshold v - 2), so a 変同 defence keeps its surplus tie-break.
+                const int thr = (c.plies > v) ? v : v - 2;
+                if (thr > l0) {
+                    int f = strip_futile_at(pos, key0, c.d, thr, path);
+                    if (f < 0) { path.pop_back(); return {}; }
+                    if (f > 0) continue;
                 }
+                if (c.plies == v && (v == l0 || c.sub.surplus_count <= best.surplus_count)) continue;
+                v = c.plies;
+                has_best = true;
+                best.mated = true;
+                best.plies = c.plies;
+                best.surplus_count = c.sub.surplus_count;
+                best.pv.clear();
+                best.pv.reserve(c.sub.pv.size() + 1);
+                best.pv.push_back(c.d);
+                best.pv.insert(best.pv.end(), c.sub.pv.begin(), c.sub.pv.end());
+            }
+            for (Move d : deferred) {
+                int f = (v > l0) ? strip_futile_at(pos, key0, d, v, path) : 0;
+                if (f <= 0) { path.pop_back(); return {}; }
             }
             path.pop_back();
             if (!has_best) return {};
@@ -8041,6 +8174,8 @@ private:
                 branches.push_back({d, cand_plies, sub.min_surplus, std::move(sub.cands)});
             }
             int l0 = (max_plies >= 0) ? max_plies : 0;
+            std::vector<DefBranch> inter_branches;
+            MoveList deferred;
             int best_real_min_surplus = 999;
             for (const auto& b : branches) {
                 if (b.plies == l0 && b.min_surplus < best_real_min_surplus) {
@@ -8081,11 +8216,38 @@ private:
                 if (path_contains(path, dk)) { pos.undo_move(d); path.pop_back(); return {}; }
                 SakuiEnumRes sub = enumerate_sakui_or(pos, plies_left - 1, path, max_cands, truncated, memo);
                 pos.undo_move(d);
-                if (aborted_ || !sub.mated) { path.pop_back(); return {}; }
+                if (aborted_) { path.pop_back(); return {}; }
+                if (!sub.mated) {
+                    if (l0 >= plies_left) { path.pop_back(); return {}; }
+                    deferred.push_back(d);
+                    continue;
+                }
                 int cand_plies = sub.plies + 1;
                 if (cand_plies < l0) continue;
-                if (cand_plies > max_plies) max_plies = cand_plies;
-                branches.push_back({d, cand_plies, sub.min_surplus, std::move(sub.cands)});
+                inter_branches.push_back({d, cand_plies, sub.min_surplus, std::move(sub.cands)});
+            }
+            // Same ascending-length scan as mid_nominal_and; same-length (変同) interpositions are kept when
+            // they are not futile against the length they tie.
+            std::stable_sort(inter_branches.begin(), inter_branches.end(),
+                             [](const DefBranch& a, const DefBranch& b) { return a.plies < b.plies; });
+            {
+                int v = l0;
+                for (auto& b : inter_branches) {
+                    if (b.plies < v) continue;
+                    const int thr = (b.plies > v) ? v : v - 2;  // ties: see extract_dfpn_pv_and
+                    if (thr > l0) {
+                        int f = strip_futile_at(pos, key0, b.d, thr, path);
+                        if (f < 0) { path.pop_back(); return {}; }
+                        if (f > 0) continue;
+                    }
+                    v = b.plies;
+                    if (b.plies > max_plies) max_plies = b.plies;
+                    branches.push_back(std::move(b));
+                }
+                for (Move d : deferred) {
+                    int f = (v > l0) ? strip_futile_at(pos, key0, d, v, path) : 0;
+                    if (f <= 0) { path.pop_back(); return {}; }
+                }
             }
             path.pop_back();
             if (max_plies < 0) return {};
@@ -8466,14 +8628,17 @@ private:
             return {};
         }
 
-        bool check_futile_only(Position& pos, uint64_t key0, Move d,
-                               int plies_left, int l0, std::vector<uint64_t>& path) {
-            if (check_abort()) return false;
+        // Collapsed-capture futility for the iterative exclusion search (the first half of check_futile_only):
+        // a checking capture on d.to() mates within min(thr, plies_left) plies without using the captured piece.
+        // Returns 1 = futile, 0 = not shown futile, -1 = repetition after d or abort.
+        int check_strip_futile_excl(Position& pos, uint64_t key0, Move d,
+                                    int plies_left, int thr, std::vector<uint64_t>& path) {
+            if (check_abort()) return -1;
             {
                 auto it = futile_cache_.find(FutileKey{key0, d.v});
-                if (it != futile_cache_.end() && it->second.bound <= l0 &&
+                if (it != futile_cache_.end() && it->second.bound <= thr &&
                     (it->second.any_path || path_is_subset(path, it->second.sorted_path))) {
-                    return true;
+                    return 1;
                 }
             }
             uint64_t rep0 = rep_events_;
@@ -8483,12 +8648,12 @@ private:
             if (path_contains(path, dk)) {
                 rep_events_++;
                 pos.undo_move(d);
-                return false;
+                return -1;
             }
             path.push_back(dk);
             MoveList checks;
             pos.generate_checks(checks);
-            int cap_budget = std::min(l0, plies_left);
+            int cap_budget = std::min(thr, plies_left);
             for (Move cap : checks) {
                 if (cap.is_drop() || cap.to() != d.to()) continue;
                 pos.do_move(cap);
@@ -8514,17 +8679,33 @@ private:
                 if (aborted_) {
                     path.pop_back();
                     pos.undo_move(d);
-                    return false;
+                    return -1;
                 }
                 if (sub.mated) {
                     path.pop_back();
                     pos.undo_move(d);
                     note_futile(key0, d, sub.plies, path, rep0, und0);
-                    return true;
+                    return 1;
                 }
             }
-            prioritize_hint(checks, pos, plies_left - 1);
+            path.pop_back();
+            pos.undo_move(d);
+            return 0;
+        }
+
+        bool check_futile_only(Position& pos, uint64_t key0, Move d,
+                               int plies_left, int l0, std::vector<uint64_t>& path) {
+            int sf = check_strip_futile_excl(pos, key0, d, plies_left, l0, path);
+            if (sf != 0) return sf > 0;
             if (l0 >= 2 && plies_left >= 2) {
+                uint64_t rep0 = rep_events_;
+                uint64_t und0 = undecided_events_;
+                pos.do_move(d);
+                uint64_t dk = nominal_key(pos);
+                path.push_back(dk);
+                MoveList checks;
+                pos.generate_checks(checks);
+                prioritize_hint(checks, pos, plies_left - 1);
                 int probe_budget = std::min(l0 - 2, plies_left - 2);
                 for (Move r : checks) {
                     pos.do_move(r);
@@ -8548,10 +8729,20 @@ private:
                         return true;
                     }
                 }
+                path.pop_back();
+                pos.undo_move(d);
             }
-            path.pop_back();
-            pos.undo_move(d);
             return false;
+        }
+
+        // Futility of interposition d against threshold `thr` for the ascending-length scan of
+        // search_excl_defender (Phase 2 delegates to the Phase 1 oracle). 1 = futile, 0 = not, -1 = aborted.
+        int strip_futile_excl_at(Position& pos, uint64_t key0, Move d, int plies_left, int thr,
+                                 std::vector<uint64_t>& path) {
+            NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
+            int r = fo->check_strip_futile_excl(pos, key0, d, plies_left, thr, path);
+            if (fo->aborted_) { aborted_ = true; return -1; }
+            return (r > 0) ? 1 : 0;
         }
 
         InterResult eval_interposition(Position& pos, uint64_t key0, Move d,
@@ -8880,19 +9071,47 @@ private:
 
             int l0 = has_best ? best.plies : 0;
 
-            // Pass 2: interpositions
+            // Pass 2: interpositions, then the same ascending-length scan as mid_nominal_and (see there).
+            std::vector<Eval> cands;
+            MoveList deferred;
             for (Move d : inters) {
                 InterResult ir = eval_interposition(pos, key0, d, plies_left, l0, path);
+                if (!aborted_ && ir.kind == InterKind::ESCAPE && l0 < plies_left &&
+                    strip_futile_excl_at(pos, key0, d, plies_left, plies_left, path) > 0) {
+                    deferred.push_back(d);
+                    continue;
+                }
                 if (aborted_ || ir.kind == InterKind::ESCAPE) {
                     path.pop_back();
                     if (!aborted_) note_fail(key0, plies_left, rep0, und0);
                     return {};
                 }
                 if (ir.kind == InterKind::FUTILE) continue;
-                if (!has_best || ir.eval.plies > best.plies ||
-                    (ir.eval.plies == best.plies && ir.eval.surplus_count > best.surplus_count)) {
-                    has_best = true;
-                    best = std::move(ir.eval);
+                cands.push_back(std::move(ir.eval));
+            }
+            std::stable_sort(cands.begin(), cands.end(),
+                             [](const Eval& a, const Eval& b) { return a.plies < b.plies; });
+            int v = l0;
+            for (auto& c : cands) {
+                if (c.plies < v) continue;
+                const int thr = (c.plies > v) ? v : v - 2;  // ties: see extract_dfpn_pv_and
+                if (thr > l0) {
+                    int f = strip_futile_excl_at(pos, key0, c.pv.front(), plies_left, thr, path);
+                    if (f < 0) { path.pop_back(); return {}; }
+                    if (f > 0) continue;
+                }
+                if (has_best && c.plies == best.plies && c.surplus_count <= best.surplus_count) continue;
+                v = c.plies;
+                has_best = true;
+                best = std::move(c);
+            }
+            for (Move d : deferred) {
+                int f = (v > l0) ? strip_futile_excl_at(pos, key0, d, plies_left, v, path) : 0;
+                if (f < 0) { path.pop_back(); return {}; }
+                if (f == 0) {
+                    path.pop_back();
+                    note_fail(key0, plies_left, rep0, und0);
+                    return {};
                 }
             }
 
@@ -9747,6 +9966,52 @@ inline int run_self_test(bool verbose_stats = false) {
             std::cout << (ok ? "[PASS] " : "[FAIL] ")
                       << std::left << std::setw(26) << "T54_and_pure_disproof"
                       << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << "\n";
+            if (ok) extra_passed++;
+        }
+
+        // T55: an interposition is futile against the longest other counted defence, interpositions included,
+        // not only against the real defences (l0). Synthetic positions, 1T/4T x normal/--shortest:
+        //  A: after ▲13銀打 △11玉 ▲55角 the defender has no real defence; △44歩/△33歩 are captured by the
+        //     bishop and the same 22歩 23桂 mate follows, so the nominal line is 5 plies (was 7).
+        //  B: after ▲12金 △同玉 ▲45角 there is a real defence and the 中合 23香 (6 plies); 34桂 同角 then
+        //     23合 again leaves the knight unused, so it is futile: nominal 9 plies, no surplus (was 11, surplus).
+        {
+            extra_total++;
+            struct NomCase { const char* sfen; int strict_shortest; int nominal; };
+            const NomCase cases[] = {
+                {"7l1/8k/9/8B/9/5B3/9/9/9 b SN2r4g3s3n3l18p 1", 9, 5},
+                {"7pk/7s1/3B5/7+B1/9/9/9/9/9 b GL2r3g3s4n3l17p 1", 11, 9},
+            };
+            bool ok = true;
+            std::string detail;
+            for (const auto& nc : cases) {
+                Position pc;
+                if (!pc.parse_sfen(nc.sfen)) { ok = false; break; }
+                for (int nt : {1, 4}) {
+                    for (bool sh : {false, true}) {
+                        DfPnSolver sv(1u << 17);
+                        DfPnSolver::Config c;
+                        c.max_nodes = 2000000;
+                        c.num_threads = nt;
+                        c.find_shortest = sh;
+                        c.verify_proof = true;
+                        c.find_nominal = true;
+                        auto r = sv.solve(pc, c);
+                        bool case_ok = r.verdict == Verdict::MATE && r.verified &&
+                                       (!sh || (r.shortest_proven && r.verified_max_plies == nc.strict_shortest)) &&
+                                       r.mudaai_excluded_plies == nc.nominal && !r.mudaai_excluded_surplus &&
+                                       r.mudaai_method != "incomplete";
+                        if (!case_ok) {
+                            ok = false;
+                            detail += " [" + std::to_string(nt) + "T" + (sh ? " sh" : "") +
+                                      " nm=" + std::to_string(r.mudaai_excluded_plies) + "]";
+                        }
+                    }
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T55_futile_vs_inter"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
             if (ok) extra_passed++;
         }
     }

@@ -672,8 +672,8 @@ def main() -> int:
         return m.group(0)
 
     ablation_positions = [VALID_1PLY_SFEN, NO_MATE_SFEN, CANDIDATE_B_PAIRS_SFEN, NOMINAL_GAP_SFEN]
-    ablation_sets = ["tca", "mate1", "hysteresis", "portfolio", "hand-dom", "staged-inter",
-                     "tca,mate1,hysteresis,portfolio,hand-dom,staged-inter"]
+    ablation_sets = ["tca", "mate1", "hysteresis", "portfolio", "hand-dom", "bhand-dom", "staged-inter",
+                     "tca,mate1,hysteresis,portfolio,hand-dom,bhand-dom,staged-inter"]
     for sfen in ablation_positions:
         base_proc = run_cli(bin_path, ["--sfen", sfen, "--shortest", "--no-nominal"], timeout=120)
         base_key = verdict_key(base_proc)

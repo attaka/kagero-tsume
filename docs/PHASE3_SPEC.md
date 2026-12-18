@@ -137,6 +137,24 @@ D_nominal とその他の値の状態は Phase 2D `ShortestProofStatus` と同�
 - 区間は `[lb, ub]`、片側が未証明なら `null`。∞ は `"inf"`。
 - 終了コードは変更しない（D5-6）。
 
+### 4.5 CLI 統合契約（KT-INSTANT-007、設計案・未実装）
+- **既存動作**: `--no-nominal`、`--nominal-ms`、`--nominal-nodes` は慣習判定専用。候補Bは `--candidate-b` で明示起動し、`--json` 単独では追加探索しない。無効時の JSON `nominal` は `UNKNOWN / nominal_disabled`、テキスト追加行なし。
+- **予算・対象範囲（要承認）**: `--candidate-b-ms` は正整数、暫定既定値 3000 ms、`NominalBudget.max_time_ms` へ渡す案。厳密な全処理応答期限は保証しない。試験では `max_extractions` で決定的に打ち切る。追加予算と `--export-bundle` は `--candidate-b` 必須とする案。単局面の通常/最短探索に限定し、`--unique`、`--self-test`、`--verify-cert`、`--export-cert` 等との新規併用を拒否する案。
+- **認証ゲート**: `evaluate` 結果を直接公開せず `verify_bundle` の独立検証を必須とする。根・攻方不一致、検証 `INVALID` / `UNKNOWN` は値・証拠を非公開として `UNKNOWN` に降格し、`verification_failed` または特定できる予算理由を付ける。`VALID` のときだけ再計算した状態・区間と認証済み records を表示。空の UNKNOWN バンドルも `VALID` となり得る。
+- **未証明値**: strict 上界だけで最短性を `CERTIFIED` にしない。`convention` と `sakui` は `OPERATIONAL` / `UNKNOWN` のみ。未証明の端点は `null`、無限大は文字列 `"inf"`、認証済み PV がなければ `pv_usi` は空配列。`--json` の標準出力は `kagero.result.v1` 単一オブジェクト、診断は標準エラー。
+- **保存（要承認）**: `--export-bundle PATH` は検証 `VALID` かつ証明ありの場合のみ。一時ファイルを再読込・再検証して公開し、失敗時は既存ファイルを保護する。終了コード `2` は提案であり D5-6 の「既存コード不変」との整合を承認前に確定しない。
+
+| 条件 | `strict` | `nominal` | `convention` / `sakui` | 終了コード |
+|---|---|---|---|---|
+| 既存コマンド、候補B無効 | 従来の証明強度 | JSON: `UNKNOWN / nominal_disabled`、テキスト追加なし | 既存の運用値 | 既存値 |
+| 候補B有効、詰みなし・範囲外 | 既存の確定範囲 | `UNKNOWN / out_of_scope`（停止理由判明時は優先） | 運用値または `UNKNOWN` | 既存値 |
+| 候補B有効、探索中断 | 証明済みの範囲 | `UNKNOWN`、特定できる `node_limit` / `time_limit` / `external_stop` / `nominal_budget_exhausted` | 未認証値は `UNKNOWN` | 既存値 |
+| 候補B有効、検証失敗 | 証明済みの範囲 | `UNKNOWN / verification_failed`、特定できる検証予算理由は優先。値・証拠非公開 | 未認証値は `UNKNOWN` | 既存値 |
+| 候補B有効、検証 `VALID` | 従来の証明強度 | 再計算した `CERTIFIED` / `GAP` / `UB_ONLY` / `LB_ONLY` / `UNKNOWN` | `OPERATIONAL` / `UNKNOWN` | 既存値 |
+| バンドル保存失敗（要承認） | 従来の証明強度 | 保存成功を主張しない | 従来の運用値 | `2` 案（未承認） |
+
+**承認待ち**: 3000 ms の既定値、フラグ併用制限、保存失敗時の終了コードと JSON の扱い。007 は文書化のみで、008 以降は実装しない。
+
 ---
 
 ## 5. 証明書契約（D6）
@@ -160,6 +178,7 @@ D_nominal とその他の値の状態は Phase 2D `ShortestProofStatus` と同�
 | `proofs` | 判定を裏付ける証明（3.2 の表の各証明）のハッシュ。各証明は P を初期局面・`[x]`（x は P の応手）を初期履歴とする（`CERTIFICATE_FORMAT.md` §7） |
 
 Unknown の対も理由付きで記録する。
+UNKNOWN の対は `reason != none` を必須とし、`v_base`・`v_pair` の上下界はすべて null、`proofs.base_ub`・`proofs.pair_ub` は空配列、`after_capture`・`pair_lb`・`base_lb` は null とする。生成器は UNKNOWN への移行時に証明参照を消去し、独立検証器は参照が残る場合 INVALID とする。
 
 ### 5.3 バンドル
 - 1 ファイル `kagero.bundle.v1`: 根の strict 証明、D_nominal の上界・下界証明、全根拠レコード、レコードが参照する全証明を収め、ハッシュ（SHA-256、正規化 JSON）で相互参照する。

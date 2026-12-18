@@ -728,6 +728,8 @@ void Evaluator::classify(const pricing::PairKey& k) {
     r.proofs.base_lb = add_proof(lb->cert);
 }
 
+bool same_ruleset(const Ruleset& x, const Ruleset& y);
+
 NominalResult Evaluator::run() {
     NominalResult out;
     bundle_.root_sfen = req_.root_sfen;
@@ -735,7 +737,10 @@ NominalResult Evaluator::run() {
 
     // 1. Strict certificate at the root.
     std::optional<Found> strict;
-    if (req_.strict_cert.has_value()) {
+    if (req_.strict_cert.has_value() &&
+        req_.strict_cert->header.initial_sfen == req_.root_sfen &&
+        req_.strict_cert->header.attacker == req_.attacker &&
+        same_ruleset(req_.strict_cert->header.ruleset, req_.ruleset)) {
         auto vr = IndependentVerifier::verify(*req_.strict_cert, req_.budget.verify);
         if (vr.status == VerificationStatus::VALID &&
             req_.strict_cert->header.certificate_kind == CertificateKind::MATE &&
@@ -1164,6 +1169,7 @@ private:
     struct Loaded {
         Check state = Check::INVALID;
         std::string msg;
+        VerificationFailureKind failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
         ProofCertificate cert;
         std::optional<VerificationResult> vr;
     };
@@ -1177,6 +1183,7 @@ private:
     Check worst_ = Check::OK;
     std::string first_msg_;
     VerificationFailureKind first_kind_ = VerificationFailureKind::NONE;
+    VerificationFailureKind last_load_kind_ = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
 
     void fail(Check c, const std::string& msg, VerificationFailureKind k = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN) {
         if (c == Check::OK) return;
@@ -1191,7 +1198,7 @@ private:
     const Loaded& load(const std::string& h) {
         auto [it, inserted] = loaded_.try_emplace(h);
         Loaded& l = it->second;
-        if (!inserted) return l;
+        if (!inserted) { last_load_kind_ = l.failure_kind; return l; }
         auto pit = b_.proofs.find(h);
         if (pit == b_.proofs.end()) {
             l.msg = "referenced proof missing: " + h;
@@ -1204,6 +1211,8 @@ private:
         auto pr = parse_certificate_json(pit->second, l.cert, scope_, budget_);
         if (pr.status != VerificationStatus::VALID) {
             l.state = (pr.status == VerificationStatus::UNKNOWN) ? Check::UNKNOWN : Check::INVALID;
+            l.failure_kind = pr.failure_kind;
+            last_load_kind_ = l.failure_kind;
             l.msg = "proof parse failed: " + pr.message;
             return l;
         }
@@ -1220,6 +1229,8 @@ private:
         l.vr = vr;
         if (vr.status != VerificationStatus::VALID) {
             l.state = (vr.status == VerificationStatus::UNKNOWN) ? Check::UNKNOWN : Check::INVALID;
+            l.failure_kind = vr.failure_kind;
+            last_load_kind_ = l.failure_kind;
             l.msg = std::string("proof verification failed: ") + to_string(vr.failure_kind) + " " + vr.message;
             return l;
         }
@@ -1359,6 +1370,9 @@ private:
         key_out = pricing::PairKey{p, *a, *c};
         if (r.verdict == PairVerdict::UNKNOWN) {
             if (r.v_base.lb || r.v_base.ub || r.v_pair.lb || r.v_pair.ub) return bad("UNKNOWN record claims values");
+            if (r.reason == Reason::NONE) return bad("UNKNOWN record needs a reason");
+            if (!r.proofs.base_ub.empty() || !r.proofs.pair_ub.empty() || r.proofs.after_capture ||
+                r.proofs.pair_lb || r.proofs.base_lb) return bad("UNKNOWN record must not reference proofs");
             return PairVerdict::UNKNOWN;
         }
         if (r.reason != Reason::NONE) return bad("decided record must have reason none");
@@ -1366,12 +1380,13 @@ private:
         std::string msg;
         auto soft = [&](Check ck) {
             fail(ck, "record " + r.pair_id + ": " + msg,
-                 ck == Check::UNKNOWN ? VerificationFailureKind::VERIFY_NODE_LIMIT
+                 ck == Check::UNKNOWN ? last_load_kind_
                                       : VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
             return PairVerdict::UNKNOWN;
         };
         uint32_t u = 0;
         if (r.verdict == PairVerdict::YES) {
+            if (!r.proofs.pair_ub.empty() || r.proofs.base_lb) return bad("YES record has unused proof references");
             if (Check ck = cover(r.proofs.base_ub, p, ev, std::nullopt, u, msg); ck != Check::OK) return soft(ck);
             if (!r.proofs.after_capture.has_value()) return bad("YES needs after_capture");
             std::optional<rules::UsiMove> x;
@@ -1394,6 +1409,7 @@ private:
             if (!(r.v_base == Interval{u, u}) || !(r.v_pair == Interval{u, u})) return bad("YES values differ");
             return PairVerdict::YES;
         }
+        if (r.proofs.after_capture || r.proofs.pair_lb) return bad("NO record has unused proof references");
         // NO: V_e(P) <= u' and V_∅(P) >= u' + 1.
         uint32_t up = 0;
         if (Check ck = cover(r.proofs.pair_ub, p, ev, key_out, up, msg); ck != Check::OK) return soft(ck);
@@ -1420,7 +1436,7 @@ private:
         const Loaded& l = load(*h);
         if (l.state != Check::OK) {
             fail(l.state, "nominal bound: " + l.msg,
-                 l.state == Check::UNKNOWN ? VerificationFailureKind::VERIFY_NODE_LIMIT
+                 l.state == Check::UNKNOWN ? l.failure_kind
                                            : VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
             return std::nullopt;
         }
@@ -1470,7 +1486,7 @@ BundleVerification BundleChecker::run() {
     {
         const Loaded& l = load(b_.strict_proof);
         if (l.state != Check::OK) {
-            fail(l.state, "strict: " + l.msg);
+            fail(l.state, "strict: " + l.msg, l.failure_kind);
         } else {
             const auto& hd = l.cert.header;
             if (hd.certificate_kind != CertificateKind::MATE || !hd.initial_history_moves.empty() ||
@@ -1485,7 +1501,7 @@ BundleVerification BundleChecker::run() {
     }
     if (!have_ruleset_) {
         out.overall = VerificationResult::make_failure(
-            worst_ == Check::UNKNOWN ? VerificationFailureKind::VERIFY_NODE_LIMIT : VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
+            worst_ == Check::UNKNOWN ? first_kind_ : VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
             first_msg_.empty() ? "strict proof missing" : first_msg_);
         if (worst_ == Check::UNKNOWN) out.overall.status = VerificationStatus::UNKNOWN;
         out.verdicts.assign(b_.records.size(), PairVerdict::UNKNOWN);
@@ -1530,11 +1546,14 @@ BundleVerification BundleChecker::run() {
         fail(Check::INVALID, "reason must be none exactly when CERTIFIED");
     }
 
+    if (worst_ == Check::OK && loaded_.size() != b_.proofs.size()) {
+        fail(Check::INVALID, "bundle contains unused proofs");
+    }
     if (worst_ == Check::OK) {
         out.overall = VerificationResult::make_valid();
     } else {
         out.overall = VerificationResult::make_failure(
-            worst_ == Check::UNKNOWN ? VerificationFailureKind::VERIFY_NODE_LIMIT : first_kind_, first_msg_);
+            first_kind_, first_msg_);
         out.overall.status = (worst_ == Check::UNKNOWN) ? VerificationStatus::UNKNOWN : VerificationStatus::INVALID;
         if (worst_ == Check::INVALID && out.overall.failure_kind == VerificationFailureKind::VERIFY_NODE_LIMIT) {
             out.overall.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
@@ -1548,6 +1567,85 @@ BundleVerification BundleChecker::run() {
 BundleVerification verify_bundle(const NominalBundle& b, const VerifyBudget& budget, ProfileScope scope) {
     BundleChecker ck(b, budget, scope);
     return ck.run();
+}
+
+namespace {
+
+Reason verification_view_reason(const BundleVerification& checked) {
+    if (checked.overall.status == VerificationStatus::INVALID) return Reason::VERIFICATION_FAILED;
+    switch (checked.overall.failure_kind) {
+        case VerificationFailureKind::VERIFY_TIME_LIMIT: return Reason::TIME_LIMIT;
+        case VerificationFailureKind::VERIFY_EXTERNAL_STOP: return Reason::EXTERNAL_STOP;
+        case VerificationFailureKind::VERIFY_NODE_LIMIT:
+        case VerificationFailureKind::VERIFY_MEMORY_LIMIT:
+        case VerificationFailureKind::VERIFY_BOUND_OVERFLOW:
+            return Reason::NOMINAL_BUDGET_EXHAUSTED;
+        default: return Reason::VERIFICATION_FAILED;
+    }
+}
+
+bool same_requested_ruleset(const Ruleset& a, const Ruleset& b) {
+    return a.king_mode == b.king_mode && a.defender_hand_mode == b.defender_hand_mode &&
+           a.history_contract == b.history_contract && a.mudaai_mode == b.mudaai_mode &&
+           a.uchifuzume == b.uchifuzume;
+}
+} // namespace
+
+VerifiedNominalView nominal_view_from_bundle(const NominalRequest& req, const NominalBundle& bundle,
+                                              const BundleVerification& checked) {
+    VerifiedNominalView view;
+    view.reason = Reason::VERIFICATION_FAILED;
+    if (bundle.root_sfen != req.root_sfen || bundle.attacker != req.attacker ||
+        checked.overall.status != VerificationStatus::VALID) {
+        if (checked.overall.status != VerificationStatus::VALID)
+            view.reason = verification_view_reason(checked);
+        return view;
+    }
+    if (bundle.strict_proof.empty()) {
+        // A genuinely empty UNKNOWN bundle is VALID but has no claims to expose.
+        view.reason = bundle.reason == Reason::NONE ? Reason::VERIFICATION_FAILED : bundle.reason;
+        return view;
+    }
+    const auto it = bundle.proofs.find(bundle.strict_proof);
+    ProofCertificate cert;
+    if (it == bundle.proofs.end() ||
+        parse_certificate_json(it->second, cert).status != VerificationStatus::VALID ||
+        !same_requested_ruleset(cert.header.ruleset, req.ruleset))
+        return view;
+    const BundleVerification fresh = verify_bundle(bundle, req.budget.verify);
+    if (fresh.overall.status != VerificationStatus::VALID) {
+        view.reason = verification_view_reason(fresh);
+        return view;
+    }
+    view.nominal = fresh.nominal;
+    view.status = fresh.status;
+    view.reason = bundle.reason;
+    view.strict_ub = fresh.strict_ub;
+    view.pairs_yes = fresh.yes;
+    view.pairs_no = fresh.no;
+    view.pairs_unknown = fresh.unknown;
+    view.evidence = bundle.records;
+    view.can_export_bundle = !bundle.proofs.empty();
+    return view;
+}
+
+VerifiedNominalView evaluate_nominal_for_cli(const std::string& root_sfen, Color attacker,
+                                             const Ruleset& ruleset, const NominalBudget& budget,
+                                             bool eligible) {
+    if (!eligible) {
+        VerifiedNominalView view;
+        view.reason = Reason::OUT_OF_SCOPE;
+        return view;
+    }
+    NominalRequest req;
+    req.root_sfen = root_sfen;
+    req.attacker = attacker;
+    req.ruleset = ruleset;
+    req.budget = budget;
+    // Strict proof is intentionally not supplied by the ordinary solver.
+    const NominalResult raw = NominalEvaluator::evaluate(req);
+    const BundleVerification checked = verify_bundle(raw.bundle, budget.verify);
+    return nominal_view_from_bundle(req, raw.bundle, checked);
 }
 
 } // namespace kagero::proof::nominal

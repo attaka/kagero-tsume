@@ -194,4 +194,21 @@ struct BundleVerification {
 BundleVerification verify_bundle(const NominalBundle& b, const VerifyBudget& budget = VerifyBudget{},
                                  ProfileScope scope = ProfileScope::KAGERO_INTERNAL);
 
+// KT-INSTANT-009: presentation data only after independent verification.
+struct VerifiedNominalView {
+    Interval nominal;
+    IntervalStatus status = IntervalStatus::UNKNOWN;
+    Reason reason = Reason::NOMINAL_DISABLED;
+    std::optional<uint32_t> strict_ub; // proven upper bound, not shortest certification
+    uint64_t pairs_yes = 0, pairs_no = 0, pairs_unknown = 0;
+    std::vector<PairRecord> evidence;
+    bool can_export_bundle = false;
+};
+
+VerifiedNominalView nominal_view_from_bundle(const NominalRequest& req, const NominalBundle& bundle,
+                                              const BundleVerification& verified);
+VerifiedNominalView evaluate_nominal_for_cli(const std::string& root_sfen, Color attacker,
+                                             const Ruleset& ruleset, const NominalBudget& budget,
+                                             bool eligible = true);
+
 } // namespace kagero::proof::nominal

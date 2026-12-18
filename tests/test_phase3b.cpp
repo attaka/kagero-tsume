@@ -223,6 +223,24 @@ void position_tests() {
     }
     check(verifies(b.bundle), "Bundle_valid_interposition_verifies");
 
+    {
+        NominalRequest req;
+        req.root_sfen = DROP_MUDAAI;
+        req.strict_cert = cert_of(b.bundle, b.bundle.strict_proof);
+        const auto wrong = NominalEvaluator::evaluate(req);
+        check(wrong.bundle.nominal == a.bundle.nominal && verifies(wrong.bundle),
+              "Strict_cert_wrong_root_reextracts", summary(wrong));
+        req.strict_cert = cert_of(a.bundle, a.bundle.strict_proof);
+        const auto right = NominalEvaluator::evaluate(req);
+        check(right.bundle.nominal == a.bundle.nominal && verifies(right.bundle),
+              "Strict_cert_matching_root_preserved", summary(right));
+        req.budget.max_extractions = 0;
+        const auto reused = NominalEvaluator::evaluate(req);
+        check(reused.bundle.strict_ub == a.bundle.strict_ub &&
+              reused.bundle.strict_proof == a.bundle.strict_proof && reused.extractions == 0,
+              "Strict_cert_reused_without_extraction", summary(reused));
+    }
+
     // (c) moving interposition.
     const NominalResult c = evaluate(MOVING_INTERPOSITION);
     {
@@ -303,8 +321,38 @@ void position_tests() {
         f(m);
         return verify_bundle(m).overall.status;
     };
+    const NominalResult unknown = [] {
+        NominalBudget budget;
+        budget.max_pairs = 0;
+        return evaluate(DROP_MUDAAI, budget);
+    }();
+    check(unknown.pairs_unknown > 0 && verifies(unknown.bundle), "Bundle_unknown_pair_valid");
+    check(mutant(unknown.bundle, [](NominalBundle& m) {
+              KAGERO_TEST_REQUIRE(!m.records.empty());
+              m.records[0].reason = Reason::NONE;
+          }) == VerificationStatus::INVALID, "Mutant_unknown_pair_missing_reason");
+    check(mutant(unknown.bundle, [](NominalBundle& m) {
+              KAGERO_TEST_REQUIRE(!m.records.empty());
+              m.records[0].proofs.after_capture = "0000000000000000000000000000000000000000000000000000000000000000";
+          }) == VerificationStatus::INVALID, "Mutant_unknown_pair_dangling_proof");
     check(mutant(a.bundle, [](NominalBundle& m) { m.proofs.begin()->second += " "; }) == VerificationStatus::INVALID,
           "Mutant_proof_hash_mismatch");
+    check(mutant(a.bundle, [](NominalBundle& m) {
+              const std::string broken = "{}";
+              m.proofs[sha256_hex(broken)] = broken;
+          }) == VerificationStatus::INVALID, "Mutant_unused_hashed_broken_proof");
+    check(mutant(a.bundle, [](NominalBundle& m) {
+              for (auto& r : m.records) if (r.verdict == PairVerdict::YES) r.proofs.base_lb = m.strict_proof;
+          }) == VerificationStatus::INVALID, "Mutant_yes_unused_base_lb");
+    check(mutant(a.bundle, [](NominalBundle& m) {
+              for (auto& r : m.records) if (r.verdict == PairVerdict::YES) r.proofs.pair_ub = r.proofs.base_ub;
+          }) == VerificationStatus::INVALID, "Mutant_yes_unused_pair_ub");
+    check(mutant(b.bundle, [](NominalBundle& m) {
+              for (auto& r : m.records) if (r.verdict == PairVerdict::NO) r.proofs.after_capture = m.strict_proof;
+          }) == VerificationStatus::INVALID, "Mutant_no_unused_after_capture");
+    check(mutant(b.bundle, [](NominalBundle& m) {
+              for (auto& r : m.records) if (r.verdict == PairVerdict::NO) r.proofs.pair_lb = m.strict_proof;
+          }) == VerificationStatus::INVALID, "Mutant_no_unused_pair_lb");
     check(mutant(b.bundle, [](NominalBundle& m) {
               for (auto& r : m.records) {
                   if (r.verdict == PairVerdict::NO) {
@@ -414,11 +462,143 @@ void position_tests() {
     }
 }
 
+void integration_009_tests() {
+    NominalRequest req;
+    req.root_sfen = DROP_MUDAAI;
+    const auto raw = NominalEvaluator::evaluate(req);
+    const auto verified = verify_bundle(raw.bundle);
+    const auto good = nominal_view_from_bundle(req, raw.bundle, verified);
+    check(good.status == IntervalStatus::CERTIFIED && good.nominal == Interval{2, 2} &&
+          good.strict_ub == 3 && good.pairs_yes == 14 && good.pairs_no == 0 &&
+          good.pairs_unknown == 0 && good.evidence.size() == raw.bundle.records.size() &&
+          good.can_export_bundle, "009_verified_certified_and_evidence");
+
+    NominalBudget limited;
+    limited.max_extractions = 3;
+    const auto partial = evaluate_nominal_for_cli(DROP_MUDAAI, Color::BLACK, Ruleset::core_v1(), limited);
+    check(partial.status != IntervalStatus::CERTIFIED &&
+          partial.reason == Reason::NOMINAL_BUDGET_EXHAUSTED,
+          "009_extraction_budget_no_false_certification");
+
+    const auto out_of_scope = evaluate_nominal_for_cli(DROP_MUDAAI, Color::BLACK,
+                                                       Ruleset::core_v1(), {}, false);
+    check(out_of_scope.status == IntervalStatus::UNKNOWN &&
+          out_of_scope.reason == Reason::OUT_OF_SCOPE && out_of_scope.evidence.empty(),
+          "009_out_of_scope_without_evaluation");
+
+    {
+        NominalBundle bad = raw.bundle;
+        bad.nominal = Interval{1, 1};
+        auto failed = nominal_view_from_bundle(req, bad, verify_bundle(bad));
+        check(failed.status == IntervalStatus::UNKNOWN &&
+              failed.reason == Reason::VERIFICATION_FAILED && !failed.strict_ub &&
+              failed.evidence.empty() && !failed.can_export_bundle,
+              "009_invalid_bundle_hides_all_claims");
+    }
+    {
+        auto wrong_root = req;
+        wrong_root.root_sfen = VALID_INTERPOSITION;
+        const auto hidden = nominal_view_from_bundle(wrong_root, raw.bundle, verified);
+        auto wrong_attacker = req;
+        wrong_attacker.attacker = Color::WHITE;
+        const auto hidden2 = nominal_view_from_bundle(wrong_attacker, raw.bundle, verified);
+        check(hidden.reason == Reason::VERIFICATION_FAILED &&
+              hidden2.reason == Reason::VERIFICATION_FAILED &&
+              !hidden.nominal.lb && !hidden.nominal.ub && hidden.evidence.empty() &&
+              !hidden2.strict_ub && hidden2.evidence.empty(),
+              "009_root_and_attacker_mismatch_hidden");
+    }
+    {
+        auto changed = raw.bundle;
+        changed.records.at(0).pair_id = "unverified";
+        const auto view = nominal_view_from_bundle(req, changed, verified);
+        check(view.status == IntervalStatus::UNKNOWN && view.evidence.empty() && !view.can_export_bundle,
+              "009_changed_bundle_cannot_use_old_verification");
+    }
+    {
+        VerifyBudget deadline;
+        deadline.force_deadline_expired = true;
+        const auto checked = verify_bundle(raw.bundle, deadline);
+        const auto view = nominal_view_from_bundle(req, raw.bundle, checked);
+        check(checked.overall.failure_kind == VerificationFailureKind::VERIFY_TIME_LIMIT &&
+              view.reason == Reason::TIME_LIMIT, "009_verification_deadline_reason");
+        std::atomic<bool> stop{true};
+        VerifyBudget stopped;
+        stopped.external_stop = &stop;
+        const auto stopped_checked = verify_bundle(raw.bundle, stopped);
+        const auto stopped_view = nominal_view_from_bundle(req, raw.bundle, stopped_checked);
+        check(stopped_checked.overall.failure_kind == VerificationFailureKind::VERIFY_EXTERNAL_STOP &&
+              stopped_view.reason == Reason::EXTERNAL_STOP, "009_verification_external_stop_reason");
+    }
+    {
+        auto wrong_rules = req;
+        wrong_rules.ruleset.king_mode = KingMode::DUAL_KING;
+        const auto hidden = nominal_view_from_bundle(wrong_rules, raw.bundle, verified);
+        check(hidden.status == IntervalStatus::UNKNOWN && hidden.evidence.empty() && !hidden.strict_ub,
+              "009_ruleset_mismatch_hidden");
+    }
+    {
+        VerifyBudget tiny;
+        tiny.max_verify_nodes = 1;
+        const auto withheld = nominal_view_from_bundle(req, raw.bundle, verify_bundle(raw.bundle, tiny));
+        check(withheld.status == IntervalStatus::UNKNOWN &&
+              withheld.reason == Reason::NOMINAL_BUDGET_EXHAUSTED &&
+              !withheld.strict_ub && withheld.evidence.empty(),
+              "009_verification_budget_hides_claims");
+    }
+    {
+        std::atomic<bool> stop{true};
+        NominalRequest stopped;
+        stopped.root_sfen = DROP_MUDAAI;
+        stopped.budget.external_stop = &stop;
+        const auto empty = NominalEvaluator::evaluate(stopped);
+        const auto checked = verify_bundle(empty.bundle);
+        const auto view = nominal_view_from_bundle(stopped, empty.bundle, checked);
+        check(checked.overall.status == VerificationStatus::VALID &&
+              view.status == IntervalStatus::UNKNOWN &&
+              view.reason == Reason::EXTERNAL_STOP &&
+              !view.strict_ub && view.evidence.empty() && !view.can_export_bundle,
+              "009_valid_empty_unknown_bundle");
+    }
+    {
+        const auto from_cli = evaluate_nominal_for_cli(DROP_MUDAAI, Color::BLACK,
+                                                      Ruleset::core_v1(), {});
+        check(from_cli.status == IntervalStatus::CERTIFIED &&
+              from_cli.nominal == good.nominal && from_cli.evidence == good.evidence,
+              "009_cli_adapter_verified_same_as_direct");
+    }
+    {
+        NominalBudget budget;
+        budget.max_pairs = 13;
+        NominalRequest request;
+        request.root_sfen = DROP_MUDAAI;
+        request.budget = budget;
+        const auto result = NominalEvaluator::evaluate(request);
+        const auto view = nominal_view_from_bundle(request, result.bundle, verify_bundle(result.bundle));
+        check(view.pairs_unknown > 0 && view.status == IntervalStatus::CERTIFIED &&
+              view.nominal.lb == view.nominal.ub,
+              "009_certified_with_unknown_pairs");
+    }
+    {
+        NominalBudget b;
+        b.max_pairs = 0;
+        NominalRequest r;
+        r.root_sfen = DROP_MUDAAI;
+        r.budget = b;
+        const auto unknown = NominalEvaluator::evaluate(r);
+        const auto view = nominal_view_from_bundle(r, unknown.bundle, verify_bundle(unknown.bundle));
+        check(view.pairs_unknown > 0 && view.status != IntervalStatus::CERTIFIED &&
+              view.evidence.size() == unknown.bundle.records.size(),
+              "009_verified_unknown_pairs_preserved");
+    }
+}
+
 } // namespace
 
 int main() {
     abstract_tests();
     position_tests();
+    integration_009_tests();
     std::cout << "Phase 3-2: " << g_pass << " passed, " << g_fail << " failed\n";
     kagero_test::print_summary("phase3b", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

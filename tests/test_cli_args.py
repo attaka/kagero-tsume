@@ -19,6 +19,8 @@ VALID_1PLY_SFEN = "7lk/9/8G/9/9/9/9/9/9 b G 1"
 NO_MATE_SFEN = "9/9/9/9/9/9/9/8k/9 b G 1"
 # Synthetic 9-ply mate whose normal-mode PV is 21 plies (nominal search needs budget to shorten it).
 NOMINAL_GAP_SFEN = "9/7k1/9/9/9/5+S3/9/9/9 b 2R2GP 1"
+# Public synthetic candidate-B example: D_strict=3, D_nominal=2, 14 certified YES pairs.
+CANDIDATE_B_PAIRS_SFEN = "8k/6S2/4R4/6NN1/9/9/9/9/9 b - 1"
 
 
 def run_cli(
@@ -140,7 +142,11 @@ def main() -> int:
         passed += 3
 
         if not args.skip_self_test:
-            assert_case("self_test", run_cli(bin_path, ["--self-test"], timeout=120), 0, "54/54")
+            proc = run_cli(bin_path, ["--self-test"], timeout=120)
+            assert_case("self_test", proc, 0)
+            import re
+            summary = re.search(r"^Summary: (\d+)/(\d+) passed\b", proc.stdout, re.MULTILINE)
+            if not summary or int(summary[1]) == 0 or summary[1] != summary[2]: raise AssertionError(f"[self_test] missing or incomplete summary: {proc.stdout!r}")
             passed += 1
 
         assert_case(
@@ -332,6 +338,222 @@ def main() -> int:
         if failed_mate_out.exists():
             raise AssertionError("Failed --export-cert created output file unexpectedly")
         passed += 11
+
+        # KT-INSTANT-008: candidate-B arguments must fail closed before the evaluator is connected.
+        candidate_invalid = [
+            ("candidate_b_ms_missing", ["--candidate-b", "--candidate-b-ms"]),
+            ("candidate_b_ms_zero", ["--candidate-b", "--candidate-b-ms", "0"]),
+            ("candidate_b_ms_negative", ["--candidate-b", "--candidate-b-ms", "-1"]),
+            ("candidate_b_ms_overflow", ["--candidate-b", "--candidate-b-ms", "18446744073709551616"]),
+            ("candidate_b_ms_nonnumeric", ["--candidate-b", "--candidate-b-ms", "nan"]),
+            ("candidate_b_ms_decimal", ["--candidate-b", "--candidate-b-ms", "1.5"]),
+            ("candidate_b_ms_without_enable", ["--candidate-b-ms", "20"]),
+            ("candidate_b_with_unique", ["--candidate-b", "--unique"]),
+            ("candidate_b_with_export", ["--candidate-b", "--export-cert", str(tmpdir / "b.json")]),
+            ("candidate_b_with_verify", ["--candidate-b", "--verify-cert", str(base01)]),
+            ("candidate_b_with_self_test", ["--candidate-b", "--self-test"]),
+        ]
+        for cname, cargs in candidate_invalid:
+            proc = run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, *cargs])
+            assert_case(cname, proc, 2, stderr_nonempty=True)
+            expected_error = (
+                "missing value for --candidate-b-ms" if cname == "candidate_b_ms_missing"
+                else "invalid integer for --candidate-b-ms" if cname.startswith("candidate_b_ms_") and cname != "candidate_b_ms_without_enable"
+                else "--candidate-b-ms requires --candidate-b" if cname == "candidate_b_ms_without_enable"
+                else "--candidate-b cannot be combined" if cname in ("candidate_b_with_unique", "candidate_b_with_export")
+                else "standalone mode" if cname == "candidate_b_with_verify"
+                else "unknown or unexpected argument"  # --self-test in --sfen mode
+            )
+            if expected_error not in proc.stderr:
+                raise AssertionError(f"[{cname}] expected error {expected_error!r}, got {proc.stderr!r}")
+            if "Verdict :" in proc.stdout:
+                raise AssertionError(f"[{cname}] search ran before argument rejection: {proc.stdout!r}")
+            passed += 1
+
+        # KT-INSTANT-010: explicit activation, stable order and independent convention.
+        baseline = run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN])
+        assert_case("candidate_b_disabled", baseline, 0)
+        if "Nominal :" in baseline.stdout:
+            raise AssertionError("[candidate_b_disabled] candidate-B ran without --candidate-b")
+        passed += 1
+
+        for cname, cargs in [
+            ("candidate_b_normal", ["--candidate-b"]),
+            ("candidate_b_budget", ["--candidate-b", "--candidate-b-ms", "7"]),
+            ("candidate_b_shortest", ["--shortest", "--candidate-b"]),
+            ("candidate_b_without_convention", ["--candidate-b", "--no-nominal"]),
+            ("candidate_b_convention_tiny_budget", ["--candidate-b", "--nominal-nodes", "1",
+                                                    "--nominal-ms", "1"]),
+        ]:
+            proc = run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, *cargs])
+            assert_case(cname, proc, 0, "Verdict : MATE")
+            lines = proc.stdout.splitlines()
+            nominal = [i for i, line in enumerate(lines) if line.startswith("Nominal :")]
+            if len(nominal) != 1 or "status=CERTIFIED lb=1 ub=1" not in lines[nominal[0]]:
+                raise AssertionError(f"[{cname}] missing/incorrect certified Nominal line: {proc.stdout!r}")
+            if "pairs=yes:0,no:0,unknown:0 reason=none" not in lines[nominal[0]]:
+                raise AssertionError(f"[{cname}] incorrect pair summary: {proc.stdout!r}")
+            conventional = [i for i, line in enumerate(lines) if line.startswith("NoMudaai:")]
+            if conventional and nominal[0] >= conventional[0]:
+                raise AssertionError(f"[{cname}] Nominal must precede NoMudaai: {proc.stdout!r}")
+            if lines[0].startswith("Nominal :") or not lines[0].startswith("Verdict :"):
+                raise AssertionError(f"[{cname}] previous Verdict line was displaced: {proc.stdout!r}")
+            passed += 1
+
+        out_of_scope = run_cli(bin_path, ["--sfen", NO_MATE_SFEN, "--candidate-b"])
+        assert_case("candidate_b_no_mate", out_of_scope, 0, "Verdict : NO_MATE")
+        if "Nominal : status=UNKNOWN lb=null ub=null pairs=yes:0,no:0,unknown:0 reason=out_of_scope" not in out_of_scope.stdout:
+            raise AssertionError(f"[candidate_b_no_mate] incorrect scope result: {out_of_scope.stdout!r}")
+        passed += 1
+
+        interrupted_args = ["--sfen", NOMINAL_GAP_SFEN, "--nodes", "1"]
+        interrupted_baseline = run_cli(bin_path, interrupted_args)
+        interrupted_enabled = run_cli(bin_path, [*interrupted_args, "--candidate-b"])
+        assert_case("candidate_b_ordinary_rc_unchanged", interrupted_enabled, interrupted_baseline.returncode)
+        if interrupted_enabled.stdout.count("Nominal :") != 1:
+            raise AssertionError("[candidate_b_ordinary_rc_unchanged] expected exactly one candidate-B line")
+        if "Verdict : UNKNOWN" in interrupted_baseline.stdout and (
+            "Nominal : status=UNKNOWN lb=null ub=null" not in interrupted_enabled.stdout):
+            raise AssertionError("[candidate_b_ordinary_rc_unchanged] interrupted search leaked a claim")
+        passed += 1
+
+
+        # KT-INSTANT-011: entire stdout must be one kagero.result.v1 JSON object.
+        def assert_result_json(name: str, sfen: str, flags: List[str], expected_rc: int = 0) -> dict:
+            proc = run_cli(bin_path, ["--sfen", sfen, "--json", *flags])
+            assert_case(name, proc, expected_rc)
+            try:
+                result = json.loads(proc.stdout)
+            except json.JSONDecodeError as exc:
+                raise AssertionError(f"[{name}] stdout is not exactly one JSON object: {proc.stdout!r}") from exc
+            if not isinstance(result, dict) or result.get("format") != "kagero.result.v1":
+                raise AssertionError(f"[{name}] unexpected format: {result!r}")
+            if set(result) != {"format", "verdict", "strict", "nominal", "convention", "sakui", "evidence"}:
+                raise AssertionError(f"[{name}] unexpected JSON keys: {result!r}")
+            if result["verdict"] not in {"MATE", "NO_MATE", "UNKNOWN"}:
+                raise AssertionError(f"[{name}] unknown verdict: {result!r}")
+            for field in ("strict", "nominal", "convention", "sakui"):
+                if not isinstance(result[field], dict) or "status" not in result[field] or "reason" not in result[field]:
+                    raise AssertionError(f"[{name}] incomplete {field}: {result!r}")
+            nominal = result["nominal"]
+            if not isinstance(nominal["pairs"], dict) or set(nominal["pairs"]) != {"yes", "no", "unknown"}:
+                raise AssertionError(f"[{name}] invalid pair counts: {nominal!r}")
+            if not all(isinstance(n, int) and n >= 0 for n in nominal["pairs"].values()):
+                raise AssertionError(f"[{name}] invalid pair count types: {nominal!r}")
+            if not isinstance(nominal["pv_usi"], list) or not isinstance(result["strict"]["pv_usi"], list):
+                raise AssertionError(f"[{name}] invalid PV list types: {result!r}")
+            if not isinstance(result["evidence"], list):
+                raise AssertionError(f"[{name}] invalid evidence: {result!r}")
+            if result["convention"]["status"] not in {"OPERATIONAL", "UNKNOWN"} or result["sakui"]["status"] not in {"OPERATIONAL", "UNKNOWN"}:
+                raise AssertionError(f"[{name}] operational fields made invalid proof claims: {result!r}")
+            for rec in result["evidence"]:
+                if not {"pair_id", "parent_sfen", "interposition", "capture", "v_base",
+                        "v_pair", "verdict", "reason"} <= set(rec):
+                    raise AssertionError(f"[{name}] invalid evidence record: {rec!r}")
+                if not all(isinstance(rec[k], list) and len(rec[k]) == 2 for k in ("v_base", "v_pair")):
+                    raise AssertionError(f"[{name}] malformed evidence bounds: {rec!r}")
+            return result
+
+        disabled = assert_result_json("json_disabled", VALID_1PLY_SFEN, [])
+        if (disabled["nominal"]["status"], disabled["nominal"]["reason"]) != ("UNKNOWN", "nominal_disabled"):
+            raise AssertionError(f"[json_disabled] nominal accidentally activated: {disabled!r}")
+        if disabled["evidence"] or disabled["nominal"]["lb"] is not None or disabled["nominal"]["ub"] is not None:
+            raise AssertionError("[json_disabled] unverified nominal claims")
+        if disabled["strict"]["status"] != "UB_ONLY" or disabled["strict"]["plies"] != 1:
+            raise AssertionError(f"[json_disabled] strict upper bound was overclaimed: {disabled!r}")
+        passed += 1
+
+        enabled = assert_result_json("json_candidate_enabled", VALID_1PLY_SFEN, ["--candidate-b"])
+        if (enabled["nominal"]["status"], enabled["nominal"]["lb"], enabled["nominal"]["ub"]) != ("CERTIFIED", 1, 1):
+            raise AssertionError(f"[json_candidate_enabled] expected independently verified value: {enabled!r}")
+        if enabled["nominal"]["pairs"] != {"yes": 0, "no": 0, "unknown": 0}:
+            raise AssertionError(f"[json_candidate_enabled] unexpected pair summary: {enabled!r}")
+        if enabled["strict"]["status"] != disabled["strict"]["status"]:
+            raise AssertionError("[json_candidate_enabled] ordinary strict status changed")
+        passed += 1
+
+        rich = assert_result_json("json_candidate_with_evidence",
+                                  CANDIDATE_B_PAIRS_SFEN, ["--candidate-b"])
+        if rich["nominal"]["status"] != "CERTIFIED" or (rich["nominal"]["lb"], rich["nominal"]["ub"]) != (2, 2):
+            raise AssertionError(f"[json_candidate_with_evidence] unexpected nominal bounds: {rich!r}")
+        if rich["nominal"]["pairs"] != {"yes": 14, "no": 0, "unknown": 0}:
+            raise AssertionError(f"[json_candidate_with_evidence] unexpected pair classifications: {rich!r}")
+        if len(rich["evidence"]) != 14 or any(rec["verdict"] != "YES" for rec in rich["evidence"]):
+            raise AssertionError(f"[json_candidate_with_evidence] invalid verified evidence: {rich!r}")
+        passed += 1
+
+
+        # Exercise the same synthetic interposition position in both search
+        # modes and with different thread counts. Compare proof claims rather
+        # than PV order, which may legitimately depend on scheduling.
+        for shortest in (False, True):
+            for threads in (1, 4):
+                name = f"synthetic_matrix_shortest_{shortest}_threads_{threads}"
+                opts = ["--candidate-b", "--threads", str(threads)]
+                if shortest:
+                    opts.append("--shortest")
+                result = assert_result_json(name, CANDIDATE_B_PAIRS_SFEN, opts)
+                expected_strict = "CERTIFIED" if shortest else "UB_ONLY"
+                if (result["verdict"] != "MATE" or
+                    result["strict"]["status"] != expected_strict or
+                    result["strict"]["plies"] != 3 or
+                    result["nominal"]["status"] != "CERTIFIED" or
+                    (result["nominal"]["lb"], result["nominal"]["ub"]) != (2, 2) or
+                    result["nominal"]["pairs"] != {"yes": 14, "no": 0, "unknown": 0} or
+                    len(result["evidence"]) != 14 or
+                    any(rec["verdict"] != "YES" for rec in result["evidence"])):
+                    raise AssertionError(f"[{name}] inconsistent proof result: {result!r}")
+                passed += 1
+
+        shortest_result = assert_result_json("json_candidate_shortest", VALID_1PLY_SFEN,
+                                             ["--shortest", "--candidate-b", "--no-nominal"])
+        if shortest_result["nominal"]["status"] != "CERTIFIED" or shortest_result["convention"]["status"] != "UNKNOWN":
+            raise AssertionError(f"[json_candidate_shortest] nominal and convention not independent: {shortest_result!r}")
+        if shortest_result["strict"]["status"] not in {"CERTIFIED", "UB_ONLY"}:
+            raise AssertionError(f"[json_candidate_shortest] invalid strict status: {shortest_result!r}")
+        passed += 1
+
+        no_mate_json = assert_result_json("json_no_mate", NO_MATE_SFEN, [])
+        if no_mate_json["verdict"] != "NO_MATE" or no_mate_json["strict"]["plies"] != "inf":
+            raise AssertionError(f"[json_no_mate] unexpected no-mate semantics: {no_mate_json!r}")
+        if no_mate_json["strict"]["pv_usi"] or no_mate_json["nominal"]["reason"] != "nominal_disabled":
+            raise AssertionError(f"[json_no_mate] leaked unproven PV or activated candidate: {no_mate_json!r}")
+        passed += 1
+
+        no_mate_candidate = assert_result_json("json_no_mate_candidate", NO_MATE_SFEN, ["--candidate-b"])
+        if no_mate_candidate["nominal"]["status"] != "UNKNOWN" or no_mate_candidate["nominal"]["reason"] != "out_of_scope":
+            raise AssertionError(f"[json_no_mate_candidate] incorrect scope: {no_mate_candidate!r}")
+        passed += 1
+
+        interrupted_json = assert_result_json("json_interrupted", NOMINAL_GAP_SFEN,
+                                               ["--nodes", "1", "--candidate-b"],
+                                               interrupted_baseline.returncode)
+        if interrupted_json["verdict"] == "UNKNOWN":
+            if interrupted_json["strict"]["status"] != "UNKNOWN":
+                raise AssertionError(f"[json_interrupted] unsupported strict claim: {interrupted_json!r}")
+            if interrupted_json["nominal"]["status"] != "UNKNOWN" or interrupted_json["nominal"]["lb"] is not None or interrupted_json["evidence"]:
+                raise AssertionError(f"[json_interrupted] unverified nominal claims: {interrupted_json!r}")
+        passed += 1
+
+        for cname, flags in [
+            ("json_unique_rejected", ["--unique"]),
+            ("json_eval_rejected", ["--eval"]),
+            ("json_export_cert_rejected", ["--export-cert", str(tmpdir / "json-cert.json")]),
+        ]:
+            proc = run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--json", *flags])
+            assert_case(cname, proc, 2, stderr_nonempty=True)
+            if proc.stdout or "cannot be combined" not in proc.stderr:
+                raise AssertionError(f"[{cname}] mixed output or unsupported mode: {proc.stdout!r} {proc.stderr!r}")
+            passed += 1
+        if (tmpdir / "json-cert.json").exists():
+            raise AssertionError("[json_export_cert_rejected] created a file in unsupported combined mode")
+
+        bad_json_sfen = run_cli(bin_path, ["--sfen", "invalid sfen string", "--json"])
+        assert_case("json_bad_sfen_diagnostics", bad_json_sfen, 1, stderr_nonempty=True)
+        if bad_json_sfen.stdout:
+            raise AssertionError("[json_bad_sfen_diagnostics] diagnostics written to stdout")
+        passed += 1
+
 
         # --- Abnormal cases (must fail closed with non-zero exit & non-empty stderr) ---
         abnormal_cases = [

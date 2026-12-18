@@ -288,21 +288,6 @@ bool eval_graph_values(
     return true;
 }
 
-WeightedGameGraph graph_from_cert(const ProofCertificate& cert) {
-    WeightedGameGraph g;
-    g.root = cert.dag.root;
-    g.nodes.reserve(cert.dag.nodes.size());
-    for (const auto& n : cert.dag.nodes) {
-        WeightedGameNode wn;
-        wn.id = n.id;
-        wn.kind = n.kind;
-        wn.path_dependent = n.path_dependent;
-        wn.edges = n.edges;
-        g.nodes.push_back(std::move(wn));
-    }
-    return g;
-}
-
 } // namespace
 
 MudaaiCandidateExtractionResult MudaaiCandidateExtractor::extract(
@@ -438,26 +423,6 @@ MudaaiCandidateExtractionResult MudaaiCandidateExtractor::extract(
     res.status = VerificationStatus::VALID;
     res.failure_kind = VerificationFailureKind::NONE;
     return res;
-}
-
-MudaaiCertificationResult MudaaiCertifier::certify(
-    const ProofCertificate& cert,
-    const MudaaiBudget& budget,
-    const VerifyBudget& verify_budget,
-    ProfileScope scope) {
-    MudaaiCertificationResult res;
-
-    auto cand_res = MudaaiCandidateExtractor::extract(cert, verify_budget, scope);
-    if (cand_res.status != VerificationStatus::VALID) {
-        res.status = cand_res.status;
-        res.failure_kind = cand_res.failure_kind;
-        res.message = cand_res.message;
-        res.degraded_safely = true;
-        return res;
-    }
-
-    WeightedGameGraph graph = graph_from_cert(cert);
-    return certify_graph(graph, cand_res.candidates, budget);
 }
 
 MudaaiCertificationResult MudaaiCertifier::certify_graph(

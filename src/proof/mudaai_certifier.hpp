@@ -93,15 +93,9 @@ struct WeightedGameGraph {
 
 class MudaaiCertifier {
 public:
-    // Certifies mudaai contractions on a verified ProofCertificate via sequential re-evaluation.
-    // Never certifies on heuristic-only signals; never deletes on unproven/budget-exceeded/aborted.
-    static MudaaiCertificationResult certify(
-        const ProofCertificate& cert,
-        const MudaaiBudget& budget = MudaaiBudget{},
-        const VerifyBudget& verify_budget = VerifyBudget{},
-        ProfileScope scope = ProfileScope::KAGERO_INTERNAL);
-
-    // Certifies mudaai contractions on an explicit acyclic WeightedGameGraph given candidate edges.
+    // Value-preserving contraction check on an explicit acyclic WeightedGameGraph given candidate edges.
+    // This is NOT the nominal-exclusion evaluator: use proof/nominal.hpp (Phase 3, candidate B) for that.
+    // The certificate-level `certify` entry was removed in Phase 3-4.
     static MudaaiCertificationResult certify_graph(
         const WeightedGameGraph& graph,
         const std::vector<MudaaiCandidate>& candidates,

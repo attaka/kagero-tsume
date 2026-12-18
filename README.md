@@ -1,6 +1,6 @@
 # Kagero-Tsume (陽炎詰)
 
-ゼロ依存・単一ファイル C++20 詰将棋ソルバー（v0.6.3）。
+C++20 詰将棋ソルバー（v0.6.3）。探索エンジンと独立証明検証モジュールを備える。
 
 ## ビルド・実行
 ```bash
@@ -12,9 +12,11 @@ make
 
 ## テスト
 ```bash
-make test        # self-test + tests/test_phase2{a..f} + tests/test_cli_args.py
+make test        # self-test + Phase 2A〜2F + Phase 3A〜3B + CLI
+KAGERO_ORACLE_BIN=/path/to/oracle make test-oracle
 ```
-- phase2b / 2f のオラクル差分チェックは外部オラクル（`--list-moves` 対応）が必要。`KAGERO_ORACLE_BIN=<path> make test` で実行し、未設定ならスキップして `[TEST_SUMMARY] ... oracle=SKIPPED` と表示する。
+- ビルドには C++20 対応コンパイラと make、CLI テストには Python 3 が必要。
+- phase2b / 2f の外部比較には `--list-moves` および `--sfen ... --max-plies` の JSON 出力に対応する外部オラクルが必要。通常の `make test` では未設定時に外部比較だけをスキップし、`[TEST_SUMMARY] ... oracle=SKIPPED` と表示する。`make test-oracle` では外部比較を必須とし、未設定・実行不能・比較失敗はエラーとなる。
 - テストバイナリを直接実行した場合は従来どおり fail-closed（`KAGERO_ORACLE_BIN` 未設定で失敗）。スキップは `KAGERO_SKIP_ORACLE=1` を明示したときだけ。
 
 macOS (Apple Silicon) では `-mcpu=apple-m2 -flto=thin` を付けてビルドする。それ以外の環境ではアーキテクチャ指定なしでビルドし、`make ARCHFLAGS=-march=native` で上書きできる。

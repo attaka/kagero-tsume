@@ -140,7 +140,11 @@ def main() -> int:
         passed += 3
 
         if not args.skip_self_test:
-            assert_case("self_test", run_cli(bin_path, ["--self-test"], timeout=120), 0, "54/54")
+            proc = run_cli(bin_path, ["--self-test"], timeout=120)
+            assert_case("self_test", proc, 0)
+            import re
+            summary = re.search(r"^Summary: (\d+)/(\d+) passed\b", proc.stdout, re.MULTILINE)
+            if not summary or int(summary[1]) == 0 or summary[1] != summary[2]: raise AssertionError(f"[self_test] missing or incomplete summary: {proc.stdout!r}")
             passed += 1
 
         assert_case(

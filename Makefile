@@ -17,11 +17,11 @@ TARGET   := kagero_tsume
 SRC      := src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp src/proof/nominal.cpp
 PROFDATA := kagero.profdata
 
-.PHONY: all pgo test test-self test-phase2 test-phase3 test-cli bench clean
+.PHONY: all pgo test test-self test-phase2 test-phase3 test-cli test-oracle bench clean
 
 all: $(TARGET)
 
-$(TARGET): $(SRC)
+$(TARGET): $(SRC) $(wildcard src/*.hpp src/proof/*.hpp)
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $(SRC)
 
 pgo: $(SRC)
@@ -38,8 +38,9 @@ PHASE3      := a b
 PHASE3_BINS := $(addprefix build_test/test_phase3,$(PHASE3))
 TEST_CXXFLAGS ?= -O2 -std=c++20 -Wall -Wextra -Werror -pthread
 
-# `make test` runs every self-contained check. Oracle-dependent checks in phase2b/2f are
-# skipped unless KAGERO_ORACLE_BIN points at the external oracle binary.
+# `make test` runs all self-contained checks; external comparisons in phase2b/2f
+# are explicitly skipped only when KAGERO_ORACLE_BIN is unset or empty.
+# Use `make test-oracle` to require the external oracle and both comparisons.
 test: test-self test-phase2 test-phase3 test-cli
 
 test-self: $(TARGET)
@@ -64,6 +65,9 @@ build_test/test_phase3%: tests/test_phase3%.cpp tests/test_assert.hpp $(PROOF_OB
 
 test-phase2: $(PHASE2_BINS)
 	@set -e; for t in $(PHASE2_BINS); do echo "== $$t"; KAGERO_SKIP_ORACLE=1 ./$$t; done
+
+test-oracle: build_test/test_phase2b build_test/test_phase2f
+	@set -e; for t in $^; do echo "== $$t"; KAGERO_SKIP_ORACLE=0 ./$$t; done
 
 test-phase3: $(PHASE3_BINS)
 	@set -e; for t in $(PHASE3_BINS); do echo "== $$t"; ./$$t; done

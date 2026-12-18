@@ -209,6 +209,6 @@ VerifiedNominalView nominal_view_from_bundle(const NominalRequest& req, const No
                                               const BundleVerification& verified);
 VerifiedNominalView evaluate_nominal_for_cli(const std::string& root_sfen, Color attacker,
                                              const Ruleset& ruleset, const NominalBudget& budget,
-                                             bool eligible = true);
+                                             bool eligible = true, NominalBundle* output_bundle = nullptr);
 
 } // namespace kagero::proof::nominal

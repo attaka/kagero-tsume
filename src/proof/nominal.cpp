@@ -1631,7 +1631,7 @@ VerifiedNominalView nominal_view_from_bundle(const NominalRequest& req, const No
 
 VerifiedNominalView evaluate_nominal_for_cli(const std::string& root_sfen, Color attacker,
                                              const Ruleset& ruleset, const NominalBudget& budget,
-                                             bool eligible) {
+                                             bool eligible, NominalBundle* output_bundle) {
     if (!eligible) {
         VerifiedNominalView view;
         view.reason = Reason::OUT_OF_SCOPE;
@@ -1645,7 +1645,9 @@ VerifiedNominalView evaluate_nominal_for_cli(const std::string& root_sfen, Color
     // Strict proof is intentionally not supplied by the ordinary solver.
     const NominalResult raw = NominalEvaluator::evaluate(req);
     const BundleVerification checked = verify_bundle(raw.bundle, budget.verify);
-    return nominal_view_from_bundle(req, raw.bundle, checked);
+    auto view = nominal_view_from_bundle(req, raw.bundle, checked);
+    if (output_bundle && view.can_export_bundle) *output_bundle = raw.bundle;
+    return view;
 }
 
 } // namespace kagero::proof::nominal

@@ -10377,7 +10377,7 @@ inline void print_cli_usage(std::ostream& os) {
        << "  kagero_tsume --self-test\n"
        << "  kagero_tsume --bench\n"
        << "  kagero_tsume --verify-cert <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]\n"
-       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
+       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--export-bundle PATH] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
        << "  kagero_tsume --usi\n";
 }
 
@@ -10812,6 +10812,7 @@ int main(int argc, char** argv) {
         double nominal_ms = 3000.0;
         // KT-INSTANT-008: candidate-B CLI settings are parsed here but remain gated until 009/010.
         bool candidate_b = false;
+        std::string export_bundle_path;
         bool json_output = false;
         bool candidate_b_ms_explicit = false;
         uint64_t candidate_b_ms = 3000;
@@ -10832,6 +10833,12 @@ int main(int argc, char** argv) {
                 json_output = true;
             } else if (arg == "--candidate-b") {
                 candidate_b = true;
+            } else if (arg == "--export-bundle") {
+                if (i + 1 >= argc || std::string(argv[i + 1]).empty()) {
+                    std::cerr << "Error: missing path for --export-bundle\n";
+                    return 2;
+                }
+                export_bundle_path = argv[++i];
             } else if (arg == "--candidate-b-ms") {
                 if (i + 1 >= argc) {
                     std::cerr << "Error: missing value for --candidate-b-ms\n";
@@ -10994,6 +11001,10 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
+        if (!export_bundle_path.empty() && !candidate_b) {
+            std::cerr << "Error: --export-bundle requires --candidate-b\n";
+            return 2;
+        }
         if (candidate_b_ms_explicit && !candidate_b) {
             std::cerr << "Error: --candidate-b-ms requires --candidate-b\n";
             return 2;
@@ -11121,6 +11132,7 @@ int main(int argc, char** argv) {
             res.mudaai_reason = "nominal_disabled";
             res.mudaai_method = "disabled";
         }
+        proof::nominal::NominalBundle export_bundle;
         std::optional<proof::nominal::VerifiedNominalView> candidate_b_view;
         if (candidate_b) {
             if (res.verdict == Verdict::MATE && res.verified) {
@@ -11128,7 +11140,7 @@ int main(int argc, char** argv) {
                 budget.max_time_ms = static_cast<double>(candidate_b_ms);
                 candidate_b_view = proof::nominal::evaluate_nominal_for_cli(
                     sfen, pos.side == BLACK ? proof::Color::BLACK : proof::Color::WHITE,
-                    proof::Ruleset::core_v1(), budget);
+                    proof::Ruleset::core_v1(), budget, true, &export_bundle);
             } else {
                 proof::nominal::VerifiedNominalView view;
                 view.reason = proof::nominal::Reason::OUT_OF_SCOPE;
@@ -11143,6 +11155,42 @@ int main(int argc, char** argv) {
                     }
                 }
                 candidate_b_view = view;
+            }
+        }
+        if (!export_bundle_path.empty()) {
+            if (!candidate_b_view || !candidate_b_view->can_export_bundle) {
+                std::cerr << "Error: no verified bundle to export\n";
+                return 2;
+            }
+            std::string temporary = export_bundle_path + ".tmp.XXXXXX";
+            std::vector<char> name(temporary.begin(), temporary.end());
+            name.push_back('\0');
+            int fd = ::mkstemp(name.data());
+            if (fd < 0) {
+                std::cerr << "Error: cannot create temporary bundle\n";
+                return 2;
+            }
+            temporary = name.data();
+            const std::string data = proof::nominal::bundle_to_json(export_bundle);
+            size_t offset = 0;
+            while (offset < data.size()) {
+                const ssize_t written = ::write(fd, data.data() + offset, data.size() - offset);
+                if (written <= 0) break;
+                offset += static_cast<size_t>(written);
+            }
+            const bool closed = ::close(fd) == 0;
+            std::ifstream input(temporary, std::ios::binary);
+            std::string saved((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+            proof::nominal::NominalBundle parsed;
+            bool valid = offset == data.size() && closed && input.good() &&
+                proof::nominal::parse_bundle_json(saved, parsed).status == proof::VerificationStatus::VALID &&
+                !parsed.proofs.empty() &&
+                proof::nominal::verify_bundle(parsed).overall.status == proof::VerificationStatus::VALID;
+            input.close();
+            if (!valid || ::rename(temporary.c_str(), export_bundle_path.c_str()) != 0) {
+                ::unlink(temporary.c_str());
+                std::cerr << "Error: failed to verify or publish bundle\n";
+                return 2;
             }
         }
         auto print_candidate_b = [&]() {

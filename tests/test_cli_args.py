@@ -381,6 +381,42 @@ def main() -> int:
                 raise AssertionError(f"[{cname}] search ran before argument rejection: {proc.stdout!r}")
             passed += 1
 
+        bundle_path = tmpdir / "nominal-bundle.json"
+        exported = run_cli(bin_path, ["--sfen", CANDIDATE_B_PAIRS_SFEN, "--candidate-b",
+                                      "--export-bundle", str(bundle_path), "--json"])
+        assert_case("bundle_export_json", exported, 0)
+        json.loads(exported.stdout)
+        bundle = json.loads(bundle_path.read_text())
+        if not bundle.get("proofs"):
+            raise AssertionError("[bundle_export_json] exported bundle has no proofs")
+        passed += 1
+
+        bundle_path.write_text("preserve")
+        failed = run_cli(bin_path, ["--sfen", NO_MATE_SFEN, "--candidate-b",
+                                    "--export-bundle", str(bundle_path)])
+        assert_case("bundle_export_no_mate", failed, 2, stderr_nonempty=True)
+        if bundle_path.read_text() != "preserve":
+            raise AssertionError("[bundle_export_no_mate] existing file changed")
+        passed += 1
+
+        destination = tmpdir / "existing-bundle-dir"
+        destination.mkdir()
+        marker = destination / "keep.txt"
+        marker.write_text("preserve")
+        failed_publish = run_cli(bin_path, ["--sfen", CANDIDATE_B_PAIRS_SFEN, "--candidate-b",
+                                            "--export-bundle", str(destination)])
+        assert_case("bundle_export_publish_failure", failed_publish, 2, stderr_nonempty=True)
+        if marker.read_text() != "preserve":
+            raise AssertionError("[bundle_export_publish_failure] existing content changed")
+        if list(tmpdir.glob("existing-bundle-dir.tmp.*")):
+            raise AssertionError("[bundle_export_publish_failure] temporary file remains")
+        passed += 1
+
+        missing_enable = run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN,
+                                            "--export-bundle", str(bundle_path)])
+        assert_case("bundle_export_requires_candidate", missing_enable, 2, stderr_nonempty=True)
+        passed += 1
+
         # KT-INSTANT-010: explicit activation, stable order and independent convention.
         baseline = run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN])
         assert_case("candidate_b_disabled", baseline, 0)

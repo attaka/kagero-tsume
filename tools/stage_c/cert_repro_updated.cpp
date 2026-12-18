@@ -2,6 +2,7 @@
 #include "proof/extractor_lb.hpp"
 #include "proof/extractor_mate.hpp"
 #include "proof/mudaai_certifier.hpp"
+#include "proof/nominal.hpp"
 #include "proof/verifier.hpp"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <vector>
 
 using namespace kagero::proof;
+using namespace kagero::proof::nominal;
 
 static bool contains_move(const std::vector<rules::UsiMove>& moves, const char* move) {
     const auto parsed = rules::parse_usi_move(move);
@@ -233,15 +235,17 @@ int main() {
     KAGERO_TEST_REQUIRE(direct_ruleset.status == VerificationStatus::UNKNOWN);
     KAGERO_TEST_REQUIRE(!ProofStore::certificate_to_json(unk_cert).has_value());
 
-    // AGY-04: real-shogi mate value preservation under MudaaiCertifier
+    // AGY-04: independently verify the real-shogi strict mate upper bound.
     MateExtractionRequest unbounded;
     unbounded.initial_sfen = three_sfen;
     const auto mate = MateDagExtractor::extract(unbounded);
     KAGERO_TEST_REQUIRE(mate.status == ExtractionStatus::EXTRACTED && mate.cert.has_value());
-    const auto reduction = MudaaiCertifier::certify(*mate.cert);
-    KAGERO_TEST_REQUIRE(reduction.status == VerificationStatus::VALID &&
-                        reduction.original_root_value == 3 &&
-                        reduction.certified_root_value == 3);
+    NominalRequest req;
+    req.root_sfen = three_sfen;
+    req.strict_cert = *mate.cert;
+    const auto verified = verify_bundle(NominalEvaluator::evaluate(req).bundle);
+    KAGERO_TEST_REQUIRE(verified.overall.status == VerificationStatus::VALID &&
+                        verified.strict_ub == 3);
 
     std::cout << "cert_repro_updated: ALL PASSED\n";
     kagero_test::print_summary("cert_repro_updated");

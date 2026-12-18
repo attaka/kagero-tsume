@@ -300,6 +300,14 @@ void position_tests() {
         check(p.bundle.status != IntervalStatus::CERTIFIED && p.bundle.reason == Reason::NOMINAL_BUDGET_EXHAUSTED &&
                   verifies(p.bundle),
               "Budget_extractions_degrade_soundly", summary(p));
+        // §6.2 requires an explicit GAP or UNKNOWN, not merely any non-certified state.
+        NominalBudget empty_budget;
+        empty_budget.max_extractions = 0;
+        const NominalResult exhausted = evaluate(DROP_MUDAAI, empty_budget);
+        check((exhausted.bundle.status == IntervalStatus::GAP ||
+               exhausted.bundle.status == IntervalStatus::UNKNOWN) &&
+                  exhausted.bundle.reason == Reason::NOMINAL_BUDGET_EXHAUSTED && verifies(exhausted.bundle),
+              "Acceptance_budget_nominal_gap_or_unknown", summary(exhausted));
         std::atomic<bool> stop{true};
         NominalBudget sb;
         sb.external_stop = &stop;

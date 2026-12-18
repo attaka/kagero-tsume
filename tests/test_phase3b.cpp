@@ -319,6 +319,22 @@ void position_tests() {
           }) == VerificationStatus::INVALID, "Mutant_unknown_pair_dangling_proof");
     check(mutant(a.bundle, [](NominalBundle& m) { m.proofs.begin()->second += " "; }) == VerificationStatus::INVALID,
           "Mutant_proof_hash_mismatch");
+    check(mutant(a.bundle, [](NominalBundle& m) {
+              const std::string broken = "{}";
+              m.proofs[sha256_hex(broken)] = broken;
+          }) == VerificationStatus::INVALID, "Mutant_unused_hashed_broken_proof");
+    check(mutant(a.bundle, [](NominalBundle& m) {
+              for (auto& r : m.records) if (r.verdict == PairVerdict::YES) r.proofs.base_lb = m.strict_proof;
+          }) == VerificationStatus::INVALID, "Mutant_yes_unused_base_lb");
+    check(mutant(a.bundle, [](NominalBundle& m) {
+              for (auto& r : m.records) if (r.verdict == PairVerdict::YES) r.proofs.pair_ub = r.proofs.base_ub;
+          }) == VerificationStatus::INVALID, "Mutant_yes_unused_pair_ub");
+    check(mutant(b.bundle, [](NominalBundle& m) {
+              for (auto& r : m.records) if (r.verdict == PairVerdict::NO) r.proofs.after_capture = m.strict_proof;
+          }) == VerificationStatus::INVALID, "Mutant_no_unused_after_capture");
+    check(mutant(b.bundle, [](NominalBundle& m) {
+              for (auto& r : m.records) if (r.verdict == PairVerdict::NO) r.proofs.pair_lb = m.strict_proof;
+          }) == VerificationStatus::INVALID, "Mutant_no_unused_pair_lb");
     check(mutant(b.bundle, [](NominalBundle& m) {
               for (auto& r : m.records) {
                   if (r.verdict == PairVerdict::NO) {

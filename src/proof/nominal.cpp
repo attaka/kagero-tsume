@@ -1375,6 +1375,7 @@ private:
         };
         uint32_t u = 0;
         if (r.verdict == PairVerdict::YES) {
+            if (!r.proofs.pair_ub.empty() || r.proofs.base_lb) return bad("YES record has unused proof references");
             if (Check ck = cover(r.proofs.base_ub, p, ev, std::nullopt, u, msg); ck != Check::OK) return soft(ck);
             if (!r.proofs.after_capture.has_value()) return bad("YES needs after_capture");
             std::optional<rules::UsiMove> x;
@@ -1397,6 +1398,7 @@ private:
             if (!(r.v_base == Interval{u, u}) || !(r.v_pair == Interval{u, u})) return bad("YES values differ");
             return PairVerdict::YES;
         }
+        if (r.proofs.after_capture || r.proofs.pair_lb) return bad("NO record has unused proof references");
         // NO: V_e(P) <= u' and V_∅(P) >= u' + 1.
         uint32_t up = 0;
         if (Check ck = cover(r.proofs.pair_ub, p, ev, key_out, up, msg); ck != Check::OK) return soft(ck);
@@ -1533,6 +1535,9 @@ BundleVerification BundleChecker::run() {
         fail(Check::INVALID, "reason must be none exactly when CERTIFIED");
     }
 
+    if (worst_ == Check::OK && loaded_.size() != b_.proofs.size()) {
+        fail(Check::INVALID, "bundle contains unused proofs");
+    }
     if (worst_ == Check::OK) {
         out.overall = VerificationResult::make_valid();
     } else {

@@ -151,20 +151,33 @@ def main() -> int:
             if not summary or int(summary[1]) == 0 or summary[1] != summary[2]: raise AssertionError(f"[self_test] missing or incomplete summary: {proc.stdout!r}")
             passed += 1
 
-        assert_case(
-            "sfen_1ply_normal",
-            run_cli(bin_path, [
-                "--sfen", VALID_1PLY_SFEN,
-                "--shortest", "--eval", "--sakui-mode", "--sakui-max-pvs", "4",
-                "--surplus-policy", "allowed_note",
-                "--eval-nodes", "10000", "--no-nominal", "--no-staged-inter",
-                "--nominal-nodes", "1000", "--nominal-ms", "100",
-                "--nodes", "10000", "--max-depth", "20", "--time-ms", "1000",
-                "--threads", "1", "--tt-mb", "4",
-            ]),
-            0,
-            "Verdict : MATE",
-        )
+        one_ply = run_cli(bin_path, [
+            "--sfen", VALID_1PLY_SFEN,
+            "--shortest", "--eval", "--sakui-mode", "--sakui-max-pvs", "4",
+            "--surplus-policy", "allowed_note",
+            "--eval-nodes", "10000", "--no-nominal", "--no-staged-inter",
+            "--nominal-nodes", "1000", "--nominal-ms", "100",
+            "--nodes", "10000", "--max-depth", "20", "--time-ms", "1000",
+            "--threads", "1", "--tt-mb", "4",
+        ])
+        assert_case("sfen_1ply_normal", one_ply, 0, "Verdict : MATE")
+        assert_case("sfen_1ply_eval_complete", one_ply, 0, "unknown=0 complete=YES")
+
+        # Count each of the 35 alternate replies and the truncated tail once.
+        # The shorter fixture has three nominal alternate finishes and a truncated tail.
+        for name, sfen, pv_label, pv, unknown in (
+            ("eval_alternate_defences", "8k/6S2/5N3/6GN1/5R3/9/9/9/9 b - 1",
+             "PV (NoMudaai USI)", "4e1e P*1d 1e1d G*1c 1d1c+", 36),
+            ("eval_truncated_pv", CANDIDATE_B_PAIRS_SFEN,
+             "PV (NoMudaai USI)", "5c1c+", 4),
+            # G*1b is strict mate; four nominal alternative checks leave legal evasions.
+            ("eval_nominal_final_alternatives", "8k/6S2/4R4/6NN1/9/9/9/9/9 b G 1",
+             "PV (USI)", "G*1b", 4),
+        ):
+            proc = run_cli(bin_path, ["--sfen", sfen, "--shortest", "--no-nominal", "--eval"])
+            assert_case(name, proc, 0, f"{pv_label}: {pv}\n")
+            assert_case(name, proc, 0, f" unknown={unknown} complete=NO")
+        passed += 4
         assert_case(
             "sfen_surplus_defect",
             run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--surplus-policy", "defect", "--no-nominal"]),

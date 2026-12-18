@@ -3411,7 +3411,8 @@ public:
                         if (!mated) {
                             int mv = nom_eval.is_mate_modulo(cur, branch_max_nodes, BRANCH_MAX_MS);
                             if (mv == 1) mated = true;
-                            else if (mv < 0) eres.unknown_branches++;
+                            // A nominal mate can leave legal replies whose continuations were not evaluated.
+                            if (mv != 0) eres.unknown_branches++;
                         }
                         Hand alt_hand = cur.hand[BLACK];
                         int sur_r = hand_total(alt_hand);
@@ -3489,6 +3490,8 @@ public:
                     eres.unknown_branches++;
                     break;
                 }
+                // Length and futility checks leave each alternate continuation unaudited.
+                eres.unknown_branches += legal.size() - 1;
                 int l0 = 0;
                 // Pass 1: real defences (king moves & captures) under D_nominal
                 for (Move d : real) {
@@ -3507,11 +3510,7 @@ public:
                             l0 = std::max(l0, alt_plies);
                             eres.variable_len_defences++;
                             eres.findings.push_back({ply1, WHITE, d, alt_plies, rem, out2.surplus_count > 0, out2.surplus_count, "variable_length_defence"});
-                        } else {
-                            eres.unknown_branches++;
                         }
-                    } else {
-                        eres.unknown_branches++;
                     }
                     cur.undo_move(d);
                 }
@@ -3522,32 +3521,25 @@ public:
                 for (Move d : inters) {
                     if (d == main_m) continue;
                     int fut = nom_eval.check_interposition_futile(cur, d, std::max(l0, rem), fut_thr, prefix_path, branch_max_nodes, BRANCH_MAX_MS);
-                    if (fut == 1) continue;
-                    if (fut < 0) {
-                        eres.unknown_branches++;
-                        continue;
-                    }
+                    if (fut != 0) continue;
                     cur.do_move(d);
                     auto out = nom_eval.eval_attacker_bounded(cur, 1, rem - 1, prefix_path, branch_max_nodes, BRANCH_MAX_MS);
-                    if (out.status == NominalExclusionSolver::EvalStatus::MATED) {
-                        // Mates within <= rem plies (not variable-length)
-                    } else if (out.status == NominalExclusionSolver::EvalStatus::NO_MATE_IN_BOUND) {
+                    if (out.status == NominalExclusionSolver::EvalStatus::NO_MATE_IN_BOUND) {
                         auto out2 = nom_eval.eval_attacker_bounded(cur, rem + 1, rem + 23, prefix_path, branch_max_nodes, BRANCH_MAX_MS);
                         if (out2.status == NominalExclusionSolver::EvalStatus::MATED) {
                             int alt_plies = out2.plies + 1;
                             eres.variable_len_defences++;
                             eres.findings.push_back({ply1, WHITE, d, alt_plies, rem, out2.surplus_count > 0, out2.surplus_count, "variable_length_defence"});
-                        } else {
-                            eres.unknown_branches++;
                         }
-                    } else {
-                        eres.unknown_branches++;
                     }
                     cur.undo_move(d);
                 }
             }
 
             cur.do_move(main_m);
+            if (rem == 1 && (cur.side != WHITE || cur.has_any_evasion(WHITE))) {
+                eres.unknown_branches++;
+            }
         }
 
         eres.complete = (eres.unknown_branches == 0);

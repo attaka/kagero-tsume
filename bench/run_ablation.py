@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
-OPTS = ["tca", "mate1", "hysteresis", "portfolio", "staged-inter"]
+OPTS = ["tca", "mate1", "hysteresis", "portfolio", "hand-dom", "staged-inter"]
 RE_VERDICT = re.compile(r"^Verdict : (\S+)(?: \(verified=(\w+), plies=(\d+)(?:, shortest=(\w+))?\))?", re.M)
 RE_STATS = re.compile(r"nodes=(\d+) tt_hits=(\d+) .*?search_ms=([0-9.]+) verify_ms=([0-9.]+) time=([0-9.]+)ms")
 

@@ -15,7 +15,7 @@
 | # | 項目 | 現状 | 完了の定義 |
 |---|---|---|---|
 | 1 | ARM NEON 合法手生成 | 既存（`__ARM_NEON` 分岐あり） | NEON 有無の出力一致試験と速度比較（ARM 実機が要る） |
-| 2 | 証明駒・反証駒の最適化 | 既存（`proof_hand` / `disproof_hand` の優越判定） | 優越判定の切り替えと寄与の測定 |
+| 2 | 証明駒・反証駒の最適化 | **済**（`hand-dom`: 主 TT の優越判定による命中。無効なら同一の持駒のみ）。有界 TT（`bdom_`）側は未対応 | 有界 TT の優越判定の切り替えと寄与の測定 |
 | 3 | TT のメモリ・キャッシュ効率 | 既存（128B 整列クラスタ）。容量掃引は測定済み（§6）。キャッシュ効率は未測定 | クラスタ配置・容量ごとのヒット率と速度。TT が溢れる大きさの局面集合が要る |
 | 4 | df-pn+ の閾値制御 | **済**（`tca`・`hysteresis`） | アブレーションで寄与を記録 |
 | 5 | 合駒の段階的展開 | **済**（`staged-inter`） | 同上 |
@@ -29,14 +29,14 @@ mate-in-1 検出（`mate1`）は項目 4 の補助として切り替えを持つ
 
 ## 3. 意味論の不変条件（受入試験）
 最適化の有効・無効のどの組み合わせでも、同じ局面・同じ予算で次が一致する。
-1. Verdict（MATE / NO_MATE）、手数、`shortest`。予算切れ（UNKNOWN）は比較対象外。
+1. Verdict（MATE / NO_MATE）、手数、`shortest`。予算切れ（UNKNOWN、`reason=node_limit` など）は fail-closed の結果で、比較対象外。全最適化を無効にすると合成の 9 手局面が 10M ノードで UNKNOWN になる（実測）。
 2. `verified=NO` が 0 件。
 3. 出力した証明書が `--verify-cert` で VALID。
 
-試験: `tests/test_cli_args.py` の ablation 行列（4 局面 × 6 構成 × 1T/4T）と、`bench/run_ablation.py`（42 局面 × 7 構成 × 1T/4T）。
+試験: `tests/test_cli_args.py` の ablation 行列（4 局面 × 7 構成 × 1T/4T）と、`bench/run_ablation.py`（41 局面 × 8 構成 × 1T/4T）。
 
 ## 4. アブレーションの測り方
-- `--opt-off tca,mate1,hysteresis,portfolio,staged-inter` で個別またはまとめて無効化（未知の名前は終了コード 2）。既定はすべて有効。
+- `--opt-off tca,mate1,hysteresis,portfolio,hand-dom,staged-inter` で個別またはまとめて無効化（未知の名前は終了コード 2）。既定はすべて有効。
 - `bench/run_ablation.py` が `kagero.ablation.v1` JSON（実行ごとの Verdict・ノード数・時間、構成ごとの合計とノード比の幾何平均、判定不一致の一覧）を出す。判定不一致または `verified=NO` があれば終了コード 1。
 - 局面集合は自己試験表と合成局面（`bench/ablation_positions.txt`）。非公開の局面は使わない。
 

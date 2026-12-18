@@ -483,6 +483,28 @@ def main() -> int:
         passed += 1
 
 
+        # Exercise the same synthetic interposition position in both search
+        # modes and with different thread counts. Compare proof claims rather
+        # than PV order, which may legitimately depend on scheduling.
+        for shortest in (False, True):
+            for threads in (1, 4):
+                name = f"synthetic_matrix_shortest_{shortest}_threads_{threads}"
+                opts = ["--candidate-b", "--threads", str(threads)]
+                if shortest:
+                    opts.append("--shortest")
+                result = assert_result_json(name, CANDIDATE_B_PAIRS_SFEN, opts)
+                expected_strict = "CERTIFIED" if shortest else "UB_ONLY"
+                if (result["verdict"] != "MATE" or
+                    result["strict"]["status"] != expected_strict or
+                    result["strict"]["plies"] != 3 or
+                    result["nominal"]["status"] != "CERTIFIED" or
+                    (result["nominal"]["lb"], result["nominal"]["ub"]) != (2, 2) or
+                    result["nominal"]["pairs"] != {"yes": 14, "no": 0, "unknown": 0} or
+                    len(result["evidence"]) != 14 or
+                    any(rec["verdict"] != "YES" for rec in result["evidence"])):
+                    raise AssertionError(f"[{name}] inconsistent proof result: {result!r}")
+                passed += 1
+
         shortest_result = assert_result_json("json_candidate_shortest", VALID_1PLY_SFEN,
                                              ["--shortest", "--candidate-b", "--no-nominal"])
         if shortest_result["nominal"]["status"] != "CERTIFIED" or shortest_result["convention"]["status"] != "UNKNOWN":

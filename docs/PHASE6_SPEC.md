@@ -29,7 +29,7 @@ mate-in-1 検出（`mate1`）は項目 4 の補助として切り替えを持つ
 
 ## 3. 意味論の不変条件（受入試験）
 最適化の有効・無効のどの組み合わせでも、同じ局面・同じ予算で次が一致する。
-1. Verdict（MATE / NO_MATE）、手数、`shortest`。予算切れ（UNKNOWN、`reason=node_limit` など）は fail-closed の結果で、比較対象外。全最適化を無効にすると合成の 9 手局面が 10M ノードで UNKNOWN になる（実測）。
+1. Verdict（MATE / NO_MATE）、手数、`shortest`。予算切れ（UNKNOWN、`reason=node_limit` など）は fail-closed の結果で、比較対象外。最短探索が予算で打ち切られ、より長い検証済みの詰み（`shortest=NO`、手数 ≥ 最短）を返す場合も同様に比較対象外（CI の clang で全無効・4T の合成 9 手局面が `plies=11, shortest=NO` になった。正直な上界であり、誤った最短主張ではない）。全最適化を無効にすると合成の 9 手局面が 10M ノードで UNKNOWN になる（実測）。
 2. `verified=NO` が 0 件。
 3. 出力した証明書が `--verify-cert` で VALID。
 

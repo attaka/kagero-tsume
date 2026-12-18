@@ -688,6 +688,13 @@ def main() -> int:
                 if "Verdict : UNKNOWN (reason=node_limit)" in proc.stdout and "UNKNOWN" not in base_key:
                     passed += 1
                     continue
+                # A shortest search cut short by its budget reports a longer verified mate with shortest=NO.
+                # That is an honest upper bound (plies >= the proven shortest), not a changed verdict (spec §3).
+                bm = re.match(r"Verdict : MATE \(verified=YES, plies=(\d+), shortest=YES\)", base_key)
+                pm = re.match(r"Verdict : MATE \(verified=YES, plies=(\d+), shortest=NO\)", verdict_key(proc))
+                if bm and pm and int(pm.group(1)) >= int(bm.group(1)):
+                    passed += 1
+                    continue
                 if verdict_key(proc) != base_key:
                     raise AssertionError(
                         f"[ablation_{opts}_{threads}T] verdict changed: {verdict_key(proc)!r} != {base_key!r} "

@@ -182,6 +182,82 @@ ProofCertificate cert_of(const NominalBundle& b, const std::string& h) {
     return c;
 }
 
+void restricted_pair_lower_bound_test() {
+    NominalRequest req;
+    req.root_sfen = VALID_INTERPOSITION;
+    req.root_move = "5c1c+";
+    const auto valid = NominalEvaluator::evaluate(req).bundle;
+    const auto checked = verify_bundle(valid);
+    check(checked.overall.status == VerificationStatus::VALID &&
+              checked.status == IntervalStatus::CERTIFIED && checked.nominal == Interval{3, 3},
+          "Restricted_pair_lb_valid_nominal_3", checked.overall.message);
+
+    const PairRecord* original = find_record(valid, "P*1b", "1c1b");
+    KAGERO_TEST_REQUIRE(original && original->verdict == PairVerdict::NO);
+    NominalBundle forged = valid;
+    forged.proofs.clear();
+    forged.proofs.emplace(valid.strict_proof, valid.proofs.at(valid.strict_proof));
+    forged.records = {*original};
+    auto& record = forged.records.front();
+    const PriceSpec zero{PriceMode::ZERO_SET, {{record.parent_sfen, record.interposition, record.capture}}};
+    for (const auto& ref : record.proofs.base_ub) {
+        forged.proofs.emplace(ref.proof, valid.proofs.at(ref.proof));
+    }
+    record.verdict = PairVerdict::YES;
+    record.v_base = record.v_pair = Interval{2, 2};
+    record.proofs.pair_ub.clear();
+    record.proofs.base_lb.reset();
+
+    MateExtractionRequest mate;
+    mate.initial_sfen = record.parent_sfen;
+    mate.initial_history_moves = {record.interposition};
+    mate.root_move = record.capture;
+    const auto capture = MateDagExtractor::extract(mate);
+    KAGERO_TEST_REQUIRE(capture.cert.has_value());
+    replace_proof(forged, *capture.cert, record.proofs.after_capture.emplace());
+
+    LowerBoundExtractionRequest lower;
+    lower.initial_sfen = record.parent_sfen;
+    lower.initial_history_moves = {record.interposition};
+    lower.price = zero;
+    // The free capture beats this bound unless the proof excludes it.
+    lower.bound_plies = 0;
+    KAGERO_TEST_REQUIRE(!LowerBoundDagExtractor::extract(lower).cert.has_value());
+    lower.root_move = "2d1b+";
+    const auto restricted = LowerBoundDagExtractor::extract(lower);
+    KAGERO_TEST_REQUIRE(restricted.cert.has_value());
+    check(IndependentVerifier::verify(*restricted.cert).status == VerificationStatus::VALID,
+          "Restricted_pair_lb_valid_under_its_own_header");
+    replace_proof(forged, *restricted.cert, record.proofs.pair_lb.emplace());
+
+    mate.initial_sfen = req.root_sfen;
+    mate.initial_history_moves.clear();
+    mate.root_move = req.root_move;
+    mate.price = zero;
+    mate.budget.max_depth = 2;
+    const auto upper = MateDagExtractor::extract(mate);
+    KAGERO_TEST_REQUIRE(upper.cert.has_value());
+    replace_proof(forged, *upper.cert, forged.ub_proof.emplace());
+
+    lower.initial_sfen = req.root_sfen;
+    lower.initial_history_moves.clear();
+    lower.root_move = req.root_move;
+    lower.price = {PriceMode::ONE_SET, {}};
+    lower.bound_plies = 1;
+    const auto root_lower = LowerBoundDagExtractor::extract(lower);
+    KAGERO_TEST_REQUIRE(root_lower.cert.has_value());
+    replace_proof(forged, *root_lower.cert, forged.lb_proof.emplace());
+
+    forged.nominal = Interval{2, 2};
+    const auto rejected = verify_bundle(forged);
+    check(rejected.overall.status == VerificationStatus::INVALID &&
+              rejected.overall.message.find("pair lower-bound proof restricts root_move") != std::string::npos,
+          "Restricted_pair_lb_rejects_forged_nominal_2",
+          rejected.overall.status == VerificationStatus::VALID
+              ? "accepted " + ivs(rejected.nominal)
+              : rejected.overall.message);
+}
+
 void position_tests() {
     check(sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" &&
               sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -606,6 +682,7 @@ void integration_009_tests() {
 int main() {
     abstract_tests();
     position_tests();
+    restricted_pair_lower_bound_test();
     integration_009_tests();
     std::cout << "Phase 3-2: " << g_pass << " passed, " << g_fail << " failed\n";
     kagero_test::print_summary("phase3b", g_pass, g_fail);

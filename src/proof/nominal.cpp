@@ -1306,6 +1306,12 @@ private:
             msg = "pair proof has the wrong kind or history";
             return Check::INVALID;
         }
+        // A lower bound after the evasion must cover every attacker check.
+        // An upper bound only needs one mating first move.
+        if (lower && hd.root_move.has_value()) {
+            msg = "pair lower-bound proof restricts root_move";
+            return Check::INVALID;
+        }
         auto sres = parse_sfen_checked(hd.initial_sfen, hd.ruleset, hd.attacker, scope_, opp(hd.attacker));
         if (sres.status.status != VerificationStatus::VALID || !(sres.key == p)) {
             msg = "pair proof is not rooted at the parent position";

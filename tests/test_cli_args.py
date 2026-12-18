@@ -477,8 +477,16 @@ def main() -> int:
                 raise AssertionError(f"[{name}] stdout is not exactly one JSON object: {proc.stdout!r}") from exc
             if not isinstance(result, dict) or result.get("format") != "kagero.result.v1":
                 raise AssertionError(f"[{name}] unexpected format: {result!r}")
-            if set(result) != {"format", "verdict", "strict", "nominal", "convention", "sakui", "evidence"}:
+            if set(result) != {"format", "verdict", "strict", "nominal", "convention", "sakui", "evidence", "stats"}:
                 raise AssertionError(f"[{name}] unexpected JSON keys: {result!r}")
+            stats = result["stats"]
+            for key in ("nodes", "tt_hits", "mate1_hits", "mudaai_skips", "tca_bumps", "loop_cuts", "inter_nodes",
+                        "search_ms", "verify_ms", "elapsed_ms", "nps", "peak_rss_kb", "threads", "tt_mb",
+                        "node_limit", "time_limit_ms"):
+                if not isinstance(stats.get(key), (int, float)) or isinstance(stats.get(key), bool) or stats[key] < (-1 if key == "peak_rss_kb" else 0):
+                    raise AssertionError(f"[{name}] bad stats.{key}: {stats!r}")
+            if stats["threads"] < 1 or stats["tt_mb"] < 1:
+                raise AssertionError(f"[{name}] bad run settings in stats: {stats!r}")
             if result["verdict"] not in {"MATE", "NO_MATE", "UNKNOWN"}:
                 raise AssertionError(f"[{name}] unknown verdict: {result!r}")
             for field in ("strict", "nominal", "convention", "sakui"):

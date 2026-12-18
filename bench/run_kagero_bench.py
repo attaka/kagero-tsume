@@ -2,7 +2,6 @@
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -10,91 +9,45 @@ import time
 BIN = "/tmp/kagero-bench/kagero_tsume"
 MANIFEST = "/tmp/kagero-bench/rt_bench_manifest.json"
 
-RE_VERDICT_MATE = re.compile(r"Verdict\s*:\s*MATE\s*\(verified=(YES|NO),\s*plies=(\d+)(?:,\s*shortest=(?:YES|NO))?\)")
-RE_VERDICT_OTHER = re.compile(r"Verdict\s*:\s*(NO_MATE|UNKNOWN)")
-RE_PV_USI = re.compile(r"PV \(USI\):\s*(.*)")
-RE_STATS = re.compile(
-    r"nodes=(\d+)\s+tt_hits=(\d+)\s+mate1_hits=(\d+)\s+mudaai_skips=(\d+)\s+tca_bumps=(\d+)\s+loop_cuts=(\d+)\s+time=([0-9.]+)ms"
-)
-RE_MAC_RSS = re.compile(r"^\s*(\d+)\s+maximum resident set size", re.MULTILINE)
-
-
 def run_one(sfen: str, timeout_s: float, shortest: bool, max_nodes: int) -> dict:
-    cmd = ["/usr/bin/time", "-l", BIN, "--sfen", sfen, "--nodes", str(max_nodes)]
+    """Run one position with --json and read the structured result (no stdout regex)."""
+    cmd = [BIN, "--sfen", sfen, "--nodes", str(max_nodes), "--json"]
     if shortest:
         cmd.append("--shortest")
     t0 = time.perf_counter()
-    try:
-        p = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-        )
-        wall_ms = (time.perf_counter() - t0) * 1000.0
-        out = p.stdout
-        err = p.stderr
-        rc = p.returncode
-        timed_out = False
-    except subprocess.TimeoutExpired as e:
-        wall_ms = (time.perf_counter() - t0) * 1000.0
-        out = (e.stdout or b"").decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        err = (e.stderr or b"").decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
-        rc = -9
-        timed_out = True
-
     res = {
-        "verdict": "TIMEOUT" if timed_out else "ERROR",
-        "verified": None,
-        "plies": None,
-        "pv_usi": None,
-        "nodes": None,
-        "tt_hits": None,
-        "mate1_hits": None,
-        "mudaai_skips": None,
-        "tca_bumps": None,
-        "loop_cuts": None,
-        "solver_ms": None,
-        "wall_ms": round(wall_ms, 2),
-        "nps": None,
-        "peak_rss_kb": None,
-        "rc": rc,
+        "verdict": "ERROR", "verified": None, "plies": None, "pv_usi": None,
+        "nodes": None, "tt_hits": None, "mate1_hits": None, "mudaai_skips": None,
+        "tca_bumps": None, "loop_cuts": None, "solver_ms": None, "wall_ms": None,
+        "nps": None, "peak_rss_kb": None, "rc": None,
     }
-
-    m_rss = RE_MAC_RSS.search(err)
-    if m_rss:
-        # macOS getrusage ru_maxrss is in bytes
-        res["peak_rss_kb"] = int(m_rss.group(1)) // 1024
-
-    if timed_out:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        res["verdict"] = "TIMEOUT"
+        res["wall_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        res["rc"] = -9
         return res
-
-    m_mate = RE_VERDICT_MATE.search(out)
-    if m_mate:
-        res["verdict"] = "MATE"
-        res["verified"] = (m_mate.group(1) == "YES")
-        res["plies"] = int(m_mate.group(2))
-    else:
-        m_oth = RE_VERDICT_OTHER.search(out)
-        if m_oth:
-            res["verdict"] = m_oth.group(1)
-
-    m_pv = RE_PV_USI.search(out)
-    if m_pv:
-        res["pv_usi"] = m_pv.group(1).strip()
-
-    m_st = RE_STATS.search(out)
-    if m_st:
-        res["nodes"] = int(m_st.group(1))
-        res["tt_hits"] = int(m_st.group(2))
-        res["mate1_hits"] = int(m_st.group(3))
-        res["mudaai_skips"] = int(m_st.group(4))
-        res["tca_bumps"] = int(m_st.group(5))
-        res["loop_cuts"] = int(m_st.group(6))
-        res["solver_ms"] = float(m_st.group(7))
-        if res["solver_ms"] > 0:
-            res["nps"] = int(res["nodes"] / (res["solver_ms"] / 1000.0))
-
+    res["wall_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+    res["rc"] = p.returncode
+    try:
+        d = json.loads(p.stdout)
+    except ValueError:
+        return res
+    if d.get("format") != "kagero.result.v1":
+        return res
+    res["verdict"] = d["verdict"]
+    strict = d["strict"]
+    # strict status UB_ONLY/CERTIFIED means the mate was verified (verified=YES); plies is the proven upper bound.
+    res["verified"] = strict["status"] in ("UB_ONLY", "CERTIFIED") if d["verdict"] == "MATE" else None
+    res["plies"] = strict["plies"] if d["verdict"] == "MATE" else None
+    res["pv_usi"] = " ".join(strict["pv_usi"]) if strict["pv_usi"] else None
+    st = d["stats"]
+    for k_out, k_in in (("nodes", "nodes"), ("tt_hits", "tt_hits"), ("mate1_hits", "mate1_hits"),
+                        ("mudaai_skips", "mudaai_skips"), ("tca_bumps", "tca_bumps"),
+                        ("loop_cuts", "loop_cuts"), ("solver_ms", "search_ms"),
+                        ("nps", "nps"), ("peak_rss_kb", "peak_rss_kb")):
+        res[k_out] = st[k_in]
     return res
 
 

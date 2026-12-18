@@ -36,6 +36,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -10655,10 +10656,29 @@ inline bool parse_cli_double(const char* s, double& out, double min_val) {
 }
 
 // KT-INSTANT-011: one proof-aware JSON result; no text output on the --json path.
+// Run settings echoed in `stats` (Phase 5): the budget contract and the consumption it was measured against.
+struct ResultRunInfo {
+    int threads = 1;
+    size_t tt_mb = 0;
+    uint64_t node_limit = 0;
+    double time_limit_ms = 0.0;
+};
+
+// Peak resident set size of this process in KB (getrusage; Linux reports KB, macOS bytes). -1 if unavailable.
+inline long peak_rss_kb() {
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) != 0) return -1;
+#ifdef __APPLE__
+    return static_cast<long>(ru.ru_maxrss / 1024);
+#else
+    return static_cast<long>(ru.ru_maxrss);
+#endif
+}
+
 inline std::string result_v1_json(
     const kagero::SolveResult& res,
     const std::optional<kagero::proof::nominal::VerifiedNominalView>& candidate,
-    bool sakui_mode, bool convention_enabled) {
+    bool sakui_mode, bool convention_enabled, const ResultRunInfo& run = ResultRunInfo{}) {
     using namespace kagero;
     namespace n = kagero::proof::nominal;
     auto quote = [](const std::string& s) { return "\"" + cli_json_escape(s) + "\""; };
@@ -10761,7 +10781,29 @@ inline std::string result_v1_json(
            << ",\"verdict\":" << quote(n::to_string(e.verdict))
            << ",\"reason\":" << quote(n::to_string(e.reason)) << "}";
     }
-    os << "]}";
+    os << "]";
+    {
+        const auto& st = res.stats;
+        const double nps = st.search_ms > 0.0 ? st.nodes / (st.search_ms / 1000.0) : 0.0;
+        os << ",\"stats\":{\"nodes\":" << st.nodes
+           << ",\"tt_hits\":" << st.tt_hits
+           << ",\"mate1_hits\":" << st.mate1_hits
+           << ",\"mudaai_skips\":" << st.mudaai_skips
+           << ",\"tca_bumps\":" << st.tca_bumps
+           << ",\"loop_cuts\":" << st.loop_cuts
+           << ",\"inter_nodes\":" << st.staged_inter_nodes
+           << ",\"search_ms\":" << std::fixed << std::setprecision(3) << st.search_ms
+           << ",\"verify_ms\":" << st.verify_ms
+           << ",\"elapsed_ms\":" << st.elapsed_ms
+           << ",\"nps\":" << std::setprecision(0) << nps
+           << std::defaultfloat
+           << ",\"peak_rss_kb\":" << peak_rss_kb()
+           << ",\"threads\":" << run.threads
+           << ",\"tt_mb\":" << run.tt_mb
+           << ",\"node_limit\":" << run.node_limit
+           << ",\"time_limit_ms\":" << run.time_limit_ms << "}";
+    }
+    os << "}";
     return os.str();
 }
 
@@ -11270,7 +11312,12 @@ int main(int argc, char** argv) {
                       << " reason=" << proof::nominal::to_string(v.reason) << "\n";
         };
         if (json_output) {
-            std::cout << result_v1_json(res, candidate_b_view, sakui_mode, find_nominal) << "\n";
+            ResultRunInfo run_info;
+            run_info.threads = threads;
+            run_info.tt_mb = tt_mb;
+            run_info.node_limit = max_nodes;
+            run_info.time_limit_ms = max_time_ms;
+            std::cout << result_v1_json(res, candidate_b_view, sakui_mode, find_nominal, run_info) << "\n";
             return 0;
         }
         if (res.verdict == Verdict::MATE) {

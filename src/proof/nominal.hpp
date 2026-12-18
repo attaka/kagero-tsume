@@ -139,6 +139,9 @@ struct PairRecord {
 struct NominalBundle {
     std::string root_sfen;
     Color attacker = Color::BLACK;
+    // Phase 4: the root attacker node is restricted to this first move (USI); every value is then
+    // "after root_move". Absent = unrestricted (the JSON omits the field).
+    std::optional<std::string> root_move;
     std::string strict_proof;               // unit mate cert at the root (empty history)
     std::optional<uint32_t> strict_ub;
     std::optional<std::string> ub_proof;    // ZERO_SET(Yes pairs) mate cert at the root
@@ -157,6 +160,9 @@ struct NominalRequest {
     Ruleset ruleset = Ruleset::core_v1();
     std::string root_sfen;
     Color attacker = Color::BLACK;
+    // Phase 4 (PHASE4_SPEC.md §9.2): restrict the root attacker node to this first move (USI). It
+    // must be a legal check at the root; otherwise the result is UNKNOWN (out_of_scope).
+    std::optional<std::string> root_move;
     std::optional<ProofCertificate> strict_cert; // unit mate cert at the root; extracted when absent
     HintProvider hint_fn{};                      // optional attacker move ordering
     NominalBudget budget{};

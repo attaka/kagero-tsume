@@ -357,6 +357,28 @@ PricePair price_pair(const pricing::PairKey& k) {
     return PricePair{sfen_of(k.parent), rules::format_usi_move(k.interposition), rules::format_usi_move(k.capture)};
 }
 
+// `m` is a legal check of the attacker at the root position.
+bool legal_root_check(const std::string& sfen, Color attacker, const Ruleset& ruleset, const std::string& m,
+                      ProfileScope scope) {
+    auto mv = rules::parse_usi_move(m);
+    auto pr = parse_sfen_checked(sfen, ruleset, attacker, scope, attacker);
+    if (!mv || pr.status.status != VerificationStatus::VALID) return false;
+    auto checks = rules::generate_legal_checks(pr.key, ruleset);
+    return std::find(checks.begin(), checks.end(), *mv) != checks.end();
+}
+
+// A mate certificate whose root attacker node plays exactly `m` (and whose header restriction, if
+// any, is `m`): its upper bound is a bound on the value after `m`.
+bool mate_root_plays(const ProofCertificate& c, const std::string& m) {
+    auto mv = rules::parse_usi_move(m);
+    if (!mv || (c.header.root_move.has_value() && rules::parse_usi_move(*c.header.root_move) != mv)) return false;
+    for (const auto& n : c.dag.nodes) {
+        if (n.id != c.dag.root) continue;
+        return n.kind == DagNodeKind::ATTACK_OR && n.edges.size() == 1 && rules::parse_usi_move(n.edges[0].move) == mv;
+    }
+    return false;
+}
+
 class Evaluator {
 public:
     explicit Evaluator(const NominalRequest& req) : req_(req), t0_(Clock::now()) {}
@@ -468,8 +490,14 @@ private:
     }
 
     std::optional<Found> lower_bound(const std::string& sfen, const std::vector<std::string>& hist,
-                                     const PriceSpec& price, uint32_t bound, Reason& why) {
+                                     const std::optional<std::string>& root_move, const PriceSpec& price,
+                                     uint32_t bound, Reason& why) {
         why = Reason::NONE;
+        if (root_move.has_value() && price.mode == PriceMode::NONE) {
+            // A restricted root is only expressible in kagero.cert.v2: never drop the restriction.
+            why = Reason::OUT_OF_SCOPE;
+            return std::nullopt;
+        }
         if (auto r = out_of_budget()) {
             why = *r;
             return std::nullopt;
@@ -483,6 +511,7 @@ private:
         lr.bound_plies = bound;
         lr.budget = call_budget(std::nullopt);
         lr.price = price;
+        lr.root_move = root_move;
         auto res = LowerBoundDagExtractor::extract(lr);
         if (res.status == ExtractionStatus::BUDGET_EXHAUSTED) {
             why = reason_of(res.failure_kind);
@@ -674,7 +703,7 @@ void Evaluator::classify(const pricing::PairKey& k) {
     if (other_dominates || v >= A) {
         // Predicted YES: V_e(P) >= u via the branch whose V_e value stays u - 1.
         const size_t xi = other_dominates ? bx : ai;
-        auto lb = lower_bound(sfen, {rules::format_usi_move(b.ev[xi])}, e_price, u - 2u, why);
+        auto lb = lower_bound(sfen, {rules::format_usi_move(b.ev[xi])}, std::nullopt, e_price, u - 2u, why);
         if (!lb.has_value()) {
             set_unknown(rec(), why);
             return;
@@ -712,7 +741,7 @@ void Evaluator::classify(const pricing::PairKey& k) {
         set_unknown(rec(), Reason::NOMINAL_BUDGET_EXHAUSTED);
         return;
     }
-    auto lb = lower_bound(sfen, {a_usi}, PriceSpec{}, up - 1u, why);
+    auto lb = lower_bound(sfen, {a_usi}, std::nullopt, PriceSpec{}, up - 1u, why);
     if (!lb.has_value()) {
         set_unknown(rec(), why);
         return;
@@ -734,13 +763,25 @@ NominalResult Evaluator::run() {
     NominalResult out;
     bundle_.root_sfen = req_.root_sfen;
     bundle_.attacker = req_.attacker;
+    bundle_.root_move = req_.root_move;
+    const std::optional<std::string>& rm = req_.root_move;
+
+    // 0. A root move restriction must be a legal check at the root; otherwise nothing is claimed.
+    if (rm.has_value() &&
+        !legal_root_check(req_.root_sfen, req_.attacker, req_.ruleset, *rm, ProfileScope::KAGERO_INTERNAL)) {
+        bundle_.status = IntervalStatus::UNKNOWN;
+        bundle_.reason = Reason::OUT_OF_SCOPE;
+        out.bundle = std::move(bundle_);
+        return out;
+    }
 
     // 1. Strict certificate at the root.
     std::optional<Found> strict;
     if (req_.strict_cert.has_value() &&
         req_.strict_cert->header.initial_sfen == req_.root_sfen &&
         req_.strict_cert->header.attacker == req_.attacker &&
-        same_ruleset(req_.strict_cert->header.ruleset, req_.ruleset)) {
+        same_ruleset(req_.strict_cert->header.ruleset, req_.ruleset) &&
+        (!rm.has_value() || mate_root_plays(*req_.strict_cert, *rm))) {
         auto vr = IndependentVerifier::verify(*req_.strict_cert, req_.budget.verify);
         if (vr.status == VerificationStatus::VALID &&
             req_.strict_cert->header.certificate_kind == CertificateKind::MATE &&
@@ -752,7 +793,7 @@ NominalResult Evaluator::run() {
         }
     } else {
         Reason why = Reason::NONE;
-        strict = mate_id(req_.root_sfen, {}, std::nullopt, PriceSpec{}, 1, req_.budget.max_value, 2, why);
+        strict = mate_id(req_.root_sfen, {}, rm, PriceSpec{}, 1, req_.budget.max_value, 2, why);
         if (!strict.has_value()) note(why == Reason::NONE ? Reason::NOMINAL_BUDGET_EXHAUSTED : why);
     }
     if (!strict.has_value()) {
@@ -777,7 +818,7 @@ NominalResult Evaluator::run() {
             // Descend: each success bounds V_Y by its value; a plain failure proves minimality.
             while (ub_best->value > 0) {
                 Reason why = Reason::NONE;
-                auto f = mate_at(req_.root_sfen, {}, std::nullopt, yes_price, ub_best->value - 1u, why);
+                auto f = mate_at(req_.root_sfen, {}, rm, yes_price, ub_best->value - 1u, why);
                 if (!f.has_value()) {
                     note(why);
                     break;
@@ -790,7 +831,7 @@ NominalResult Evaluator::run() {
             const PriceSpec no_price{PriceMode::ONE_SET, pairs_with(PairVerdict::NO)};
             for (uint32_t t = ub_best->value; t >= 1; --t) {
                 Reason why = Reason::NONE;
-                auto f = lower_bound(req_.root_sfen, {}, no_price, t - 1u, why);
+                auto f = lower_bound(req_.root_sfen, {}, rm, no_price, t - 1u, why);
                 if (f.has_value()) {
                     lb_best = std::move(f);
                     break;
@@ -808,8 +849,10 @@ NominalResult Evaluator::run() {
         if (round == 0 && strict->value >= 1) {
             // The unit lower-bound DAG holds the defender's refutation of every attacker try; the
             // pairs met there are the ones a priced lower bound needs classified.
+            // With a root move the unit price is written as an empty zero_set (kagero.cert.v2).
             Reason why = Reason::NONE;
-            auto unit_lb = lower_bound(req_.root_sfen, {}, PriceSpec{}, strict->value - 1u, why);
+            auto unit_lb = lower_bound(req_.root_sfen, {}, rm, rm.has_value() ? zero_set({}) : PriceSpec{},
+                                       strict->value - 1u, why);
             note(why);
             if (unit_lb.has_value()) added += classify_new(pairs_in(unit_lb->cert));
         }
@@ -913,6 +956,7 @@ std::string bundle_to_json(const NominalBundle& b) {
     s += "\"format_version\":" + jstr(BUNDLE_FORMAT_V1) + ",\n";
     s += "\"root_sfen\":" + jstr(b.root_sfen) + ",\n";
     s += "\"attacker\":" + jstr(b.attacker == Color::BLACK ? "black" : "white") + ",\n";
+    if (b.root_move.has_value()) s += "\"root_move\":" + jstr(*b.root_move) + ",\n";
     s += "\"strict\":{\"proof\":" + jstr(b.strict_proof) + ",\"ub\":" + jopt(b.strict_ub) + "},\n";
     s += "\"nominal\":{\"status\":" + jstr(to_string(b.status)) + ",\"lb\":" + jopt(b.nominal.lb) +
          ",\"ub\":" + jopt(b.nominal.ub) + ",\"reason\":" + jstr(to_string(b.reason)) +
@@ -1070,13 +1114,19 @@ VerificationResult parse_bundle_json(const std::string& text, NominalBundle& out
         return VerificationResult::make_failure(VerificationFailureKind::UNSUPPORTED_FORMAT_VERSION,
                                                 "unsupported bundle format_version");
     }
-    if (!rd.fields_only(*o, {"format_version", "root_sfen", "attacker", "strict", "nominal", "records", "proofs"})) {
+    if (!rd.fields_only(*o, {"format_version", "root_sfen", "attacker", "root_move", "strict", "nominal", "records",
+                             "proofs"})) {
         return bad();
     }
     std::string atk;
     if (!rd.str(find_field(*o, "root_sfen"), "root_sfen", out.root_sfen) ||
         !rd.str(find_field(*o, "attacker"), "attacker", atk)) {
         return bad();
+    }
+    if (const JsonValue* rmv = find_field(*o, "root_move")) {
+        std::string rm;
+        if (!rd.str(rmv, "root_move", rm)) return bad();
+        out.root_move = std::move(rm);
     }
     if (atk != "black" && atk != "white") {
         rd.err = "attacker must be black or white";
@@ -1449,6 +1499,15 @@ private:
             fail(Check::INVALID, "nominal bound proof has the wrong kind, root or price mode");
             return std::nullopt;
         }
+        // Root move restriction: a lower bound carries it in its header (the verifier then checks
+        // the single root edge); an upper bound plays it as its single root edge.
+        const bool root_ok = lower ? hd.root_move == b_.root_move
+                                   : (b_.root_move.has_value() ? mate_root_plays(l.cert, *b_.root_move)
+                                                               : !hd.root_move.has_value());
+        if (!root_ok) {
+            fail(Check::INVALID, "nominal bound proof does not match the bundle root_move");
+            return std::nullopt;
+        }
         for (const auto& pp : hd.price.pairs) {
             auto s = parse_sfen_checked(pp.parent_sfen, ruleset_, b_.attacker, scope_, opp(b_.attacker));
             if (s.status.status != VerificationStatus::VALID) {
@@ -1492,6 +1551,8 @@ BundleVerification BundleChecker::run() {
             if (hd.certificate_kind != CertificateKind::MATE || !hd.initial_history_moves.empty() ||
                 hd.price.mode != PriceMode::NONE || hd.initial_sfen != b_.root_sfen || hd.attacker != b_.attacker) {
                 fail(Check::INVALID, "strict proof must be an unpriced mate cert at the root");
+            } else if (b_.root_move.has_value() && !mate_root_plays(l.cert, *b_.root_move)) {
+                fail(Check::INVALID, "strict proof does not play the bundle root_move");
             } else {
                 ruleset_ = hd.ruleset;
                 have_ruleset_ = true;
@@ -1595,7 +1656,7 @@ VerifiedNominalView nominal_view_from_bundle(const NominalRequest& req, const No
                                               const BundleVerification& checked) {
     VerifiedNominalView view;
     view.reason = Reason::VERIFICATION_FAILED;
-    if (bundle.root_sfen != req.root_sfen || bundle.attacker != req.attacker ||
+    if (bundle.root_sfen != req.root_sfen || bundle.attacker != req.attacker || bundle.root_move != req.root_move ||
         checked.overall.status != VerificationStatus::VALID) {
         if (checked.overall.status != VerificationStatus::VALID)
             view.reason = verification_view_reason(checked);

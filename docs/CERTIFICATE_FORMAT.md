@@ -172,6 +172,7 @@ D_nominal の区間と対ごとの判定を、参照する全証明とともに 
 |---|---|
 | `format_version` | `"kagero.bundle.v1"`（それ以外は `UNKNOWN(UNSUPPORTED_FORMAT_VERSION)`） |
 | `root_sfen`, `attacker` | 根（空履歴、契約A） |
+| `root_move` | USI 文字列（任意、Phase 4-2a）。根の攻方の第 1 手をこの 1 手に制限し、`strict`・`nominal` の値はすべて「根で `root_move` を指した後」の値になる。無いときはフィールド自体を書かない（従来の束と同一の JSON） |
 | `strict` | `{proof, ub}`: 根の単位価格の詰み証明と、その値 |
 | `nominal` | `{status, lb, ub, reason, ub_proof, lb_proof}`: D_nominal の区間・状態・理由と、上界（`zero_set` = YES の対）・下界（`one_set` = NO の対）の証明 |
 | `records[]` | `{pair_id, parent_sfen, interposition, capture, v_base, v_pair, verdict, reason, proofs}`。区間は `[lb, ub]`（未証明は `null`） |
@@ -195,6 +196,8 @@ NoMate による NO（`PHASE3_SPEC.md` §3.2 の 1・2 番目）は v1 では扱
 1. 全証明のハッシュを再計算し、証明書 JSON が正規形（パース後の再出力と一致）であることを確かめ、`IndependentVerifier` で検証する。規則・攻方は strict 証明と一致すること。
 2. 各レコード: P・a・c の合法性（a は合駒、c は a を取る合法な王手）、`pair_id`、7.2 の証明の根の形（初期局面 P、初期履歴 `[x]`、種別、価格）、応手の網羅（`base_ub` / `pair_ub` が P の合法応手と一致）、値の再計算と主張の一致。
 3. 局所網羅: 上界証明の `zero_set` の対はすべて YES のレコード、下界証明の `one_set` の対はすべて NO のレコードに一致すること。
+   - `root_move`（§6.1 と同じ制限）: `root_move` があれば、`strict` と上界証明は根の `ATTACK_OR` の辺が `root_move` の 1 本だけ（ヘッダに `root_move` を持つならそれも一致）、下界証明はヘッダの `root_move` が束の `root_move` と一致すること。`root_move` が無ければ根の証明のヘッダに `root_move` があってはならない。違反（削除・差し替え・追加）は `INVALID`。レコードの証明は根に依らないので制限を受けない。
+   - 評価器（`NominalRequest::root_move`）は、`root_move` が根の合法な王手でなければ何も主張しない束（`UNKNOWN`、`out_of_scope`）を返す。下界は価格付き（v2）でしか制限できないため、根の単位価格の下界は空の `zero_set` で求め、価格なしの下界に制限を付ける要求は `out_of_scope` で失敗させる（制限を黙って外さない）。
 4. 主張された区間・状態・理由（`CERTIFIED` のときだけ `none`）が再計算と一致すること。
 5. 結果: すべて一致すれば `VALID`。改ざん・証明の失敗・裏付けのない主張は `INVALID`、予算超過だけなら `UNKNOWN`。再計算した判定・区間は失敗した主張を `UNKNOWN` に落とした値で返す（昇格はしない）。
 6. strict 証明のないバンドルは、何も主張しない（区間・レコード・証明が空で `UNKNOWN`）場合に限り `VALID`。

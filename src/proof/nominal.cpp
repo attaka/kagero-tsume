@@ -1169,6 +1169,7 @@ private:
     struct Loaded {
         Check state = Check::INVALID;
         std::string msg;
+        VerificationFailureKind failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
         ProofCertificate cert;
         std::optional<VerificationResult> vr;
     };
@@ -1182,6 +1183,7 @@ private:
     Check worst_ = Check::OK;
     std::string first_msg_;
     VerificationFailureKind first_kind_ = VerificationFailureKind::NONE;
+    VerificationFailureKind last_load_kind_ = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
 
     void fail(Check c, const std::string& msg, VerificationFailureKind k = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN) {
         if (c == Check::OK) return;
@@ -1196,7 +1198,7 @@ private:
     const Loaded& load(const std::string& h) {
         auto [it, inserted] = loaded_.try_emplace(h);
         Loaded& l = it->second;
-        if (!inserted) return l;
+        if (!inserted) { last_load_kind_ = l.failure_kind; return l; }
         auto pit = b_.proofs.find(h);
         if (pit == b_.proofs.end()) {
             l.msg = "referenced proof missing: " + h;
@@ -1209,6 +1211,8 @@ private:
         auto pr = parse_certificate_json(pit->second, l.cert, scope_, budget_);
         if (pr.status != VerificationStatus::VALID) {
             l.state = (pr.status == VerificationStatus::UNKNOWN) ? Check::UNKNOWN : Check::INVALID;
+            l.failure_kind = pr.failure_kind;
+            last_load_kind_ = l.failure_kind;
             l.msg = "proof parse failed: " + pr.message;
             return l;
         }
@@ -1225,6 +1229,8 @@ private:
         l.vr = vr;
         if (vr.status != VerificationStatus::VALID) {
             l.state = (vr.status == VerificationStatus::UNKNOWN) ? Check::UNKNOWN : Check::INVALID;
+            l.failure_kind = vr.failure_kind;
+            last_load_kind_ = l.failure_kind;
             l.msg = std::string("proof verification failed: ") + to_string(vr.failure_kind) + " " + vr.message;
             return l;
         }
@@ -1374,7 +1380,7 @@ private:
         std::string msg;
         auto soft = [&](Check ck) {
             fail(ck, "record " + r.pair_id + ": " + msg,
-                 ck == Check::UNKNOWN ? VerificationFailureKind::VERIFY_NODE_LIMIT
+                 ck == Check::UNKNOWN ? last_load_kind_
                                       : VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
             return PairVerdict::UNKNOWN;
         };
@@ -1430,7 +1436,7 @@ private:
         const Loaded& l = load(*h);
         if (l.state != Check::OK) {
             fail(l.state, "nominal bound: " + l.msg,
-                 l.state == Check::UNKNOWN ? VerificationFailureKind::VERIFY_NODE_LIMIT
+                 l.state == Check::UNKNOWN ? l.failure_kind
                                            : VerificationFailureKind::MALFORMED_HEADER_OR_SFEN);
             return std::nullopt;
         }
@@ -1480,7 +1486,7 @@ BundleVerification BundleChecker::run() {
     {
         const Loaded& l = load(b_.strict_proof);
         if (l.state != Check::OK) {
-            fail(l.state, "strict: " + l.msg);
+            fail(l.state, "strict: " + l.msg, l.failure_kind);
         } else {
             const auto& hd = l.cert.header;
             if (hd.certificate_kind != CertificateKind::MATE || !hd.initial_history_moves.empty() ||
@@ -1495,7 +1501,7 @@ BundleVerification BundleChecker::run() {
     }
     if (!have_ruleset_) {
         out.overall = VerificationResult::make_failure(
-            worst_ == Check::UNKNOWN ? VerificationFailureKind::VERIFY_NODE_LIMIT : VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
+            worst_ == Check::UNKNOWN ? first_kind_ : VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
             first_msg_.empty() ? "strict proof missing" : first_msg_);
         if (worst_ == Check::UNKNOWN) out.overall.status = VerificationStatus::UNKNOWN;
         out.verdicts.assign(b_.records.size(), PairVerdict::UNKNOWN);
@@ -1547,7 +1553,7 @@ BundleVerification BundleChecker::run() {
         out.overall = VerificationResult::make_valid();
     } else {
         out.overall = VerificationResult::make_failure(
-            worst_ == Check::UNKNOWN ? VerificationFailureKind::VERIFY_NODE_LIMIT : first_kind_, first_msg_);
+            first_kind_, first_msg_);
         out.overall.status = (worst_ == Check::UNKNOWN) ? VerificationStatus::UNKNOWN : VerificationStatus::INVALID;
         if (worst_ == Check::INVALID && out.overall.failure_kind == VerificationFailureKind::VERIFY_NODE_LIMIT) {
             out.overall.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
@@ -1606,13 +1612,18 @@ VerifiedNominalView nominal_view_from_bundle(const NominalRequest& req, const No
         parse_certificate_json(it->second, cert).status != VerificationStatus::VALID ||
         !same_requested_ruleset(cert.header.ruleset, req.ruleset))
         return view;
-    view.nominal = checked.nominal;
-    view.status = checked.status;
+    const BundleVerification fresh = verify_bundle(bundle, req.budget.verify);
+    if (fresh.overall.status != VerificationStatus::VALID) {
+        view.reason = verification_view_reason(fresh);
+        return view;
+    }
+    view.nominal = fresh.nominal;
+    view.status = fresh.status;
     view.reason = bundle.reason;
-    view.strict_ub = checked.strict_ub;
-    view.pairs_yes = checked.yes;
-    view.pairs_no = checked.no;
-    view.pairs_unknown = checked.unknown;
+    view.strict_ub = fresh.strict_ub;
+    view.pairs_yes = fresh.yes;
+    view.pairs_no = fresh.no;
+    view.pairs_unknown = fresh.unknown;
     view.evidence = bundle.records;
     view.can_export_bundle = !bundle.proofs.empty();
     return view;

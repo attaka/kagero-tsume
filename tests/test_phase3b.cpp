@@ -504,6 +504,28 @@ void integration_009_tests() {
               "009_root_and_attacker_mismatch_hidden");
     }
     {
+        auto changed = raw.bundle;
+        changed.records.at(0).pair_id = "unverified";
+        const auto view = nominal_view_from_bundle(req, changed, verified);
+        check(view.status == IntervalStatus::UNKNOWN && view.evidence.empty() && !view.can_export_bundle,
+              "009_changed_bundle_cannot_use_old_verification");
+    }
+    {
+        VerifyBudget deadline;
+        deadline.force_deadline_expired = true;
+        const auto checked = verify_bundle(raw.bundle, deadline);
+        const auto view = nominal_view_from_bundle(req, raw.bundle, checked);
+        check(checked.overall.failure_kind == VerificationFailureKind::VERIFY_TIME_LIMIT &&
+              view.reason == Reason::TIME_LIMIT, "009_verification_deadline_reason");
+        std::atomic<bool> stop{true};
+        VerifyBudget stopped;
+        stopped.external_stop = &stop;
+        const auto stopped_checked = verify_bundle(raw.bundle, stopped);
+        const auto stopped_view = nominal_view_from_bundle(req, raw.bundle, stopped_checked);
+        check(stopped_checked.overall.failure_kind == VerificationFailureKind::VERIFY_EXTERNAL_STOP &&
+              stopped_view.reason == Reason::EXTERNAL_STOP, "009_verification_external_stop_reason");
+    }
+    {
         auto wrong_rules = req;
         wrong_rules.ruleset.king_mode = KingMode::DUAL_KING;
         const auto hidden = nominal_view_from_bundle(wrong_rules, raw.bundle, verified);

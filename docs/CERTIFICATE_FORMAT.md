@@ -140,7 +140,9 @@ v1 の全フィールドに加えて、ヘッダの `price` と各辺の `cost` 
 | `price.mode` | `"zero_set"` / `"one_set"` | `zero_set`: 列挙した対だけを 0 手（S = 列挙）。`one_set`: 列挙した対以外の全ての指定対を 0 手（S = 全指定対 − 列挙） |
 | `price.pairs[]` | `{parent_sfen, interposition, capture}` | 指定対 e = (P, a, c)。P は玉方手番で王手がかかった局面、a は P での合駒、c は P·a で a を取る合法な王手 |
 | `edges[].cost` | `0` / `1` | 辺の価格 |
+| `root_move` | USI 文字列（任意） | 根の攻方節点をこの 1 手だけに制限する（Phase 4、`PHASE4_SPEC.md` §9.1 (a)） |
 
+- `root_move` がある証明書の主張は「根の局面で攻方が `root_move` を指した後」に限る。検証器は、根が攻方手番の `ATTACK_OR` / `ATTACK_ALL` / `BOUND_EXHAUSTED` で、**根に入る辺が無く**、`root_move` が合法な王手であることを確認し、根の辺集合（`ATTACK_ALL` なら全王手の代わりに `root_move` 1 手）だけを検査する。v1 では禁止。制限は主張を弱めるだけで、根以外には及ばない。
 - `no_mate` は価格に依存しないため v2 では禁止（`MALFORMED_HEADER_OR_SFEN`）。
 - `value_upper_bound` の `bound_plies` は v2 では奇数制約を外す（0 手の捕獲で手数の偶奇が変わるため）。
 - 対の識別子は保存しない。検証器が辺の構造（親局面・直前の合駒・捕獲手）から再計算する。

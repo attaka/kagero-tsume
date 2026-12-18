@@ -759,6 +759,9 @@ std::optional<std::string> ProofStore::certificate_to_json(const ProofCertificat
     out += "  \"claim_scope\": " + json_escape(claim_scope_str(cert.header.claim_scope)) + ",\n";
     const bool is_v2 = (cert.header.format_version == CERT_FORMAT_V2);
     if (is_v2 != (cert.header.price.mode != PriceMode::NONE)) return std::nullopt;
+    if (is_v2 && cert.header.root_move.has_value()) {
+        out += "  \"root_move\": " + json_escape(*cert.header.root_move) + ",\n";
+    }
     if (is_v2) {
         out += "  \"price\": {\"mode\": ";
         out += json_escape(cert.header.price.mode == PriceMode::ZERO_SET ? "zero_set" : "one_set");

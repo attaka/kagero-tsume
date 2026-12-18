@@ -34,7 +34,7 @@ pgo: $(SRC)
 PROOF_SRC   := $(filter src/proof/%.cpp,$(SRC))
 PHASE2      := a b c d e f
 PHASE2_BINS := $(addprefix build_test/test_phase2,$(PHASE2))
-PHASE3      := a b
+PHASE3      := a b c
 PHASE3_BINS := $(addprefix build_test/test_phase3,$(PHASE3))
 TEST_CXXFLAGS ?= -O2 -std=c++20 -Wall -Wextra -Werror -pthread
 

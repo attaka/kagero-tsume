@@ -298,6 +298,9 @@ struct CertificateHeader {
     ClaimKind claim = ClaimKind::FORCED_MATE;
     ClaimScope claim_scope = ClaimScope::POSITIONAL_AND_HISTORY;
     PriceSpec price; // mode == NONE iff format_version == kagero.cert.v1
+    // kagero.cert.v2 only: restricts the root attacker node to this single first move (USI).
+    // Claim then reads "after root_move ...". The root node must have no incoming edges.
+    std::optional<std::string> root_move;
 };
 
 inline VerificationFailureKind check_ruleset_support(const Ruleset& r, ProfileScope scope) {

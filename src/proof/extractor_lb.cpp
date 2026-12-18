@@ -74,9 +74,17 @@ public:
     LowerBoundExtractionResult run() {
         LowerBoundExtractionResult res;
 
+        if (req_.root_move.has_value() && req_.price.mode == PriceMode::NONE) {
+            res.status = ExtractionStatus::FAILED;
+            res.failure_kind = VerificationFailureKind::MALFORMED_HEADER_OR_SFEN;
+            res.message = "root_move requires a priced (kagero.cert.v2) request";
+            return res;
+        }
+
         CertificateHeader hdr;
         hdr.format_version = (req_.price.mode == PriceMode::NONE) ? CERT_FORMAT_V1 : CERT_FORMAT_V2;
         hdr.price = req_.price;
+        hdr.root_move = req_.root_move;
         hdr.certificate_kind = CertificateKind::VALUE_LOWER_BOUND;
         hdr.ruleset = req_.ruleset;
         hdr.initial_sfen = req_.initial_sfen;
@@ -346,6 +354,14 @@ private:
 
         if (st.turn == req_.attacker) {
             auto checks = rules::generate_legal_checks(st, req_.ruleset);
+            if (depth == 0 && req_.root_move.has_value()) {
+                auto rm = rules::parse_usi_move(*req_.root_move);
+                if (!rm.has_value() || std::find(checks.begin(), checks.end(), *rm) == checks.end()) {
+                    return {false, false, VerificationFailureKind::ILLEGAL_MOVE,
+                            "root_move is not a legal check", 0, SatBound::zero(), false};
+                }
+                checks = {*rm};
+            }
             if (checks.empty()) {
                 NodeId id = alloc_node(DagNodeKind::NO_CHECKS, {}, false);
                 memo_.emplace(mkey, std::make_pair(id, NO_CHECKS_LB));
@@ -362,7 +378,7 @@ private:
                     }
                 }
                 NodeId id = alloc_node(DagNodeKind::BOUND_EXHAUSTED, {}, false);
-                memo_.emplace(mkey, std::make_pair(id, BOUND_EXHAUSTED_LB));
+                if (!(depth == 0 && req_.root_move.has_value())) memo_.emplace(mkey, std::make_pair(id, BOUND_EXHAUSTED_LB));
                 return {true, false, VerificationFailureKind::NONE, {}, id, BOUND_EXHAUSTED_LB, false};
             }
 
@@ -408,7 +424,7 @@ private:
             }
             add_res.bound = sat_min(add_res.bound, min_lb0);
             NodeId id = alloc_node(DagNodeKind::ATTACK_ALL, std::move(edges), any_pdep);
-            if (!any_pdep) {
+            if (!any_pdep && !(depth == 0 && req_.root_move.has_value())) {
                 memo_.emplace(mkey, std::make_pair(id, add_res.bound));
             }
             return {true, false, VerificationFailureKind::NONE, {}, id, add_res.bound, any_pdep};
@@ -525,6 +541,10 @@ private:
 bool headers_compatible(const CertificateHeader& a, const CertificateHeader& b, ProfileScope scope, std::string& err_msg) {
     if (a.format_version != b.format_version) {
         err_msg = "format_version mismatch";
+        return false;
+    }
+    if (a.root_move != b.root_move) {
+        err_msg = "root_move mismatch";
         return false;
     }
     if (!(a.price == b.price)) {

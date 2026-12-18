@@ -1299,6 +1299,37 @@ VerificationResult IndependentVerifier::verify(
     // Step 4e: Verify legal moves, terminals, and branch completeness for every reachable node
     const Color atk = cert.header.attacker;
     const Color def = opp(atk);
+
+    // Header root_move (v2): restricts the root attacker node to one first move. The root must be
+    // an attacker node with no incoming edge, so the restriction cannot leak to other contexts.
+    std::optional<rules::UsiMove> root_restrict;
+    if (cert.header.root_move.has_value()) {
+        root_restrict = rules::parse_usi_move(*cert.header.root_move);
+        if (cert.header.format_version != CERT_FORMAT_V2 || !root_restrict.has_value()) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, "invalid header root_move");
+        }
+        for (const auto& nd : cert.dag.nodes) {
+            for (const auto& e : nd.edges) {
+                if (id_to_idx[e.child] == root_idx) {
+                    return VerificationResult::make_failure(
+                        VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, "root_move requires root without incoming edges");
+                }
+            }
+        }
+        const DagNodeKind rk = cert.dag.nodes[root_idx].kind;
+        if (node_state[root_idx].turn != atk ||
+            (rk != DagNodeKind::ATTACK_OR && rk != DagNodeKind::ATTACK_ALL && rk != DagNodeKind::BOUND_EXHAUSTED)) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, "root_move requires an attacker root node");
+        }
+        const auto rl = rules::generate_legal_checks(node_state[root_idx], cert.header.ruleset);
+        if (std::find(rl.begin(), rl.end(), *root_restrict) == rl.end()) {
+            return VerificationResult::make_failure(
+                VerificationFailureKind::ILLEGAL_MOVE, "header root_move is not a legal check");
+        }
+    }
+
     for (size_t i = 0; i < n_nodes; ++i) {
         if (color[i] != 2) continue;
         if (auto err = tracker.charge_node()) return *err;
@@ -1336,6 +1367,10 @@ VerificationResult IndependentVerifier::verify(
                 if (!mv_opt.has_value() || std::find(legal.begin(), legal.end(), *mv_opt) == legal.end()) {
                     return VerificationResult::make_failure(
                         VerificationFailureKind::ILLEGAL_MOVE, "ATTACK_OR move is not a legal check");
+                }
+                if (root_restrict.has_value() && i == root_idx && *mv_opt != *root_restrict) {
+                    return VerificationResult::make_failure(
+                        VerificationFailureKind::ILLEGAL_MOVE, "root ATTACK_OR differs from header root_move");
                 }
                 break;
             }
@@ -1416,6 +1451,7 @@ VerificationResult IndependentVerifier::verify(
                     return VerificationResult::make_failure(
                         VerificationFailureKind::INVALID_TERMINAL, "ATTACK_ALL on NO_CHECKS position");
                 }
+                if (root_restrict.has_value() && i == root_idx) legal = {*root_restrict};
                 std::unordered_set<std::string> seen;
                 seen.reserve(u.edges.size());
                 for (const auto& e : u.edges) {
@@ -1502,7 +1538,9 @@ VerificationResult IndependentVerifier::verify(
                 const DagNode& u = cert.dag.nodes[i];
                 if (u.kind != DagNodeKind::BOUND_EXHAUSTED || node_state[i].turn != atk) continue;
                 if (auto err = tracker.charge_node()) return *err;
-                for (const auto& c : rules::generate_legal_checks(node_state[i], cert.header.ruleset)) {
+                auto bchecks = rules::generate_legal_checks(node_state[i], cert.header.ruleset);
+                if (root_restrict.has_value() && i == root_idx) bchecks = {*root_restrict};
+                for (const auto& c : bchecks) {
                     auto rc = required_attacker_cost(i, c, price_ctx, node_state, root_idx, price_set);
                     if (!rc.has_value()) {
                         return VerificationResult::make_failure(

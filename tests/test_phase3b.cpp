@@ -223,6 +223,19 @@ void position_tests() {
     }
     check(verifies(b.bundle), "Bundle_valid_interposition_verifies");
 
+    {
+        NominalRequest req;
+        req.root_sfen = DROP_MUDAAI;
+        req.strict_cert = cert_of(b.bundle, b.bundle.strict_proof);
+        const auto wrong = NominalEvaluator::evaluate(req);
+        check(wrong.bundle.nominal == a.bundle.nominal && verifies(wrong.bundle),
+              "Strict_cert_wrong_root_reextracts", summary(wrong));
+        req.strict_cert = cert_of(a.bundle, a.bundle.strict_proof);
+        const auto right = NominalEvaluator::evaluate(req);
+        check(right.bundle.nominal == a.bundle.nominal && verifies(right.bundle),
+              "Strict_cert_matching_root_preserved", summary(right));
+    }
+
     // (c) moving interposition.
     const NominalResult c = evaluate(MOVING_INTERPOSITION);
     {

@@ -728,6 +728,8 @@ void Evaluator::classify(const pricing::PairKey& k) {
     r.proofs.base_lb = add_proof(lb->cert);
 }
 
+bool same_ruleset(const Ruleset& x, const Ruleset& y);
+
 NominalResult Evaluator::run() {
     NominalResult out;
     bundle_.root_sfen = req_.root_sfen;
@@ -735,7 +737,10 @@ NominalResult Evaluator::run() {
 
     // 1. Strict certificate at the root.
     std::optional<Found> strict;
-    if (req_.strict_cert.has_value()) {
+    if (req_.strict_cert.has_value() &&
+        req_.strict_cert->header.initial_sfen == req_.root_sfen &&
+        req_.strict_cert->header.attacker == req_.attacker &&
+        same_ruleset(req_.strict_cert->header.ruleset, req_.ruleset)) {
         auto vr = IndependentVerifier::verify(*req_.strict_cert, req_.budget.verify);
         if (vr.status == VerificationStatus::VALID &&
             req_.strict_cert->header.certificate_kind == CertificateKind::MATE &&

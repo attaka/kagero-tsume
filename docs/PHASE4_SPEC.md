@@ -1,0 +1,79 @@
+# Phase 4：作品の完全性判定 — 確定仕様書
+
+- **作成日**: 2026-12-18
+- **根拠**: `docs/PHASE4_SURVEY.md` §4 の論点 D1〜D6（2026-12-18、所有者裁定「推奨で」）、`docs/PHASE3_SPEC.md`（候補B）
+- **位置づけ**: Phase 4 の数学的契約・出力契約・証明書契約・受入条件。実装 PR はこの仕様に従う。
+
+## 1. 裁定（D1〜D6）
+| 論点 | 裁定 |
+|---|---|
+| D1 評価の範囲 | 作意手順の木全体（攻方の全王手 × 玉方の全応手）。代表 PV だけでは判定しない。予算切れは `Unknown`。 |
+| D2 4 分類 | 確認できた不完全性があれば `Incomplete`（証明書付きのみ）。未検証分岐・予算切れ・非対応規則があれば `Unknown`。注記だけなら `CompleteWithNotes`、何もなければ `Complete`。欠陥と注記の分け方は §3。 |
+| D3 証明書 | 既存の `kagero.cert.v2` と `kagero.bundle.v1` を再利用する。新しい形式は作らない。 |
+| D4 無駄合 | 運用系（`NominalExclusionSolver`）ではなく、Phase 3 の候補B（`D_nominal` 区間）を使う。区間が確定しない分岐は `Unknown`。 |
+| D5 双玉・千日手 | 双玉（先手玉が盤上にある局面）は `Unknown`（`reason=unsupported_ruleset`）。千日手は探索の既存規約（連続王手の千日手は攻方の負け、`Ruleset::core_v1`）に従い、独自の所見を持たない。 |
+| D6 作意 | 作意は運用値のまま。`Complete` の条件に含めず、作意の一意性・網羅性は主張しない。 |
+
+## 2. 解の木
+根（攻方番、`n` 手詰）の作意手順 `π` を `evaluate` の入力とする（`π` は検証済みの最短 PV。Phase 3 の `strict` と一致）。
+- 攻方節点 `p`（残り `r` 手）: `π` の手 `m*` 以外のすべての王手 `m` を調べる。
+- 玉方節点 `q`（残り `r` 手）: `D_nominal` 下で無駄合を除いた全応手を調べる。`π` の応手以外の各応手 `d` について、`q·d` から `r−1` 手以内で詰むことの証明（上界証明書）が要る。それが示せた `d` の先も、その局面の最短手順を `π_d` として木を広げる。
+- 木の末端は詰み。重複局面は `ExactBoardKey` で共有する。
+
+## 3. 所見の分類
+各所見は「位置（根からの手順）・手・種別・根拠」を持つ。
+
+| 種別 | 定義 | 分類 |
+|---|---|---|
+| `shorter_yozume` | 攻方節点で `m ≠ m*` が `r−1` 手以内で詰む | 欠陥 |
+| `same_length_yozume` | 攻方節点で `m ≠ m*` がちょうど `r` 手で詰む（最終手以外） | 欠陥 |
+| `final_move_non_unique` | 最終手の別解（R0 同値を除く） | 欠陥 |
+| `variable_length_defence` | 玉方の応手 `d` が `π` より長い（`> r−1` 手）詰みになる（`D_nominal` 下） | 欠陥 |
+| `better_surplus` | 別手順の駒余りが `π` より少ない | 欠陥 |
+| `surplus` | `π` の終局時に攻方の持駒が残る | 既定は欠陥。`--surplus-policy note` なら注記 |
+| `same_length_surplus` | 同手数の別手順の駒余りが `π` より多い | 既定は欠陥。`--surplus-policy note` なら注記 |
+| `promotion_equivalent` | 最終手の成・不成が、`from`・`to`・持駒とも同一（R0） | 注記（`Complete` の妨げにならない） |
+
+R0 は最終手だけ（Phase 3 §1 と同じ）。それ以外の成・不成の同値は定義せず、別手として扱う。
+
+## 4. 判定
+1. 欠陥が 1 件でも**検証済みの根拠つき**で存在 → `Incomplete`（他に未検証分岐があっても `Incomplete` を優先）。
+2. そうでなく、未検証の分岐（予算切れ・`D_nominal` が `GAP` / `UNKNOWN`・非対応規則）が 1 件でもある → `Unknown`。
+3. そうでなく、注記が 1 件でもある → `CompleteWithNotes`。
+4. それ以外 → `Complete`。
+
+`Complete` と `CompleteWithNotes` は、解の木のすべての節点で §2 の調査を終え、攻方の代替王手がすべて「`r−1` 手以内に詰まない」ことの証明（下界証明書）を持つときだけ出す。証明書を持たない節点は未検証として数える。
+
+## 5. 証明書
+- **欠陥の根拠**: その別手・別応手の局面の詰み証明書（`kagero.cert.v2`、MATE または VALUE_UPPER_BOUND）。独立検証器で `VALID` と確認済みのものだけを使う。
+- **`Complete` の根拠**: 攻方の代替王手ごとの下界証明書（`VALUE_LOWER_BOUND`、`no mate within r−1`）と、玉方の各応手の上界証明書。
+- バンドルは `kagero.bundle.v1`（Phase 3 §5）を拡張せず、`kagero.completeness.v1` を別ファイルで出す。各所見・各節点が証明書を SHA-256 で参照し、第三者が `--verify-cert` で個別に、`--verify-completeness` で木全体を再検証できる。検証器は、参照された証明書が検証済みで、木が §2 の網羅条件を満たすことを調べる。**探索側の主張は信用しない**。
+- 予算切れの節点は証明書を持てないので、`Unknown` に落とす（fail-closed）。
+
+## 6. 出力契約
+`--completeness`（既定は無効）で有効にする。
+- テキスト: `Completeness : status=<Complete|CompleteWithNotes|Incomplete|Unknown> defects=<n> notes=<n> unknown=<n> reason=<...>` を 1 行。
+- `--json`: `kagero.result.v1` に `completeness` オブジェクトを追加（既存キーは不変）。`status`、`reason`、`defects` / `notes` / `unknown_branches` の件数、`coverage`（調べた攻方・玉方節点数）、`findings`（種別・位置・手・根拠証明書の SHA）。
+- `reason`: `none`、`budget_exhausted`、`nominal_gap`、`unsupported_ruleset`、`proof_missing`、`verification_failed`。
+- 終了コードは変えない（`Incomplete` や `Unknown` でも 0。既存の判定出力と同じ）。
+
+## 7. 受入条件と試験
+| 条件 | 試験（合成局面のみ） |
+|---|---|
+| 既知の完全作 | 一意解の合成局面が `Complete`（1T/4T 一致） |
+| 余詰 | `shorter_yozume`、`same_length_yozume`、`final_move_non_unique` それぞれ `Incomplete` |
+| 変長 | 玉方に長い応手がある局面が `Incomplete` |
+| 駒余り | 既定で `Incomplete`、`--surplus-policy note` で `CompleteWithNotes` |
+| R0 | 最終手の成・不成のみ異なる局面が `Complete` を妨げない |
+| 予算切れ | 低予算で `Unknown`。`Complete` を出さない |
+| 双玉 | `Unknown`（`unsupported_ruleset`） |
+| 改ざん | 証明書を落とす・差し替える変異で `Complete` が `Unknown` / 検証失敗になる |
+| 代表 PV 以外 | 作意の別変化の中だけに余詰がある局面を `Incomplete` にできる（現行の `--eval` では見逃す） |
+| 回帰 | `make test`、`verified=NO` 0 件、横串チェック（探索を変えない） |
+
+## 8. 実装 PR の順序
+| PR | 内容 | 依存 |
+|---|---|---|
+| 4-2 | 解の木の走査と所見の分類器・4 分類の判定器（探索を変えない。`evaluate_composition` を置き換え） | 本仕様 |
+| 4-3 | `kagero.completeness.v1` の書き出しと `--verify-completeness`、独立検証器の検査 | 4-2 |
+| 4-4 | CLI（`--completeness`、`Completeness :` 行、`--json`）、受入試験 | 4-3 |

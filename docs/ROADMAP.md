@@ -102,8 +102,8 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
 
 - **優先度**：P1
 - **目的**：現行の `NominalExclusionSolver` を数学的仕様に基づいて再整理する。
-- **状況**：調査完了（`docs/PHASE3_SURVEY.md`）、論点 D1〜D7 裁定済み（2026-12-17、候補B採用）、確定仕様 `docs/PHASE3_SPEC.md`。実装は同 §7 の PR 3-1〜3-4 の順（3-1 辺価格はマージ済み、3-2 で対の分類器・D_nominal 評価器・バンドル `kagero.bundle.v1`）。
-- **CLI 統合（KT-INSTANT-007）**：`docs/PHASE3_SPEC.md` §4.5 に候補Bの起動案、4フィールドの表示と JSON、検証失敗・探索中断・保存失敗の扱いを記載。007 は文書整理のみで CLI 自体は未実装（008〜012 の別ゲート）。暫定 3000 ms、併用禁止フラグ、保存エラーの終了コードは所有者承認待ち。
+- **状況**：調査完了（`docs/PHASE3_SURVEY.md`）、論点 D1〜D7 裁定済み（2026-12-17、候補B採用）、確定仕様 `docs/PHASE3_SPEC.md`。実装は同 §7 の順に、3-1 辺価格（#10）、3-2 対の分類器・D_nominal 評価器・バンドル `kagero.bundle.v1`（#11）、3-3 CLI 統合（`Nominal :` 行・`--json`・検証済み bundle の保存。#14・#15、KT-INSTANT-007〜012）まで main に統合済み。残りは 3-4（旧 `MudaaiCertifier::certify` 実装の削除と旧試験・stage_c ツールの移行。呼び出し側の移行は KT-INSTANT-014 で完了）。外部 oracle・RT 照合・stage_c 全体の検証は未実施。KT-INSTANT と Phase の対応は `docs/GPT_INSTANT_IMPLEMENTATION_PLAN.md`。
+- **CLI 統合（KT-INSTANT-007）**：`docs/PHASE3_SPEC.md` §4.5 に候補Bの起動案、4フィールドの表示と JSON、検証失敗・探索中断・保存失敗の扱いを記載。CLI は 008〜012 で実装済み。暫定 3000 ms、併用禁止フラグ、保存エラーの終了コードの所有者承認は未確認。
 - **作意の境界**：候補B v1 は合駒対の認証と D_nominal の上下界まで。`SakuiEst` 等の作意候補・慣習判定は運用値（`OPERATIONAL` / `UNKNOWN`）に限定し、網羅性・一意性・作品完全性の証明は Phase 4 の別課題。移動合は実局面で候補Bにより評価し、PO-05 の一般証明／代数的短縮を適用しない。
 
 ### 実施項目

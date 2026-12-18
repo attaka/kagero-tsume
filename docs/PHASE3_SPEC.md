@@ -227,6 +227,6 @@ UNKNOWN の対は `reason != none` を必須とし、`v_base`・`v_pair` の上�
 | 3-1 | 辺価格の追加: 抽象グラフ・詰み抽出・下界抽出・独立検証器、`kagero.cert.v2` の読み書き | — |
 | 3-2 | 対の分類器（根拠レコード）と D_nominal 評価器、バンドルと検証器の検査 5.4（D2 の 1 段目） | 3-1 |
 | 3-3 | CLI 統合: `Nominal :` 行、`--json`、`--export-bundle` | 3-2 |
-| 3-4 | 旧 `MudaaiCertifier::certify` と旧テスト・stage_c ツールの撤去・移行（D2 の 2 段目） | 3-2 の受入完了 |
+| 3-4 | 旧 `MudaaiCertifier::certify` の撤去（D2 の 2 段目）。`certify_graph` 等は値保存チェックとして残し、試験・stage_c ツールの呼び出しは変更なし | 3-2 の受入完了 |
 
 各 PR は AGENTS.md のマージ条件（CI green、横串チェック、`verified=NO` 0 件、探索変更時の 1T/4T 差分）に従う。

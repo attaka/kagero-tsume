@@ -3,6 +3,7 @@
 #undef main
 
 #include "proof/mudaai_certifier.hpp"
+#include "proof/nominal.hpp"
 #include "proof/extractor_mate.hpp"
 #include "proof/verifier.hpp"
 
@@ -18,6 +19,7 @@
 #include <vector>
 
 using namespace kagero::proof;
+using namespace kagero::proof::nominal;
 
 namespace {
 
@@ -160,11 +162,14 @@ void test_real_shogi_drop_and_moving_interposition() {
     }
     check(same_order, "shogi_extract_deterministic_order");
 
-    auto cert_res = MudaaiCertifier::certify(cert);
-    check(cert_res.status == VerificationStatus::VALID, "shogi_distant_certify_valid");
-    check(cert_res.original_root_value == cert_res.certified_root_value,
-          "shogi_distant_preserves_root_value");
-    check(cert_res.original_root_value == 11, "shogi_distant_root_value_11");
+    NominalRequest req;
+    req.root_sfen = cert.header.initial_sfen;
+    req.strict_cert = cert;
+    req.budget.max_pairs = 0;
+    req.budget.max_extractions = 0;
+    const auto verified = verify_bundle(NominalEvaluator::evaluate(req).bundle);
+    check(verified.overall.status == VerificationStatus::VALID, "shogi_distant_bundle_valid");
+    check(verified.strict_ub == 11, "shogi_distant_strict_ub_11");
 }
 
 // Test 4: Genuine effective interposition must NOT be misclassified as mudaai
@@ -224,9 +229,12 @@ void test_moving_interposition_classification() {
 void test_uchifuzume_interaction() {
     const std::string sfen = "7lk/7p1/8P/9/9/9/9/9/9 b PG 1";
     auto cert = extract_mate_cert(sfen);
-    auto cres = MudaaiCertifier::certify(cert);
-    check(cres.status == VerificationStatus::VALID, "uchifuzume_cert_valid");
-    check(cres.original_root_value == 1 && cres.certified_root_value == 1, "uchifuzume_mate1_preserved");
+    NominalRequest req;
+    req.root_sfen = cert.header.initial_sfen;
+    req.strict_cert = cert;
+    const auto verified = verify_bundle(NominalEvaluator::evaluate(req).bundle);
+    check(verified.overall.status == VerificationStatus::VALID, "uchifuzume_bundle_valid");
+    check(verified.strict_ub == 1, "uchifuzume_mate1_preserved");
 }
 
 // Test 7: Cycle & path-dependent non-deletion + Fail-closed budget/stop degradation
@@ -320,9 +328,12 @@ void test_oracle_comparable_region_consistency() {
     };
     for (const auto& tc : cases) {
         auto cert = extract_mate_cert(tc.sfen);
-        auto cres = MudaaiCertifier::certify(cert);
-        check(cres.status == VerificationStatus::VALID, "oracle_interop_cert_valid");
-        check(cres.certified_root_value == tc.expected_plies, "oracle_interop_kt_plies");
+        NominalRequest req;
+        req.root_sfen = cert.header.initial_sfen;
+        req.strict_cert = cert;
+        const auto verified = verify_bundle(NominalEvaluator::evaluate(req).bundle);
+        check(verified.overall.status == VerificationStatus::VALID, "oracle_interop_bundle_valid");
+        check(verified.strict_ub == tc.expected_plies, "oracle_interop_kt_plies");
 
         int pipefd[2] = {-1, -1};
         const bool pipe_ok = (pipe(pipefd) == 0);

@@ -181,6 +181,17 @@ def main() -> int:
             0,
             "status=UNKNOWN reason=nominal_disabled",
         )
+        # Normal mode: the strict PV is 21 plies, so select_nominal_pv starts at max_depth = 21. The capped
+        # probe there is inconclusive and the ascending scan must find the 9-ply nominal mate (1T and 4T).
+        for threads in ("1", "4"):
+            assert_case(
+                f"nomudaai_ascend_from_strict_T{threads}",
+                run_cli(bin_path, ["--sfen", NOMINAL_GAP_SFEN, "--nodes", "200000", "--nominal-ms", "60000",
+                                  "--threads", threads],
+                        timeout=120),
+                0,
+                "NoMudaai: plies=9 claim=operational_mudaai_length method=nominal_search",
+            )
         assert_case(
             "nomudaai_completed_operational",
             run_cli(bin_path, ["--sfen", NOMINAL_GAP_SFEN, "--shortest"], timeout=120),
@@ -199,7 +210,7 @@ def main() -> int:
             0,
             "readyok",
         )
-        passed += 8
+        passed += 10
 
         # --- R2: --verify-cert standalone (TT uninitialized) ---
         assert_verify_json(

@@ -140,8 +140,8 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
 
 受入では `make test` と Phase 3 の試験結果に加え、完了例の分類・区間・状態の比較、`verified=NO` 件数、時間切れ件数を記録する。CLI の 4 条件試験では strict status は通常 `UB_ONLY`、最短 `CERTIFIED` を期待する。現行試験の打合 1 局面以外の比較や `verified=NO` の集計は、この表だけでは保証しない。`make test` は外部 oracle 比較をスキップする。外部 oracle と RT 照合を実行しなければ未実施と記録する。
 
-- **3-2 受入**：対象 `1b17bc5508ddc9f64decda834a05e9263507c11f`。Phase 3A 18/18、3B 66/66、抽象・合成・変異を確認。追加の `Acceptance_budget_nominal_gap_or_unknown` を含む試験は 3B 67/67。
-- **3-3 受入**：同対象で `make test` 成功、CLI 119/119。打合・移動合・取得駒再利用・有効合の各局面について通常／最短 × 1T／4T の分類・区間・状態と根拠が一致し、28 条件の出力に `verified=NO` は 0 件。低予算時の convention UNKNOWN と nominal UNKNOWN も確認。外部 oracle と RT 照合は未実施。制限予算下の strict 状態はスレッド数によって変わり得る。
+- **3-2 受入**：対象 `1b17bc5508ddc9f64decda834a05e9263507c11f`。Phase 3A 18/18、3B 66/66、抽象・合成・変異を確認。追加の `Acceptance_budget_nominal_gap_or_unknown` を含む `05c061d` の試験は 3B 67/67。MCP の `make_test` と `diff_check` は対象 `1b17bc5` で成功。
+- **3-3 受入**：同対象で `make test` 成功、CLI 119/119。打合・移動合・取得駒再利用・有効合の各局面について通常／最短 × 1T／4T の分類・区間・状態と根拠が一致し、28 条件の出力に `verified=NO` は 0 件。nominal の理由は none 18 件、time_limit 8 件、node_limit 2 件。低予算時の convention UNKNOWN と nominal UNKNOWN も確認。外部 oracle と RT 照合は未実施。制限予算下の strict 状態はスレッド数によって変わり得る。
 
 ---
 

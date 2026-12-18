@@ -124,6 +124,25 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
 - 作意候補と確定済み作意が区別されていること。
 - 予算切れや証明不足を明示できること。
 
+### Phase 3 受入条件と試験
+
+仕様は [PHASE3_SPEC.md §6](PHASE3_SPEC.md#6-受入条件)。以下は試験の対応であり、受入結果ではない。3-2（分類器・評価器・検証器）と 3-3（CLI 統合）の受入は対象コミットと実行結果をそれぞれ記録する。
+
+| 条件 | 対応試験 |
+|---|---|
+| 6.1 simGame | `tests/test_phase3b.cpp`: `Abstract_simGame_both_yes_nominal_1_certified` |
+| 6.1 複数捕獲・未知・無限・区間 | 同 `Abstract_one_capture_yes_makes_mudaai`, `Abstract_all_captures_no_valid_interposition`, `Abstract_unknown_and_no_gives_unknown`, `Abstract_infinite_value_is_no`, `Abstract_unknown_pair_certified_when_bounds_meet`, `Abstract_unknown_pair_gap` |
+| 6.2 打合・有効合・移動合・駒再利用 | 同 `Pos_drop_mudaai_nominal_2_certified`, `Pos_valid_interposition_nominal_equals_strict`, `Pos_moving_interposition_mudaai`, `Pos_captured_piece_reused_actual_position` |
+| 6.2 予算不足 | 同 `Acceptance_budget_nominal_gap_or_unknown`, `Budget_extractions_degrade_soundly`, `Budget_external_stop_unknown`, `Budget_unclassified_pairs_keep_strict_ub`。慣習判定の予算不足は `tests/test_cli_args.py` の `nm_budget`（`nominal_budget_exhausted`） |
+| 6.3 変異 | `tests/test_phase3b.cpp`: `Mutant_ub_zero_edge_not_yes`, `Mutant_forged_no_record`, `Mutant_proof_hash_mismatch`, `Mutant_yes_lower_bound_of_other_pair`, `Mutant_yes_lower_bound_unpriced`, `Mutant_v2_relabeled_v1` |
+| 6.4 並列・回帰 | `tests/test_cli_args.py` の `synthetic_matrix_shortest_{shortest}_threads_{threads}`（打合 1 局面の通常／最短 × 1T／4T）、`make test`（self-test、phase2a〜f、phase3a〜b、CLI） |
+| 6.5 RT 照合 | 任意。`priced_graph` との照合結果がなければ未実施と記録する |
+
+受入では `make test` と Phase 3 の試験結果に加え、完了例の分類・区間・状態の比較、`verified=NO` 件数、時間切れ件数を記録する。CLI の 4 条件試験では strict status は通常 `UB_ONLY`、最短 `CERTIFIED` を期待する。現行試験の打合 1 局面以外の比較や `verified=NO` の集計は、この表だけでは保証しない。`make test` は外部 oracle 比較をスキップする。外部 oracle と RT 照合を実行しなければ未実施と記録する。
+
+- **3-2 受入**：対象 `1b17bc5508ddc9f64decda834a05e9263507c11f`。Phase 3A 18/18、3B 66/66、抽象・合成・変異を確認。追加の `Acceptance_budget_nominal_gap_or_unknown` を含む試験は 3B 67/67。
+- **3-3 受入**：同対象で `make test` 成功、CLI 119/119。打合・移動合・取得駒再利用・有効合の各局面について通常／最短 × 1T／4T の分類・区間・状態と根拠が一致し、28 条件の出力に `verified=NO` は 0 件。低予算時の convention UNKNOWN と nominal UNKNOWN も確認。外部 oracle と RT 照合は未実施。制限予算下の strict 状態はスレッド数によって変わり得る。
+
 ---
 
 ## Phase 4：作品の完全性判定

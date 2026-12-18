@@ -160,6 +160,7 @@ D_nominal とその他の値の状態は Phase 2D `ShortestProofStatus` と同�
 | `proofs` | 判定を裏付ける証明（3.2 の表の各証明）のハッシュ。各証明は P を初期局面・`[x]`（x は P の応手）を初期履歴とする（`CERTIFICATE_FORMAT.md` §7） |
 
 Unknown の対も理由付きで記録する。
+UNKNOWN の対は `reason != none` を必須とし、`v_base`・`v_pair` の上下界はすべて null、`proofs.base_ub`・`proofs.pair_ub` は空配列、`after_capture`・`pair_lb`・`base_lb` は null とする。生成器は UNKNOWN への移行時に証明参照を消去し、独立検証器は参照が残る場合 INVALID とする。
 
 ### 5.3 バンドル
 - 1 ファイル `kagero.bundle.v1`: 根の strict 証明、D_nominal の上界・下界証明、全根拠レコード、レコードが参照する全証明を収め、ハッシュ（SHA-256、正規化 JSON）で相互参照する。

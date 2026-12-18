@@ -1359,6 +1359,9 @@ private:
         key_out = pricing::PairKey{p, *a, *c};
         if (r.verdict == PairVerdict::UNKNOWN) {
             if (r.v_base.lb || r.v_base.ub || r.v_pair.lb || r.v_pair.ub) return bad("UNKNOWN record claims values");
+            if (r.reason == Reason::NONE) return bad("UNKNOWN record needs a reason");
+            if (!r.proofs.base_ub.empty() || !r.proofs.pair_ub.empty() || r.proofs.after_capture ||
+                r.proofs.pair_lb || r.proofs.base_lb) return bad("UNKNOWN record must not reference proofs");
             return PairVerdict::UNKNOWN;
         }
         if (r.reason != Reason::NONE) return bad("decided record must have reason none");

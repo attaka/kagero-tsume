@@ -303,6 +303,20 @@ void position_tests() {
         f(m);
         return verify_bundle(m).overall.status;
     };
+    const NominalResult unknown = [] {
+        NominalBudget budget;
+        budget.max_pairs = 0;
+        return evaluate(DROP_MUDAAI, budget);
+    }();
+    check(unknown.pairs_unknown > 0 && verifies(unknown.bundle), "Bundle_unknown_pair_valid");
+    check(mutant(unknown.bundle, [](NominalBundle& m) {
+              KAGERO_TEST_REQUIRE(!m.records.empty());
+              m.records[0].reason = Reason::NONE;
+          }) == VerificationStatus::INVALID, "Mutant_unknown_pair_missing_reason");
+    check(mutant(unknown.bundle, [](NominalBundle& m) {
+              KAGERO_TEST_REQUIRE(!m.records.empty());
+              m.records[0].proofs.after_capture = "0000000000000000000000000000000000000000000000000000000000000000";
+          }) == VerificationStatus::INVALID, "Mutant_unknown_pair_dangling_proof");
     check(mutant(a.bundle, [](NominalBundle& m) { m.proofs.begin()->second += " "; }) == VerificationStatus::INVALID,
           "Mutant_proof_hash_mismatch");
     check(mutant(b.bundle, [](NominalBundle& m) {

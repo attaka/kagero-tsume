@@ -10601,6 +10601,10 @@ int main(int argc, char** argv) {
         uint64_t nominal_nodes = 3000000;
         uint64_t eval_nodes = 200000;
         double nominal_ms = 3000.0;
+        // KT-INSTANT-008: candidate-B CLI settings are parsed here but remain gated until 009/010.
+        bool candidate_b = false;
+        bool candidate_b_ms_explicit = false;
+        uint64_t candidate_b_ms = 3000;
         DfPnSolver::ConventionRuleset rules;
         int threads = 1;
         size_t tt_mb = 64;
@@ -10614,6 +10618,18 @@ int main(int argc, char** argv) {
             std::string arg = argv[i];
             if (arg == "--shortest") {
                 shortest = true;
+            } else if (arg == "--candidate-b") {
+                candidate_b = true;
+            } else if (arg == "--candidate-b-ms") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --candidate-b-ms\n";
+                    return 2;
+                }
+                if (!parse_cli_u64(argv[++i], candidate_b_ms, 1)) {
+                    std::cerr << "Error: invalid integer for --candidate-b-ms (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+                candidate_b_ms_explicit = true;
             } else if (arg == "--unique") {
                 unique = true;
             } else if (arg == "--eval") {
@@ -10765,6 +10781,21 @@ int main(int argc, char** argv) {
                 std::cerr << "Error: unknown or unexpected argument '" << arg << "'\n";
                 return 2;
             }
+        }
+        if (candidate_b_ms_explicit && !candidate_b) {
+            std::cerr << "Error: --candidate-b-ms requires --candidate-b\n";
+            return 2;
+        }
+        if (candidate_b && (unique || export_cert_requested)) {
+            std::cerr << "Error: --candidate-b cannot be combined with --unique or --export-cert\n";
+            return 2;
+        }
+        if (candidate_b) {
+            // A valid budget (default: 3000 ms) has been parsed independently from convention settings.
+            // No nominal evaluator or output is exposed until KT-INSTANT-009/010.
+            std::cerr << "Error: --candidate-b evaluation is not available until Phase 3-3 integration"
+                      << " (configured budget " << candidate_b_ms << " ms)\n";
+            return 2;
         }
         if (unique && (run_eval || sakui_mode)) {
             std::cerr << "Error: --unique cannot be combined with --eval or --sakui-mode\n";

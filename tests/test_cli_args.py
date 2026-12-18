@@ -337,6 +337,52 @@ def main() -> int:
             raise AssertionError("Failed --export-cert created output file unexpectedly")
         passed += 11
 
+        # KT-INSTANT-008: candidate-B arguments must fail closed before the evaluator is connected.
+        candidate_invalid = [
+            ("candidate_b_ms_missing", ["--candidate-b", "--candidate-b-ms"]),
+            ("candidate_b_ms_zero", ["--candidate-b", "--candidate-b-ms", "0"]),
+            ("candidate_b_ms_negative", ["--candidate-b", "--candidate-b-ms", "-1"]),
+            ("candidate_b_ms_overflow", ["--candidate-b", "--candidate-b-ms", "18446744073709551616"]),
+            ("candidate_b_ms_nonnumeric", ["--candidate-b", "--candidate-b-ms", "nan"]),
+            ("candidate_b_ms_decimal", ["--candidate-b", "--candidate-b-ms", "1.5"]),
+            ("candidate_b_ms_without_enable", ["--candidate-b-ms", "20"]),
+            ("candidate_b_with_unique", ["--candidate-b", "--unique"]),
+            ("candidate_b_with_export", ["--candidate-b", "--export-cert", str(tmpdir / "b.json")]),
+            ("candidate_b_with_verify", ["--candidate-b", "--verify-cert", str(base01)]),
+            ("candidate_b_with_self_test", ["--candidate-b", "--self-test"]),
+        ]
+        for cname, cargs in candidate_invalid:
+            proc = run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, *cargs])
+            assert_case(cname, proc, 2, stderr_nonempty=True)
+            expected_error = (
+                "missing value for --candidate-b-ms" if cname == "candidate_b_ms_missing"
+                else "invalid integer for --candidate-b-ms" if cname.startswith("candidate_b_ms_") and cname != "candidate_b_ms_without_enable"
+                else "--candidate-b-ms requires --candidate-b" if cname == "candidate_b_ms_without_enable"
+                else "--candidate-b cannot be combined" if cname in ("candidate_b_with_unique", "candidate_b_with_export")
+                else "standalone mode" if cname == "candidate_b_with_verify"
+                else "unknown or unexpected argument"  # --self-test in --sfen mode
+            )
+            if expected_error not in proc.stderr:
+                raise AssertionError(f"[{cname}] expected error {expected_error!r}, got {proc.stderr!r}")
+            if "Verdict :" in proc.stdout:
+                raise AssertionError(f"[{cname}] search ran before argument rejection: {proc.stdout!r}")
+            passed += 1
+
+        # Until 009/010, candidate-B valid inputs must not expose a success/result path.
+        for cname, cargs, expected_ms in [
+            ("candidate_b_gate_default", ["--candidate-b"], 3000),
+            ("candidate_b_gate_budget", ["--candidate-b", "--candidate-b-ms", "7"], 7),
+            ("candidate_b_gate_shortest", ["--shortest", "--candidate-b"], 3000),
+        ]:
+            proc = run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, *cargs])
+            assert_case(cname, proc, 2, stderr_nonempty=True)
+            if ("evaluation is not available until Phase 3-3 integration" not in proc.stderr
+                    or f"configured budget {expected_ms} ms" not in proc.stderr):
+                raise AssertionError(f"[{cname}] candidate-B arguments did not reach intended gate: {proc.stderr!r}")
+            if "Verdict :" in proc.stdout or "Nominal :" in proc.stdout:
+                raise AssertionError(f"[{cname}] unconnected evaluator result was exposed: {proc.stdout!r}")
+            passed += 1
+
         # --- Abnormal cases (must fail closed with non-zero exit & non-empty stderr) ---
         abnormal_cases = [
             ("verify_cert_missing_path", ["--verify-cert"], 2),

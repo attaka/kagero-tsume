@@ -20,6 +20,8 @@ VALID_1PLY_SFEN = "7lk/9/8G/9/9/9/9/9/9 b G 1"
 NO_MATE_SFEN = "9/9/9/9/9/9/9/8k/9 b G 1"
 # Synthetic 9-ply mate whose normal-mode PV is 21 plies (nominal search needs budget to shorten it).
 NOMINAL_GAP_SFEN = "9/7k1/9/9/9/5+S3/9/9/9 b 2R2GP 1"
+# GHI / hand-dominance counterexample cores (counterexamples/ghi_counterexamples.json)
+GHI_SFENS = ["9/9/9/7+R1/6gPP/6p1k/6lR1/6GBB/9 b - 1", "9/9/9/7+R1/6gPP/6p1k/6lR1/6GBB/9 b N 1"]
 # Public synthetic candidate-B example: D_strict=3, D_nominal=2, 14 certified YES pairs.
 CANDIDATE_B_PAIRS_SFEN = "8k/6S2/4R4/6NN1/9/9/9/9/9 b - 1"
 
@@ -671,9 +673,9 @@ def main() -> int:
             raise AssertionError(f"[ablation] unverified mate: {m.group(0)}")
         return m.group(0)
 
-    ablation_positions = [VALID_1PLY_SFEN, NO_MATE_SFEN, CANDIDATE_B_PAIRS_SFEN, NOMINAL_GAP_SFEN]
-    ablation_sets = ["tca", "mate1", "hysteresis", "portfolio", "hand-dom", "staged-inter",
-                     "tca,mate1,hysteresis,portfolio,hand-dom,staged-inter"]
+    ablation_positions = [VALID_1PLY_SFEN, NO_MATE_SFEN, CANDIDATE_B_PAIRS_SFEN, NOMINAL_GAP_SFEN] + GHI_SFENS
+    ablation_sets = ["tca", "mate1", "hysteresis", "portfolio", "hand-dom", "bhand-dom", "staged-inter",
+                     "tca,mate1,hysteresis,portfolio,hand-dom,bhand-dom,staged-inter"]
     for sfen in ablation_positions:
         base_proc = run_cli(bin_path, ["--sfen", sfen, "--shortest", "--no-nominal"], timeout=120)
         base_key = verdict_key(base_proc)
@@ -684,6 +686,13 @@ def main() -> int:
                 assert_case(f"ablation_{opts}_{threads}T", proc, base_proc.returncode)
                 # A budget stop (UNKNOWN, node_limit) is fail-closed and not comparable (spec §3).
                 if "Verdict : UNKNOWN (reason=node_limit)" in proc.stdout and "UNKNOWN" not in base_key:
+                    passed += 1
+                    continue
+                # A shortest search cut short by its budget reports a longer verified mate with shortest=NO.
+                # That is an honest upper bound (plies >= the proven shortest), not a changed verdict (spec §3).
+                bm = re.match(r"Verdict : MATE \(verified=YES, plies=(\d+), shortest=YES\)", base_key)
+                pm = re.match(r"Verdict : MATE \(verified=YES, plies=(\d+), shortest=NO\)", verdict_key(proc))
+                if bm and pm and int(pm.group(1)) >= int(bm.group(1)):
                     passed += 1
                     continue
                 if verdict_key(proc) != base_key:

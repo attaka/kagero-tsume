@@ -2095,6 +2095,7 @@ struct SolverConfig {
     bool opt_hysteresis = true; // 1+eps threshold hysteresis (off: +1 only)
     bool opt_portfolio = true;  // shallow-depth move-order diversification of non-zero workers
     bool opt_hand_dominance = true; // TT hits by hand dominance (off: identical hand only)
+    bool opt_bounded_hand_dominance = true; // same for the bounded (--shortest) TT dominance table
     bool sakui_mode = false;
     size_t sakui_max_pvs = 32;
     uint64_t nominal_max_nodes = 3000000;
@@ -2255,6 +2256,7 @@ public:
         opt_hysteresis_ = cfg.opt_hysteresis;
         opt_portfolio_ = cfg.opt_portfolio;
         tt_.set_hand_dominance(cfg.opt_hand_dominance);
+        opt_bhand_dominance_ = cfg.opt_bounded_hand_dominance;
         aborted_ = false;
         abort_reason_ = AbortReason::NONE;
         btt_valid_for_current_solve_ = false;
@@ -3242,6 +3244,7 @@ public:
                 opt_hysteresis_ = cfg.opt_hysteresis;
                 opt_portfolio_ = cfg.opt_portfolio;
                 tt_.set_hand_dominance(cfg.opt_hand_dominance);
+                opt_bhand_dominance_ = cfg.opt_bounded_hand_dominance;
                 aborted_ = false;
                 abort_reason_ = AbortReason::NONE;
                 path_.clear();
@@ -3566,6 +3569,7 @@ private:
     bool opt_mate1_ = true;
     bool opt_hysteresis_ = true;
     bool opt_portfolio_ = true;
+    bool opt_bhand_dominance_ = true;
     int worker_id_ = 0;
 
     inline bool check_time_or_stop(AbortReason& out_reason) const {
@@ -3753,11 +3757,11 @@ private:
                 const uint64_t hiv = e.hi.load(std::memory_order_relaxed);
                 const Hand eh = BoundedTTEntry::decode_hand(lov);
                 const uint16_t epl = BoundedTTEntry::decode_plies(hiv);
-                if (est == ST_PROVEN && epl <= pl && hand_ge(black_hand, eh)) {
+                if (est == ST_PROVEN && epl <= pl && (opt_bhand_dominance_ ? hand_ge(black_hand, eh) : black_hand == eh)) {
                     out = {0, INF_PN, BoundedTTEntry::decode_best_move(hiv), eh};
                     return true;
                 }
-                if (est == ST_DISPROVEN && epl >= pl && hand_ge(eh, black_hand)) {
+                if (est == ST_DISPROVEN && epl >= pl && (opt_bhand_dominance_ ? hand_ge(eh, black_hand) : black_hand == eh)) {
                     out = {INF_PN, 0, Move::none(), eh};
                     return true;
                 }
@@ -3805,11 +3809,11 @@ private:
                     const uint64_t hiv = snap_hi[i];
                     const Hand eh = BoundedTTEntry::decode_hand(lov);
                     const uint16_t epl = BoundedTTEntry::decode_plies(hiv);
-                    if (est == ST_PROVEN && epl <= pl && hand_ge(black_hand, eh)) {
+                    if (est == ST_PROVEN && epl <= pl && (opt_bhand_dominance_ ? hand_ge(black_hand, eh) : black_hand == eh)) {
                         out = {0, INF_PN, BoundedTTEntry::decode_best_move(hiv), eh};
                         return true;
                     }
-                    if (est == ST_DISPROVEN && epl >= pl && hand_ge(eh, black_hand)) {
+                    if (est == ST_DISPROVEN && epl >= pl && (opt_bhand_dominance_ ? hand_ge(eh, black_hand) : black_hand == eh)) {
                         out = {INF_PN, 0, Move::none(), eh};
                         return true;
                     }
@@ -10402,7 +10406,7 @@ inline void print_cli_usage(std::ostream& os) {
        << "  kagero_tsume --self-test\n"
        << "  kagero_tsume --bench\n"
        << "  kagero_tsume --verify-cert <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]\n"
-       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--export-bundle PATH] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--opt-off tca,mate1,hysteresis,portfolio,hand-dom,staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
+       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--export-bundle PATH] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--opt-off tca,mate1,hysteresis,portfolio,hand-dom,bhand-dom,staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
        << "  kagero_tsume --usi\n";
 }
 
@@ -10827,7 +10831,7 @@ int main(int argc, char** argv) {
         bool run_eval = false;
         bool find_nominal = true;
         bool staged_inter = true;
-        bool opt_tca = true, opt_mate1 = true, opt_hysteresis = true, opt_portfolio = true, opt_hand_dom = true;
+        bool opt_tca = true, opt_mate1 = true, opt_hysteresis = true, opt_portfolio = true, opt_hand_dom = true, opt_bhand_dom = true;
         bool sakui_mode = false;
         size_t sakui_max_pvs = 32;
         uint64_t max_nodes = 10000000;
@@ -10886,7 +10890,7 @@ int main(int argc, char** argv) {
             } else if (arg == "--no-staged-inter") {
                 staged_inter = false;
             } else if (arg == "--opt-off") {
-                // Phase 6 ablation: comma-separated list of tca,mate1,hysteresis,portfolio,hand-dom,staged-inter.
+                // Phase 6 ablation: comma-separated list of tca,mate1,hysteresis,portfolio,hand-dom,bhand-dom,staged-inter.
                 if (i + 1 >= argc) {
                     std::cerr << "Error: missing value for --opt-off\n";
                     return 2;
@@ -10902,10 +10906,11 @@ int main(int argc, char** argv) {
                     else if (name == "hysteresis") opt_hysteresis = false;
                     else if (name == "portfolio") opt_portfolio = false;
                     else if (name == "hand-dom") opt_hand_dom = false;
+                    else if (name == "bhand-dom") opt_bhand_dom = false;
                     else if (name == "staged-inter") staged_inter = false;
                     else {
                         std::cerr << "Error: unknown optimization '" << name
-                                  << "' for --opt-off (tca, mate1, hysteresis, portfolio, hand-dom, staged-inter)\n";
+                                  << "' for --opt-off (tca, mate1, hysteresis, portfolio, hand-dom, bhand-dom, staged-inter)\n";
                         return 2;
                     }
                     b = e + 1;
@@ -11124,6 +11129,7 @@ int main(int argc, char** argv) {
         cfg.opt_hysteresis = opt_hysteresis;
         cfg.opt_portfolio = opt_portfolio;
         cfg.opt_hand_dominance = opt_hand_dom;
+        cfg.opt_bounded_hand_dominance = opt_bhand_dom;
         cfg.sakui_mode = sakui_mode;
         cfg.sakui_max_pvs = sakui_max_pvs;
         cfg.nominal_max_nodes = nominal_nodes;

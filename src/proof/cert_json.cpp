@@ -70,7 +70,7 @@ VerificationResult parse_certificate_json(
         if (k != "format_version" && k != "certificate_kind" && k != "ruleset" &&
             k != "initial_sfen" && k != "initial_history_moves" && k != "attacker" &&
             k != "bound_plies" && k != "claim" && k != "claim_scope" && k != "dag" &&
-            !(is_v2 && k == "price")) {
+            !(is_v2 && (k == "price" || k == "root_move"))) {
             return malformed("unknown root JSON field: " + k);
         }
     }
@@ -180,6 +180,18 @@ VerificationResult parse_certificate_json(
         auto u = bp_val->as_u32();
         if (!u.has_value()) return malformed("bound_plies must be null or uint32");
         out_cert.header.bound_plies = *u;
+    }
+
+    // Step 3a (v2): optional root_move restriction
+    out_cert.header.root_move.reset();
+    if (is_v2) {
+        if (const JsonValue* rm = find_field(root, "root_move")) {
+            if (rm->is_str() && rules::parse_usi_move(std::get<std::string>(rm->data)).has_value()) {
+                out_cert.header.root_move = std::get<std::string>(rm->data);
+            } else {
+                return malformed("root_move must be a USI move string");
+            }
+        }
     }
 
     // Step 3b (v2): price spec

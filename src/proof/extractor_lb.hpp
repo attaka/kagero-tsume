@@ -29,6 +29,9 @@ struct LowerBoundExtractionRequest {
     // Phase 3: price spec S. NONE -> kagero.cert.v1 (unit costs). Otherwise the bound is proven for
     // V_S (0-cost captures of interpositions in S) and the certificate is kagero.cert.v2.
     PriceSpec price{};
+    // Phase 4: restrict the root attacker node to this single first move (USI). Requires a priced
+    // (kagero.cert.v2) request; the certificate then carries header.root_move.
+    std::optional<std::string> root_move{};
 };
 
 struct LowerBoundExtractionResult {

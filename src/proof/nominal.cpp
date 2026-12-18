@@ -1563,4 +1563,78 @@ BundleVerification verify_bundle(const NominalBundle& b, const VerifyBudget& bud
     return ck.run();
 }
 
+namespace {
+
+Reason verification_view_reason(const BundleVerification& checked) {
+    if (checked.overall.status == VerificationStatus::INVALID) return Reason::VERIFICATION_FAILED;
+    switch (checked.overall.failure_kind) {
+        case VerificationFailureKind::VERIFY_TIME_LIMIT: return Reason::TIME_LIMIT;
+        case VerificationFailureKind::VERIFY_EXTERNAL_STOP: return Reason::EXTERNAL_STOP;
+        case VerificationFailureKind::VERIFY_NODE_LIMIT:
+        case VerificationFailureKind::VERIFY_MEMORY_LIMIT:
+        case VerificationFailureKind::VERIFY_BOUND_OVERFLOW:
+            return Reason::NOMINAL_BUDGET_EXHAUSTED;
+        default: return Reason::VERIFICATION_FAILED;
+    }
+}
+
+bool same_requested_ruleset(const Ruleset& a, const Ruleset& b) {
+    return a.king_mode == b.king_mode && a.defender_hand_mode == b.defender_hand_mode &&
+           a.history_contract == b.history_contract && a.mudaai_mode == b.mudaai_mode &&
+           a.uchifuzume == b.uchifuzume;
+}
+} // namespace
+
+VerifiedNominalView nominal_view_from_bundle(const NominalRequest& req, const NominalBundle& bundle,
+                                              const BundleVerification& checked) {
+    VerifiedNominalView view;
+    view.reason = Reason::VERIFICATION_FAILED;
+    if (bundle.root_sfen != req.root_sfen || bundle.attacker != req.attacker ||
+        checked.overall.status != VerificationStatus::VALID) {
+        if (checked.overall.status != VerificationStatus::VALID)
+            view.reason = verification_view_reason(checked);
+        return view;
+    }
+    if (bundle.strict_proof.empty()) {
+        // A genuinely empty UNKNOWN bundle is VALID but has no claims to expose.
+        view.reason = bundle.reason == Reason::NONE ? Reason::VERIFICATION_FAILED : bundle.reason;
+        return view;
+    }
+    const auto it = bundle.proofs.find(bundle.strict_proof);
+    ProofCertificate cert;
+    if (it == bundle.proofs.end() ||
+        parse_certificate_json(it->second, cert).status != VerificationStatus::VALID ||
+        !same_requested_ruleset(cert.header.ruleset, req.ruleset))
+        return view;
+    view.nominal = checked.nominal;
+    view.status = checked.status;
+    view.reason = bundle.reason;
+    view.strict_ub = checked.strict_ub;
+    view.pairs_yes = checked.yes;
+    view.pairs_no = checked.no;
+    view.pairs_unknown = checked.unknown;
+    view.evidence = bundle.records;
+    view.can_export_bundle = !bundle.proofs.empty();
+    return view;
+}
+
+VerifiedNominalView evaluate_nominal_for_cli(const std::string& root_sfen, Color attacker,
+                                             const Ruleset& ruleset, const NominalBudget& budget,
+                                             bool eligible) {
+    if (!eligible) {
+        VerifiedNominalView view;
+        view.reason = Reason::OUT_OF_SCOPE;
+        return view;
+    }
+    NominalRequest req;
+    req.root_sfen = root_sfen;
+    req.attacker = attacker;
+    req.ruleset = ruleset;
+    req.budget = budget;
+    // Strict proof is intentionally not supplied by the ordinary solver.
+    const NominalResult raw = NominalEvaluator::evaluate(req);
+    const BundleVerification checked = verify_bundle(raw.bundle, budget.verify);
+    return nominal_view_from_bundle(req, raw.bundle, checked);
+}
+
 } // namespace kagero::proof::nominal

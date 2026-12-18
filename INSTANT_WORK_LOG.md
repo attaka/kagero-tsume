@@ -23,5 +23,10 @@ Past results above are kept as the record of each session. Current state:
 - KT-INSTANT-005: committed and pushed. SHA 31ed668e30822a33f964e70f14df32b24de4538a
   - Phase 3A 18/18; Phase 3B 44/49 before the fix, 49/49 after.
   - JSON round trip, UNKNOWN on verification budget exhaustion, and diff check passed.
-- KT-INSTANT-006: not started; next implementation target.
+- KT-INSTANT-006: implemented; wrong-root and matching-root tests passed.
+- KT-INSTANT-007: specification updates present.
+- KT-INSTANT-008: CLI parsing and fail-closed gate implemented.
+- HEAD 51d40565d7da7cdfb4a587376cb50ad88871b383; ahead of origin by 3 commits; individual SHAs unverified.
+- Fresh make -B test exit 0: self-test 55/55, Phase 3A 18/18, 3B 51/51, CLI 95/95 (--skip-self-test); oracle skipped.
+- KT-INSTANT-009: not started; next implementation target.
 - Not done: external oracle comparison, independent audit, merge to main, tagging.

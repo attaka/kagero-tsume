@@ -457,11 +457,109 @@ void position_tests() {
     }
 }
 
+void integration_009_tests() {
+    NominalRequest req;
+    req.root_sfen = DROP_MUDAAI;
+    const auto raw = NominalEvaluator::evaluate(req);
+    const auto verified = verify_bundle(raw.bundle);
+    const auto good = nominal_view_from_bundle(req, raw.bundle, verified);
+    check(good.status == IntervalStatus::CERTIFIED && good.nominal == Interval{2, 2} &&
+          good.strict_ub == 3 && good.pairs_yes == 14 && good.pairs_no == 0 &&
+          good.pairs_unknown == 0 && good.evidence.size() == raw.bundle.records.size() &&
+          good.can_export_bundle, "009_verified_certified_and_evidence");
+
+    NominalBudget limited;
+    limited.max_extractions = 3;
+    const auto partial = evaluate_nominal_for_cli(DROP_MUDAAI, Color::BLACK, Ruleset::core_v1(), limited);
+    check(partial.status != IntervalStatus::CERTIFIED &&
+          partial.reason == Reason::NOMINAL_BUDGET_EXHAUSTED,
+          "009_extraction_budget_no_false_certification");
+
+    const auto out_of_scope = evaluate_nominal_for_cli(DROP_MUDAAI, Color::BLACK,
+                                                       Ruleset::core_v1(), {}, false);
+    check(out_of_scope.status == IntervalStatus::UNKNOWN &&
+          out_of_scope.reason == Reason::OUT_OF_SCOPE && out_of_scope.evidence.empty(),
+          "009_out_of_scope_without_evaluation");
+
+    {
+        NominalBundle bad = raw.bundle;
+        bad.nominal = Interval{1, 1};
+        auto failed = nominal_view_from_bundle(req, bad, verify_bundle(bad));
+        check(failed.status == IntervalStatus::UNKNOWN &&
+              failed.reason == Reason::VERIFICATION_FAILED && !failed.strict_ub &&
+              failed.evidence.empty() && !failed.can_export_bundle,
+              "009_invalid_bundle_hides_all_claims");
+    }
+    {
+        auto wrong_root = req;
+        wrong_root.root_sfen = VALID_INTERPOSITION;
+        const auto hidden = nominal_view_from_bundle(wrong_root, raw.bundle, verified);
+        auto wrong_attacker = req;
+        wrong_attacker.attacker = Color::WHITE;
+        const auto hidden2 = nominal_view_from_bundle(wrong_attacker, raw.bundle, verified);
+        check(hidden.reason == Reason::VERIFICATION_FAILED &&
+              hidden2.reason == Reason::VERIFICATION_FAILED &&
+              !hidden.nominal.lb && !hidden.nominal.ub && hidden.evidence.empty() &&
+              !hidden2.strict_ub && hidden2.evidence.empty(),
+              "009_root_and_attacker_mismatch_hidden");
+    }
+    {
+        auto wrong_rules = req;
+        wrong_rules.ruleset.king_mode = KingMode::DUAL_KING;
+        const auto hidden = nominal_view_from_bundle(wrong_rules, raw.bundle, verified);
+        check(hidden.status == IntervalStatus::UNKNOWN && hidden.evidence.empty() && !hidden.strict_ub,
+              "009_ruleset_mismatch_hidden");
+    }
+    {
+        VerifyBudget tiny;
+        tiny.max_verify_nodes = 1;
+        const auto withheld = nominal_view_from_bundle(req, raw.bundle, verify_bundle(raw.bundle, tiny));
+        check(withheld.status == IntervalStatus::UNKNOWN &&
+              withheld.reason == Reason::NOMINAL_BUDGET_EXHAUSTED &&
+              !withheld.strict_ub && withheld.evidence.empty(),
+              "009_verification_budget_hides_claims");
+    }
+    {
+        std::atomic<bool> stop{true};
+        NominalRequest stopped;
+        stopped.root_sfen = DROP_MUDAAI;
+        stopped.budget.external_stop = &stop;
+        const auto empty = NominalEvaluator::evaluate(stopped);
+        const auto checked = verify_bundle(empty.bundle);
+        const auto view = nominal_view_from_bundle(stopped, empty.bundle, checked);
+        check(checked.overall.status == VerificationStatus::VALID &&
+              view.status == IntervalStatus::UNKNOWN &&
+              view.reason == Reason::EXTERNAL_STOP &&
+              !view.strict_ub && view.evidence.empty() && !view.can_export_bundle,
+              "009_valid_empty_unknown_bundle");
+    }
+    {
+        const auto from_cli = evaluate_nominal_for_cli(DROP_MUDAAI, Color::BLACK,
+                                                      Ruleset::core_v1(), {});
+        check(from_cli.status == IntervalStatus::CERTIFIED &&
+              from_cli.nominal == good.nominal && from_cli.evidence == good.evidence,
+              "009_cli_adapter_verified_same_as_direct");
+    }
+    {
+        NominalBudget b;
+        b.max_pairs = 0;
+        NominalRequest r;
+        r.root_sfen = DROP_MUDAAI;
+        r.budget = b;
+        const auto unknown = NominalEvaluator::evaluate(r);
+        const auto view = nominal_view_from_bundle(r, unknown.bundle, verify_bundle(unknown.bundle));
+        check(view.pairs_unknown > 0 && view.status != IntervalStatus::CERTIFIED &&
+              view.evidence.size() == unknown.bundle.records.size(),
+              "009_verified_unknown_pairs_preserved");
+    }
+}
+
 } // namespace
 
 int main() {
     abstract_tests();
     position_tests();
+    integration_009_tests();
     std::cout << "Phase 3-2: " << g_pass << " passed, " << g_fail << " failed\n";
     kagero_test::print_summary("phase3b", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -26,7 +26,10 @@ Past results above are kept as the record of each session. Current state:
 - KT-INSTANT-006: implemented; wrong-root and matching-root tests passed.
 - KT-INSTANT-007: specification updates present.
 - KT-INSTANT-008: CLI parsing and fail-closed gate implemented.
-- HEAD 51d40565d7da7cdfb4a587376cb50ad88871b383; ahead of origin by 3 commits; individual SHAs unverified.
-- Fresh make -B test exit 0: self-test 55/55, Phase 3A 18/18, 3B 51/51, CLI 95/95 (--skip-self-test); oracle skipped.
-- KT-INSTANT-009: not started; next implementation target.
+- Committed and pushed through KT-INSTANT-009: ec98685a98145a7eb8271923c701851eb7b962e3 (origin/codex/instant-kagero). Individual SHAs for 006-008 unverified.
+- Latest make -B test exit 0: self-test 55/55, Phase 3A 18/18, Phase 3B 61/61, CLI 111/111 (--skip-self-test). External oracle skipped; diff_check exit 0.
+- KT-INSTANT-009: committed and pushed; verified nominal view adapter and 10 tests.
+- KT-INSTANT-010: text CLI Nominal line implemented; tests completed (100/100 at 010 stage); uncommitted.
+- KT-INSTANT-011: kagero.result.v1 JSON with certified evidence and fail-closed reasons; CLI 111/111; uncommitted.
+- KT-INSTANT-012: not started; next implementation target.
 - Not done: external oracle comparison, independent audit, merge to main, tagging.

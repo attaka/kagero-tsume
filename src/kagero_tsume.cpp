@@ -48,6 +48,7 @@
 #include "proof/extractor_mate.hpp"
 #include "proof/extractor_lb.hpp"
 #include "proof/extractor_nomate.hpp"
+#include "proof/nominal.hpp"
 
 namespace kagero {
 
@@ -10279,7 +10280,7 @@ inline void print_cli_usage(std::ostream& os) {
        << "  kagero_tsume --self-test\n"
        << "  kagero_tsume --bench\n"
        << "  kagero_tsume --verify-cert <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]\n"
-       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
+       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
        << "  kagero_tsume --usi\n";
 }
 
@@ -10527,6 +10528,117 @@ inline bool parse_cli_double(const char* s, double& out, double min_val) {
     return true;
 }
 
+// KT-INSTANT-011: one proof-aware JSON result; no text output on the --json path.
+inline std::string result_v1_json(
+    const kagero::SolveResult& res,
+    const std::optional<kagero::proof::nominal::VerifiedNominalView>& candidate,
+    bool sakui_mode, bool convention_enabled) {
+    using namespace kagero;
+    namespace n = kagero::proof::nominal;
+    auto quote = [](const std::string& s) { return "\"" + cli_json_escape(s) + "\""; };
+    auto endpoint = [](const std::optional<uint32_t>& value) {
+        if (!value) return std::string("null");
+        if (*value == n::INF) return std::string("\"inf\"");
+        return std::to_string(*value);
+    };
+    auto interval = [&](const n::Interval& v) {
+        return "[" + endpoint(v.lb) + "," + endpoint(v.ub) + "]";
+    };
+    auto pv_json = [&](const std::vector<Move>& pv) {
+        std::string s = "[";
+        for (size_t i = 0; i < pv.size(); ++i) {
+            if (i) s += ",";
+            s += quote(pv[i].to_usi());
+        }
+        return s + "]";
+    };
+    auto stop_reason = [](AbortReason a) -> const char* {
+        switch (a) {
+            case AbortReason::NONE: return "none";
+            case AbortReason::NODE_LIMIT: return "node_limit";
+            case AbortReason::TIME_LIMIT: return "time_limit";
+            case AbortReason::EXTERNAL_STOP: return "external_stop";
+            case AbortReason::DEPTH_LIMIT: return "nominal_budget_exhausted";
+            case AbortReason::VERIFICATION_FAILED:
+            case AbortReason::MOVELIST_OVERFLOW: return "verification_failed";
+        }
+        return "verification_failed";
+    };
+    const bool mate_verified = res.verdict == Verdict::MATE && res.verified;
+    const bool exact = mate_verified && res.shortest_proven && res.strict_claim == "strict_mate_exact";
+    const char* strict_status = mate_verified ? (exact ? "CERTIFIED" : "UB_ONLY")
+                               : res.verdict == Verdict::NO_MATE ? "LB_ONLY" : "UNKNOWN";
+    const char* strict_reason = mate_verified || res.verdict == Verdict::NO_MATE
+        ? (exact ? "none" : stop_reason(res.abort_reason)) : stop_reason(res.abort_reason);
+    if (std::string(strict_reason) == "none" && strict_status == std::string("UNKNOWN"))
+        strict_reason = "verification_failed";
+
+    const n::VerifiedNominalView disabled;
+    const auto& v = candidate ? *candidate : disabled;
+    const bool convention_ok = convention_enabled && mate_verified && !res.mudaai_excluded_pv.empty() &&
+                               res.mudaai_status == "OPERATIONAL";
+    std::string convention_reason = "none";
+    if (!convention_ok) {
+        if (!convention_enabled) convention_reason = "nominal_disabled";
+        else if (res.verdict != Verdict::MATE) convention_reason = "out_of_scope";
+        else convention_reason = res.mudaai_reason == "none"
+            ? "nominal_budget_exhausted" : res.mudaai_reason;
+        if (convention_reason != "node_limit" && convention_reason != "time_limit" &&
+            convention_reason != "external_stop" && convention_reason != "nominal_budget_exhausted" &&
+            convention_reason != "nominal_disabled" && convention_reason != "out_of_scope" &&
+            convention_reason != "path_dependent" && convention_reason != "verification_failed")
+            convention_reason = "verification_failed";
+    }
+    const bool sakui_ok = sakui_mode && mate_verified && !res.sakui_candidates.empty();
+    std::ostringstream os;
+    os << "{\"format\":\"kagero.result.v1\",\"verdict\":"
+       << quote(res.verdict == Verdict::MATE ? "MATE"
+                : res.verdict == Verdict::NO_MATE ? "NO_MATE" : "UNKNOWN");
+    os << ",\"strict\":{\"status\":" << quote(strict_status)
+       << ",\"plies\":";
+    if (mate_verified) os << res.verified_max_plies;
+    else if (res.verdict == Verdict::NO_MATE) os << "\"inf\"";
+    else os << "null";
+    os << ",\"reason\":" << quote(strict_reason)
+       << ",\"pv_usi\":" << (mate_verified ? pv_json(res.pv) : "[]") << "}";
+    os << ",\"nominal\":{\"status\":" << quote(n::to_string(v.status))
+       << ",\"lb\":" << endpoint(v.nominal.lb)
+       << ",\"ub\":" << endpoint(v.nominal.ub)
+       << ",\"reason\":" << quote(n::to_string(v.reason))
+       << ",\"pairs\":{\"yes\":" << v.pairs_yes
+       << ",\"no\":" << v.pairs_no
+       << ",\"unknown\":" << v.pairs_unknown
+       << "},\"pv_usi\":[]}";
+    os << ",\"convention\":{\"status\":" << quote(convention_ok ? "OPERATIONAL" : "UNKNOWN")
+       << ",\"plies\":";
+    if (convention_ok) os << res.mudaai_excluded_plies;
+    else os << "null";
+    os << ",\"reason\":" << quote(convention_reason) << ",\"method\":";
+    if (convention_ok) os << quote(res.mudaai_method);
+    else os << "null";
+    os << ",\"pv_usi\":" << (convention_ok ? pv_json(res.mudaai_excluded_pv) : "[]") << "}";
+    os << ",\"sakui\":{\"status\":" << quote(sakui_ok ? "OPERATIONAL" : "UNKNOWN")
+       << ",\"count\":" << (sakui_ok ? res.sakui_candidates.size() : 0)
+       << ",\"truncated\":" << (sakui_ok && res.sakui_truncated ? "true" : "false")
+       << ",\"reason\":" << quote(sakui_ok ? "none" : (sakui_mode && mate_verified
+            ? "nominal_budget_exhausted" : "out_of_scope")) << "}";
+    os << ",\"evidence\":[";
+    for (size_t i = 0; i < v.evidence.size(); ++i) {
+        if (i) os << ",";
+        const auto& e = v.evidence[i];
+        os << "{\"pair_id\":" << quote(e.pair_id)
+           << ",\"parent_sfen\":" << quote(e.parent_sfen)
+           << ",\"interposition\":" << quote(e.interposition)
+           << ",\"capture\":" << quote(e.capture)
+           << ",\"v_base\":" << interval(e.v_base)
+           << ",\"v_pair\":" << interval(e.v_pair)
+           << ",\"verdict\":" << quote(n::to_string(e.verdict))
+           << ",\"reason\":" << quote(n::to_string(e.reason)) << "}";
+    }
+    os << "]}";
+    return os.str();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -10603,6 +10715,7 @@ int main(int argc, char** argv) {
         double nominal_ms = 3000.0;
         // KT-INSTANT-008: candidate-B CLI settings are parsed here but remain gated until 009/010.
         bool candidate_b = false;
+        bool json_output = false;
         bool candidate_b_ms_explicit = false;
         uint64_t candidate_b_ms = 3000;
         DfPnSolver::ConventionRuleset rules;
@@ -10618,6 +10731,8 @@ int main(int argc, char** argv) {
             std::string arg = argv[i];
             if (arg == "--shortest") {
                 shortest = true;
+            } else if (arg == "--json") {
+                json_output = true;
             } else if (arg == "--candidate-b") {
                 candidate_b = true;
             } else if (arg == "--candidate-b-ms") {
@@ -10786,15 +10901,12 @@ int main(int argc, char** argv) {
             std::cerr << "Error: --candidate-b-ms requires --candidate-b\n";
             return 2;
         }
-        if (candidate_b && (unique || export_cert_requested)) {
-            std::cerr << "Error: --candidate-b cannot be combined with --unique or --export-cert\n";
+        if (json_output && (unique || export_cert_requested || run_eval)) {
+            std::cerr << "Error: --json cannot be combined with --unique, --export-cert or --eval\n";
             return 2;
         }
-        if (candidate_b) {
-            // A valid budget (default: 3000 ms) has been parsed independently from convention settings.
-            // No nominal evaluator or output is exposed until KT-INSTANT-009/010.
-            std::cerr << "Error: --candidate-b evaluation is not available until Phase 3-3 integration"
-                      << " (configured budget " << candidate_b_ms << " ms)\n";
+        if (candidate_b && (unique || export_cert_requested)) {
+            std::cerr << "Error: --candidate-b cannot be combined with --unique or --export-cert\n";
             return 2;
         }
         if (unique && (run_eval || sakui_mode)) {
@@ -10906,12 +11018,61 @@ int main(int argc, char** argv) {
             }
         }
         auto res = solver.solve(pos, cfg);
+        if (!find_nominal && res.verdict == Verdict::MATE) {
+            // No convention computation was requested, even if the strict path has a PV.
+            res.mudaai_status = "UNKNOWN";
+            res.mudaai_reason = "nominal_disabled";
+            res.mudaai_method = "disabled";
+        }
+        std::optional<proof::nominal::VerifiedNominalView> candidate_b_view;
+        if (candidate_b) {
+            if (res.verdict == Verdict::MATE && res.verified) {
+                proof::nominal::NominalBudget budget;
+                budget.max_time_ms = static_cast<double>(candidate_b_ms);
+                candidate_b_view = proof::nominal::evaluate_nominal_for_cli(
+                    sfen, pos.side == BLACK ? proof::Color::BLACK : proof::Color::WHITE,
+                    proof::Ruleset::core_v1(), budget);
+            } else {
+                proof::nominal::VerifiedNominalView view;
+                view.reason = proof::nominal::Reason::OUT_OF_SCOPE;
+                if (res.verdict == Verdict::UNKNOWN) {
+                    switch (res.abort_reason) {
+                        case AbortReason::NODE_LIMIT: view.reason = proof::nominal::Reason::NODE_LIMIT; break;
+                        case AbortReason::TIME_LIMIT: view.reason = proof::nominal::Reason::TIME_LIMIT; break;
+                        case AbortReason::EXTERNAL_STOP: view.reason = proof::nominal::Reason::EXTERNAL_STOP; break;
+                        case AbortReason::VERIFICATION_FAILED:
+                            view.reason = proof::nominal::Reason::VERIFICATION_FAILED; break;
+                        default: break;
+                    }
+                }
+                candidate_b_view = view;
+            }
+        }
+        auto print_candidate_b = [&]() {
+            if (!candidate_b_view) return;
+            const auto& v = *candidate_b_view;
+            auto endpoint = [](const std::optional<uint32_t>& n) {
+                if (!n) return std::string("null");
+                if (*n == proof::nominal::INF) return std::string("inf");
+                return std::to_string(*n);
+            };
+            std::cout << "Nominal : status=" << proof::nominal::to_string(v.status)
+                      << " lb=" << endpoint(v.nominal.lb) << " ub=" << endpoint(v.nominal.ub)
+                      << " pairs=yes:" << v.pairs_yes << ",no:" << v.pairs_no
+                      << ",unknown:" << v.pairs_unknown
+                      << " reason=" << proof::nominal::to_string(v.reason) << "\n";
+        };
+        if (json_output) {
+            std::cout << result_v1_json(res, candidate_b_view, sakui_mode, find_nominal) << "\n";
+            return 0;
+        }
         if (res.verdict == Verdict::MATE) {
             std::cout << "Verdict : MATE (verified=" << (res.verified ? "YES" : "NO")
                       << ", plies=" << res.verified_max_plies << (shortest ? (res.shortest_proven ? ", shortest=YES" : ", shortest=NO") : "") << ")"
                       << (res.verified ? (std::string(" claim=") + res.strict_claim + (res.surplus ? " surplus=YES" : " surplus=NO") + " surplus_r=" + std::to_string(res.surplus_count)) : "") << "\n"
                       << "PV (JP) : " << format_pv_jp(res.pv) << "\n"
                       << "PV (USI): " << format_pv_usi(res.pv) << "\n";
+            print_candidate_b();
             if (res.verified && !res.mudaai_excluded_pv.empty()) {
                 std::cout << "NoMudaai: plies=" << res.mudaai_excluded_plies
                           << " claim=" << res.mudaai_claim
@@ -10971,8 +11132,10 @@ int main(int argc, char** argv) {
             }
         } else if (res.verdict == Verdict::NO_MATE) {
             std::cout << "Verdict : NO_MATE\n";
+            print_candidate_b();
         } else {
             std::cout << "Verdict : UNKNOWN (reason=" << abort_reason_str(res.abort_reason) << ")\n";
+            print_candidate_b();
         }
         std::cout << "Stats   : nodes=" << res.stats.nodes
                   << " tt_hits=" << res.stats.tt_hits

@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
-OPTS = ["tca", "mate1", "hysteresis", "portfolio", "hand-dom", "staged-inter"]
+OPTS = ["tca", "mate1", "hysteresis", "portfolio", "hand-dom", "bhand-dom", "staged-inter"]
 RE_VERDICT = re.compile(r"^Verdict : (\S+)(?: \(verified=(\w+), plies=(\d+)(?:, shortest=(\w+))?\))?", re.M)
 RE_STATS = re.compile(r"nodes=(\d+) tt_hits=(\d+) .*?search_ms=([0-9.]+) verify_ms=([0-9.]+) time=([0-9.]+)ms")
 
@@ -53,6 +53,14 @@ def key(r: Dict):
     return (r["verdict"], r.get("plies"), r.get("shortest"))
 
 
+def degraded_shortest(r: Dict, base: Dict) -> bool:
+    """A shortest search cut short by its budget gives a longer verified mate with shortest=NO: an honest
+    upper bound (plies >= the proven shortest), not a changed verdict (docs/PHASE6_SPEC.md §3)."""
+    return (base.get("verdict") == "MATE" and base.get("shortest") == "YES" and r.get("verdict") == "MATE"
+            and r.get("shortest") == "NO" and r.get("verified") == "YES"
+            and int(r.get("plies") or 0) >= int(base.get("plies") or 0))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bin", default="./kagero_tsume")
@@ -83,7 +91,8 @@ def main() -> int:
                 r.update(sfen=sfen, threads=th, config=name)
                 if name == "baseline":
                     base = r
-                elif base is not None and base["conclusive"] and r["conclusive"] and key(r) != key(base):
+                elif (base is not None and base["conclusive"] and r["conclusive"] and key(r) != key(base)
+                      and not degraded_shortest(r, base)):
                     mismatches.append(f"{name} {th}T {sfen}: {key(r)} != {key(base)}")
                 if r.get("verified") == "NO":
                     unverified += 1

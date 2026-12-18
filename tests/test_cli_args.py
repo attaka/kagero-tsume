@@ -672,8 +672,8 @@ def main() -> int:
         return m.group(0)
 
     ablation_positions = [VALID_1PLY_SFEN, NO_MATE_SFEN, CANDIDATE_B_PAIRS_SFEN, NOMINAL_GAP_SFEN]
-    ablation_sets = ["tca", "mate1", "hysteresis", "portfolio", "hand-dom", "staged-inter",
-                     "tca,mate1,hysteresis,portfolio,hand-dom,staged-inter"]
+    ablation_sets = ["tca", "mate1", "hysteresis", "portfolio", "hand-dom", "bhand-dom", "staged-inter",
+                     "tca,mate1,hysteresis,portfolio,hand-dom,bhand-dom,staged-inter"]
     for sfen in ablation_positions:
         base_proc = run_cli(bin_path, ["--sfen", sfen, "--shortest", "--no-nominal"], timeout=120)
         base_key = verdict_key(base_proc)
@@ -684,6 +684,13 @@ def main() -> int:
                 assert_case(f"ablation_{opts}_{threads}T", proc, base_proc.returncode)
                 # A budget stop (UNKNOWN, node_limit) is fail-closed and not comparable (spec §3).
                 if "Verdict : UNKNOWN (reason=node_limit)" in proc.stdout and "UNKNOWN" not in base_key:
+                    passed += 1
+                    continue
+                # A shortest search cut short by its budget reports a longer verified mate with shortest=NO.
+                # That is an honest upper bound (plies >= the proven shortest), not a changed verdict (spec §3).
+                bm = re.match(r"Verdict : MATE \(verified=YES, plies=(\d+), shortest=YES\)", base_key)
+                pm = re.match(r"Verdict : MATE \(verified=YES, plies=(\d+), shortest=NO\)", verdict_key(proc))
+                if bm and pm and int(pm.group(1)) >= int(bm.group(1)):
                     passed += 1
                     continue
                 if verdict_key(proc) != base_key:

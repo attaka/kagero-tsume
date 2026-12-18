@@ -193,6 +193,8 @@ rust-tsume（RT）とは独立した実装を維持し、相互検証によっ�
   - 探索ノード数、探索時間、証明検証時間、ピークメモリ使用量、NPS
 - 評価対象には formal-50、長編詰将棋、既知の難問、合成回帰局面を含める。
 
+- **状況**：5-1（`kagero.result.v1` に `stats` を追加、`bench/run_kagero_bench.py` を JSON 読みへ移行）まで。仕様と未実施項目は `docs/PHASE5_SPEC.md`。
+
 ---
 
 ## Phase 6：探索性能の向上

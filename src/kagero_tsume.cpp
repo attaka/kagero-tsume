@@ -2152,7 +2152,16 @@ public:
         if (res.mudaai_excluded_plies != 1) return false;
         // Force start_depth = 3 (as when incumbent is 3-ply) so descend_from_best must test d = 1.
         auto nom = NominalExclusionSolver::select_nominal_pv(pos, res.pv, 3, 200000, 2000.0, this);
-        return (nom.found && nom.pv.size() == 1);
+        if (!(nom.found && nom.pv.size() == 1)) return false;
+        // Nominal TT sizing: the default budget keeps 2^17 clusters; long searches get a larger table
+        // (capped), and the large-table path must give the same answer.
+        if (NominalExclusionSolver::nominal_tt_clusters_for_budget(3000000) != (size_t{1} << 17) ||
+            NominalExclusionSolver::nominal_tt_clusters_for_budget(80000000) != (size_t{1} << 20) ||
+            NominalExclusionSolver::nominal_tt_clusters_for_budget(UINT64_MAX) != (size_t{1} << 20)) {
+            return false;
+        }
+        auto nom_big = NominalExclusionSolver::select_nominal_pv(pos, res.pv, 3, 80000000, 2000.0, this);
+        return (nom_big.found && nom_big.pv == nom.pv);
     }
 
     // Regression: verify minimax-sound PV minimization never over-shortens a line below
@@ -6242,6 +6251,9 @@ private:
     class NominalExclusionSolver {
     public:
         static constexpr int SELECT_NOMINAL_EXTRA_PLIES = 24;
+        // Minimum strict length at which select_nominal_pv probes max_depth with a capped budget before
+        // committing the full budget to it (shorter problems are cheap enough to solve directly).
+        static constexpr int ASCEND_MIN_DEPTH = 9;
 
         struct Result {
             std::vector<Move> pv;
@@ -6271,10 +6283,15 @@ private:
             : max_nodes_(max_nodes), max_ms_(max_ms),
               hint_solver_(hint_solver), max_surplus_(max_surplus),
               futility_oracle_(futility_oracle), target_len_(target_len),
-              t0_(std::chrono::steady_clock::now()) {}
+              t0_(std::chrono::steady_clock::now()),
+              ntt_mask_(ntt_clusters_for_budget(max_nodes) - 1) {}
 
         static inline uint64_t nominal_key_of(const Position& pos) {
             return nominal_key(pos);
+        }
+
+        static size_t nominal_tt_clusters_for_budget(uint64_t max_nodes) {
+            return ntt_clusters_for_budget(max_nodes);
         }
 
         int is_mate_modulo(Position& pos, uint64_t max_nodes, double max_ms) {
@@ -6437,12 +6454,64 @@ private:
             if (start_depth < max_depth) {
                 // Probe incumbent length with a capped budget so artificially short post_filter cuts
                 // (e.g. cut_plies > 0) don't burn the entire budget trying to disprove an unreachable depth.
-                s1.max_nodes_ = std::min<uint64_t>(200000, std::max<uint64_t>(20000, max_nodes / 10));
+                s1.max_nodes_ = std::min<uint64_t>({200000, std::max<uint64_t>(20000, max_nodes / 10), max_nodes});
                 s1.max_ms_ = std::min(max_ms * 0.15, 600.0);
                 r0 = try_depth(start_depth, best_ev);
                 s1.aborted_ = false;
                 s1.max_nodes_ = max_nodes;
                 s1.max_ms_ = max_ms;
+            } else if (max_depth >= ASCEND_MIN_DEPTH) {
+                // No shorter incumbent: probe max_depth with the same capped budget first. A long strict mate
+                // whose nominal length is much shorter makes the full-depth proof very expensive (the bounded
+                // df-pn+ keeps expanding long lines it is allowed to take), so when the probe is inconclusive
+                // we deepen from below, as for an inconclusive incumbent probe, before spending the rest on
+                // max_depth.
+                s1.max_nodes_ = std::min<uint64_t>({200000, std::max<uint64_t>(20000, max_nodes / 10), max_nodes});
+                s1.max_ms_ = std::min(max_ms * 0.15, 600.0);
+                r0 = try_depth(start_depth, best_ev);
+                s1.aborted_ = false;
+                s1.max_nodes_ = max_nodes;
+                s1.max_ms_ = max_ms;
+                if (r0 < 0) {
+                    // Ascending scan with a capped share of the budget; the rest is kept for max_depth so a
+                    // budget-limited scan never loses the strict-length nominal mate.
+                    uint64_t used = s1.nodes_;
+                    uint64_t rem = (max_nodes > used) ? (max_nodes - used) : 0;
+                    double used_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - s1.t0_).count();
+                    s1.max_nodes_ = used + (rem / 4) * 3;
+                    s1.max_ms_ = used_ms + std::max(0.0, max_ms - used_ms) * 0.75;
+                    int asc_lb = -1;
+                    for (int d = 1; d < max_depth && !have_best; d += 2) {
+                        Eval cand;
+                        int r = try_depth(d, cand);
+                        if (r == 1) {
+                            best_ev = std::move(cand);
+                            have_best = true;
+                        } else if (r == 0) {
+                            asc_lb = d;
+                        } else {
+                            break;
+                        }
+                    }
+                    s1.aborted_ = false;
+                    s1.max_nodes_ = max_nodes;
+                    s1.max_ms_ = max_ms;
+                    if (!have_best) {
+                        Eval cand;
+                        int r = try_depth(max_depth, cand);
+                        if (r == 1) {
+                            best_ev = std::move(cand);
+                            have_best = true;
+                            descend_from_best(asc_lb);
+                        } else if (r == 0) {
+                            return {{}, false, s1.nodes_, {}, false};
+                        } else {
+                            exhausted = true;
+                        }
+                    }
+                    r0 = 2; // handled
+                }
             } else {
                 r0 = try_depth(start_depth, best_ev);
             }
@@ -6477,6 +6546,23 @@ private:
                     }
                 }
             } else if (start_depth < max_depth) {
+                // The probe at the incumbent length was inconclusive (typically: the strict mate is long
+                // because futile interpositions count as real defences, while the nominal mate is much
+                // shorter). Deepen from below instead of jumping to max_depth: refuting a short depth is
+                // cheap, and the first depth that succeeds is the minimal one.
+                for (int d = 1; d < start_depth && !have_best; d += 2) {
+                    Eval cand;
+                    int r = try_depth(d, cand);
+                    if (r == 1) {
+                        best_ev = std::move(cand);
+                        have_best = true;
+                    } else if (r != 0) {
+                        exhausted = true;
+                        break;
+                    }
+                }
+            }
+            if (!have_best && !exhausted && start_depth < max_depth && r0 < 0) {
                 Eval cand;
                 if (try_depth(max_depth, cand) == 1) {
                     best_ev = std::move(cand);
@@ -6803,8 +6889,19 @@ private:
             uint8_t pad = 0;
         };
         static constexpr size_t NTT_WAYS = 4;
-        static constexpr size_t NTT_CLUSTERS = (1u << 17); // 524288 entries (16 MB), lazy-allocated
-        static constexpr size_t NTT_MASK = NTT_CLUSTERS - 1;
+        // Table size scales with the node budget given at construction (lazy-allocated on first store):
+        // the default budget keeps the historical 2^17 clusters (16 MB); long nominal searches (tens of
+        // millions of nodes, many distinct (position, plies_left) pairs) thrash a 16 MB table and re-expand
+        // evicted subtrees, so they get up to 2^20 clusters (128 MB).
+        static constexpr size_t NTT_MIN_CLUSTERS = (1u << 17);
+        static constexpr size_t NTT_MAX_CLUSTERS = (1u << 20);
+        static constexpr uint64_t NTT_NODES_PER_CLUSTER = 32;
+        static size_t ntt_clusters_for_budget(uint64_t max_nodes) {
+            size_t c = NTT_MIN_CLUSTERS;
+            while (c < NTT_MAX_CLUSTERS && static_cast<uint64_t>(c) * NTT_NODES_PER_CLUSTER < max_nodes) c <<= 1;
+            return c;
+        }
+        size_t ntt_mask_ = NTT_MIN_CLUSTERS - 1;
         struct alignas(128) NTTCluster {
             NominalTTEntry e[NTT_WAYS];
         };
@@ -6817,7 +6914,7 @@ private:
 
         bool ntt_probe_disproven_only(uint64_t key, uint16_t plies_left) const {
             if (!ntt_ || key == 0) return false;
-            const auto& cl = ntt_[key & NTT_MASK];
+            const auto& cl = ntt_[key & ntt_mask_];
             for (size_t i = 0; i < NTT_WAYS; ++i) {
                 const auto& e = cl.e[i];
                 if (e.status == ST_DISPROVEN && e.key == key && e.plies_left >= plies_left) {
@@ -6834,7 +6931,7 @@ private:
                 return true;
             }
             if (!ntt_) return false;
-            const auto& cl = ntt_[key & NTT_MASK];
+            const auto& cl = ntt_[key & ntt_mask_];
             bool has_working = false;
             for (size_t i = 0; i < NTT_WAYS; ++i) {
                 const auto& e = cl.e[i];
@@ -6880,8 +6977,8 @@ private:
                     if (!best_move.is_none()) it->second.best_move = best_move;
                 }
             }
-            if (!ntt_) ntt_ = std::make_unique<NTTCluster[]>(NTT_CLUSTERS);
-            auto& cl = ntt_[key & NTT_MASK];
+            if (!ntt_) ntt_ = std::make_unique<NTTCluster[]>(ntt_mask_ + 1);
+            auto& cl = ntt_[key & ntt_mask_];
             for (size_t i = 0; i < NTT_WAYS; ++i) {
                 auto& e = cl.e[i];
                 if (e.status == ST_EMPTY || e.key != key) continue;

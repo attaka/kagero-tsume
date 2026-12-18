@@ -41,7 +41,7 @@ TEST_CXXFLAGS ?= -O2 -std=c++20 -Wall -Wextra -Werror -pthread
 # `make test` runs all self-contained checks; external comparisons in phase2b/2f
 # are explicitly skipped only when KAGERO_ORACLE_BIN is unset or empty.
 # Use `make test-oracle` to require the external oracle and both comparisons.
-test: test-self test-phase2 test-phase3 test-cli
+test: test-self test-phase2 test-phase3 test-cli test-ghi
 
 test-self: $(TARGET)
 	./$(TARGET) --self-test
@@ -74,6 +74,10 @@ test-phase3: $(PHASE3_BINS)
 
 test-cli: $(TARGET)
 	python3 tests/test_cli_args.py --bin ./$(TARGET) --skip-self-test
+
+# GHI / hand-dominance counterexample cores (independent oracle + kagero), PHASE6_SPEC.md item 8.
+test-ghi: $(TARGET)
+	python3 scripts/verify_counterexamples.py --with-kagero
 
 bench: $(TARGET)
 	./$(TARGET) --bench

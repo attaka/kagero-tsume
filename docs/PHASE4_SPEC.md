@@ -92,3 +92,6 @@ R0 は最終手だけ（Phase 3 §1 と同じ）。それ以外の成・不成�
 ### 9.2 (a) の実装（4-1）
 
 `kagero.cert.v2` ヘッダに任意の `root_move` を追加（`types.hpp`、`cert_json.cpp`、`extractor_mate.cpp` の書き出し、`verifier.cpp`、`extractor_lb.cpp` の `LowerBoundExtractionRequest::root_move`）。仕様は `CERTIFICATE_FORMAT.md` §6.1。価格付き（v2）要求でのみ指定できる。下界抽出器は根を単独の節点にして記憶化しない。テストは `tests/test_phase3c.cpp`（改ざん: 削除・不一致・入れ替え・v1）。名目評価器（`NominalRequest`）への配線は次の PR（4-2）。
+
+4-2a（配線済み）: `NominalRequest::root_move` を上界（`mate_at` / `mate_id`）・下界（`lower_bound`、v2 のみ）・`strict_cert` に伝え、束の `root_move` を `verify_bundle` が同じ制限で再検査する（`CERTIFICATE_FORMAT.md` §7.1・§7.3、`tests/test_phase3c.cpp`）。合法な王手でない `root_move` は `UNKNOWN`（`out_of_scope`）。
+4-2b（未着手）: 解の木の走査・所見の分類器・4 分類の判定器（`evaluate_composition` の置き換え）。

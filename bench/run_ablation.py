@@ -53,6 +53,14 @@ def key(r: Dict):
     return (r["verdict"], r.get("plies"), r.get("shortest"))
 
 
+def degraded_shortest(r: Dict, base: Dict) -> bool:
+    """A shortest search cut short by its budget gives a longer verified mate with shortest=NO: an honest
+    upper bound (plies >= the proven shortest), not a changed verdict (docs/PHASE6_SPEC.md §3)."""
+    return (base.get("verdict") == "MATE" and base.get("shortest") == "YES" and r.get("verdict") == "MATE"
+            and r.get("shortest") == "NO" and r.get("verified") == "YES"
+            and int(r.get("plies") or 0) >= int(base.get("plies") or 0))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bin", default="./kagero_tsume")
@@ -83,7 +91,8 @@ def main() -> int:
                 r.update(sfen=sfen, threads=th, config=name)
                 if name == "baseline":
                     base = r
-                elif base is not None and base["conclusive"] and r["conclusive"] and key(r) != key(base):
+                elif (base is not None and base["conclusive"] and r["conclusive"] and key(r) != key(base)
+                      and not degraded_shortest(r, base)):
                     mismatches.append(f"{name} {th}T {sfen}: {key(r)} != {key(base)}")
                 if r.get("verified") == "NO":
                     unverified += 1

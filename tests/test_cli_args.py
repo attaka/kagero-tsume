@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -144,7 +145,6 @@ def main() -> int:
         if not args.skip_self_test:
             proc = run_cli(bin_path, ["--self-test"], timeout=120)
             assert_case("self_test", proc, 0)
-            import re
             summary = re.search(r"^Summary: (\d+)/(\d+) passed\b", proc.stdout, re.MULTILINE)
             if not summary or int(summary[1]) == 0 or summary[1] != summary[2]: raise AssertionError(f"[self_test] missing or incomplete summary: {proc.stdout!r}")
             passed += 1
@@ -661,6 +661,37 @@ def main() -> int:
         for cname, cargs, exp_rc in abnormal_cases:
             assert_case(cname, run_cli(bin_path, cargs), exp_rc, stderr_nonempty=True)
             passed += 1
+
+    # Phase 6: ablation switches change search effort only, never a verdict (docs/PHASE6_SPEC.md §3).
+    def verdict_key(proc: subprocess.CompletedProcess[str]) -> str:
+        m = re.search(r"^Verdict : (\S+)(?: \(verified=(\w+), plies=(\d+)(?:, shortest=(\w+))?\))?", proc.stdout, re.M)
+        if not m:
+            raise AssertionError(f"[ablation] no Verdict line: {proc.stdout!r}")
+        if m.group(1) == "MATE" and m.group(2) != "YES":
+            raise AssertionError(f"[ablation] unverified mate: {m.group(0)}")
+        return m.group(0)
+
+    ablation_positions = [VALID_1PLY_SFEN, NO_MATE_SFEN, CANDIDATE_B_PAIRS_SFEN, NOMINAL_GAP_SFEN]
+    ablation_sets = ["tca", "mate1", "hysteresis", "portfolio", "staged-inter",
+                     "tca,mate1,hysteresis,portfolio,staged-inter"]
+    for sfen in ablation_positions:
+        base_proc = run_cli(bin_path, ["--sfen", sfen, "--shortest", "--no-nominal"], timeout=120)
+        base_key = verdict_key(base_proc)
+        for opts in ablation_sets:
+            for threads in ("1", "4"):
+                proc = run_cli(bin_path, ["--sfen", sfen, "--shortest", "--no-nominal", "--threads", threads,
+                                          "--opt-off", opts], timeout=120)
+                assert_case(f"ablation_{opts}_{threads}T", proc, base_proc.returncode)
+                if verdict_key(proc) != base_key:
+                    raise AssertionError(
+                        f"[ablation_{opts}_{threads}T] verdict changed: {verdict_key(proc)!r} != {base_key!r} "
+                        f"for {sfen}")
+                passed += 1
+    assert_case("opt_off_unknown_name", run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--opt-off", "bogus"]),
+                2, stderr_nonempty=True)
+    assert_case("opt_off_missing_value", run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--opt-off"]),
+                2, stderr_nonempty=True)
+    passed += 2
 
     print(f"test_cli_args: {passed}/{passed} PASSED")
     return 0

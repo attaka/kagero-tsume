@@ -234,6 +234,11 @@ void position_tests() {
         const auto right = NominalEvaluator::evaluate(req);
         check(right.bundle.nominal == a.bundle.nominal && verifies(right.bundle),
               "Strict_cert_matching_root_preserved", summary(right));
+        req.budget.max_extractions = 0;
+        const auto reused = NominalEvaluator::evaluate(req);
+        check(reused.bundle.strict_ub == a.bundle.strict_ub &&
+              reused.bundle.strict_proof == a.bundle.strict_proof && reused.extractions == 0,
+              "Strict_cert_reused_without_extraction", summary(reused));
     }
 
     // (c) moving interposition.
@@ -561,6 +566,18 @@ void integration_009_tests() {
         check(from_cli.status == IntervalStatus::CERTIFIED &&
               from_cli.nominal == good.nominal && from_cli.evidence == good.evidence,
               "009_cli_adapter_verified_same_as_direct");
+    }
+    {
+        NominalBudget budget;
+        budget.max_pairs = 13;
+        NominalRequest request;
+        request.root_sfen = DROP_MUDAAI;
+        request.budget = budget;
+        const auto result = NominalEvaluator::evaluate(request);
+        const auto view = nominal_view_from_bundle(request, result.bundle, verify_bundle(result.bundle));
+        check(view.pairs_unknown > 0 && view.status == IntervalStatus::CERTIFIED &&
+              view.nominal.lb == view.nominal.ub,
+              "009_certified_with_unknown_pairs");
     }
     {
         NominalBudget b;

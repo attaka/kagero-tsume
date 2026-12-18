@@ -2085,6 +2085,12 @@ struct SolverConfig {
     bool verify_proof = true;
     bool find_nominal = false;
     bool staged_interpositions = true;
+    // Phase 6 ablation switches (docs/PHASE6_SPEC.md). Each only changes search order/efficiency,
+    // never the semantics of a verdict: every verdict is still proven or verified independently.
+    bool opt_tca = true;        // df-pn+ threshold control: bump thresholds once before returning to the parent
+    bool opt_mate1 = true;      // immediate mate-in-1 detection at OR nodes of the unbounded search only (the bounded search depends on it for correctness)
+    bool opt_hysteresis = true; // 1+eps threshold hysteresis (off: +1 only)
+    bool opt_portfolio = true;  // shallow-depth move-order diversification of non-zero workers
     bool sakui_mode = false;
     size_t sakui_max_pvs = 32;
     uint64_t nominal_max_nodes = 3000000;
@@ -2240,6 +2246,10 @@ public:
         max_nodes_ = cfg.max_nodes;
         max_depth_ = cfg.max_depth;
         staged_interpositions_ = cfg.staged_interpositions;
+        opt_tca_ = cfg.opt_tca;
+        opt_mate1_ = cfg.opt_mate1;
+        opt_hysteresis_ = cfg.opt_hysteresis;
+        opt_portfolio_ = cfg.opt_portfolio;
         aborted_ = false;
         abort_reason_ = AbortReason::NONE;
         btt_valid_for_current_solve_ = false;
@@ -3222,6 +3232,10 @@ public:
                 max_nodes_ = cap;
                 max_depth_ = cfg.max_depth;
                 staged_interpositions_ = cfg.staged_interpositions;
+                opt_tca_ = cfg.opt_tca;
+                opt_mate1_ = cfg.opt_mate1;
+                opt_hysteresis_ = cfg.opt_hysteresis;
+                opt_portfolio_ = cfg.opt_portfolio;
                 aborted_ = false;
                 abort_reason_ = AbortReason::NONE;
                 path_.clear();
@@ -3542,6 +3556,10 @@ private:
     std::chrono::steady_clock::time_point deadline_{};
     std::atomic<bool>* external_stop_ = nullptr;
     bool staged_interpositions_ = true;
+    bool opt_tca_ = true;
+    bool opt_mate1_ = true;
+    bool opt_hysteresis_ = true;
+    bool opt_portfolio_ = true;
     int worker_id_ = 0;
 
     inline bool check_time_or_stop(AbortReason& out_reason) const {
@@ -4245,6 +4263,7 @@ private:
         if (is_or) {
             pos.generate_checks(moves);
             for (Move m : moves) {
+                if (!opt_mate1_) break;
                 pos.do_move(m);
                 bool mated = !pos.has_any_evasion(WHITE);
                 Hand child_ph = HAND_EMPTY;
@@ -4393,7 +4412,7 @@ private:
         }
         bool tca_applied = false;
         static constexpr uint32_t HYST_SHIFT[4] = {3, 2, 1, 4};
-        const uint32_t hshift = HYST_SHIFT[tid & 3];
+        const uint32_t hshift = opt_hysteresis_ ? HYST_SHIFT[tid & 3] : 31u;
         uint32_t iter = 0;
 
         while (!labort && !(PAR && cx.stop_flag->load(std::memory_order_relaxed))) {
@@ -4504,7 +4523,7 @@ private:
                 return {INF_PN, 0, dh, Move::none(), impure, disproof_trunc};
             }
             if (cur_pn >= th_pn || cur_dn >= th_dn) {
-                if (has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
+                if (opt_tca_ && has_old_child && !tca_applied && th_pn < INF_PN - 1 && th_dn < INF_PN - 1) {
                     tca_applied = true;
                     lst.tca_bumps++;
                     if (cur_pn >= th_pn) th_pn = sat_add(cur_pn, 1);
@@ -4534,7 +4553,7 @@ private:
 
             // Bounded shallow-depth portfolio diversification for non-zero workers
             size_t pick = best_idx;
-            if (PAR && tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
+            if (PAR && opt_portfolio_ && tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
                 const uint32_t bound = sat_add(min1, std::max<uint32_t>(4u, min1));
                 if (tid >= 2 && awake > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
                     const uint32_t* arr = is_or ? c_pn : c_dn;
@@ -5416,7 +5435,7 @@ private:
         }
         Move best_move = moves[0];
         static constexpr uint32_t HYST_SHIFT[4] = {3, 2, 1, 4};
-        const uint32_t hshift = HYST_SHIFT[tid & 3];
+        const uint32_t hshift = opt_hysteresis_ ? HYST_SHIFT[tid & 3] : 31u;
         uint32_t iter = 0;
 
         while (!labort && !(PAR && cx.stop_flag->load(std::memory_order_relaxed))) {
@@ -5498,7 +5517,7 @@ private:
 
             // Bounded shallow-depth portfolio diversification for non-zero workers
             size_t pick = best_idx;
-            if (PAR && tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
+            if (PAR && opt_portfolio_ && tid > 0 && depth <= 6 && awake > 1 && min2 < INF_PN) {
                 const uint32_t bound = sat_add(min1, std::max<uint32_t>(4u, min1));
                 if (tid >= 2 && awake > 2 && ((iter + static_cast<uint32_t>(depth * 5 + tid)) % 7u == 0)) {
                     const uint32_t* arr = is_or ? c_pn : c_dn;
@@ -10377,7 +10396,7 @@ inline void print_cli_usage(std::ostream& os) {
        << "  kagero_tsume --self-test\n"
        << "  kagero_tsume --bench\n"
        << "  kagero_tsume --verify-cert <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]\n"
-       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--export-bundle PATH] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
+       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--export-bundle PATH] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--opt-off tca,mate1,hysteresis,portfolio,staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
        << "  kagero_tsume --usi\n";
 }
 
@@ -10802,6 +10821,7 @@ int main(int argc, char** argv) {
         bool run_eval = false;
         bool find_nominal = true;
         bool staged_inter = true;
+        bool opt_tca = true, opt_mate1 = true, opt_hysteresis = true, opt_portfolio = true;
         bool sakui_mode = false;
         size_t sakui_max_pvs = 32;
         uint64_t max_nodes = 10000000;
@@ -10859,6 +10879,30 @@ int main(int argc, char** argv) {
                 find_nominal = false;
             } else if (arg == "--no-staged-inter") {
                 staged_inter = false;
+            } else if (arg == "--opt-off") {
+                // Phase 6 ablation: comma-separated list of tca,mate1,hysteresis,portfolio,staged-inter.
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --opt-off\n";
+                    return 2;
+                }
+                std::string list = argv[++i];
+                size_t b = 0;
+                while (b <= list.size()) {
+                    size_t e = list.find(',', b);
+                    if (e == std::string::npos) e = list.size();
+                    const std::string name = list.substr(b, e - b);
+                    if (name == "tca") opt_tca = false;
+                    else if (name == "mate1") opt_mate1 = false;
+                    else if (name == "hysteresis") opt_hysteresis = false;
+                    else if (name == "portfolio") opt_portfolio = false;
+                    else if (name == "staged-inter") staged_inter = false;
+                    else {
+                        std::cerr << "Error: unknown optimization '" << name
+                                  << "' for --opt-off (tca, mate1, hysteresis, portfolio, staged-inter)\n";
+                        return 2;
+                    }
+                    b = e + 1;
+                }
             } else if (arg == "--sakui-max-pvs") {
                 if (i + 1 >= argc) {
                     std::cerr << "Error: missing value for --sakui-max-pvs\n";
@@ -11068,6 +11112,10 @@ int main(int argc, char** argv) {
         cfg.verify_proof = true;
         cfg.find_nominal = find_nominal;
         cfg.staged_interpositions = staged_inter;
+        cfg.opt_tca = opt_tca;
+        cfg.opt_mate1 = opt_mate1;
+        cfg.opt_hysteresis = opt_hysteresis;
+        cfg.opt_portfolio = opt_portfolio;
         cfg.sakui_mode = sakui_mode;
         cfg.sakui_max_pvs = sakui_max_pvs;
         cfg.nominal_max_nodes = nominal_nodes;

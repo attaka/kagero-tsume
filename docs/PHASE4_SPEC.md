@@ -99,3 +99,6 @@ R0 は最終手だけ（Phase 3 §1 と同じ）。それ以外の成・不成�
 ### 9.3 4-2b-1（所見の分類器と 4 分類の判定器）
 `src/proof/completeness.{hpp,cpp}`（§3 の分類表、§4 の判定、fail-closed。探索・証明書・局面は扱わない）と `tests/test_phase4a.cpp`（`make test-phase4`）。`promotion_equivalent` は注記件数に数えず `Complete` を妨げない。
 残りは 4-2b-2（解の木の走査で所見を集める部分、`evaluate_composition` の置き換え）。`kagero.completeness.v1` と CLI は 4-3・4-4。
+
+4-2b-2a（攻方側のみ）: `src/proof/completeness_walk.{hpp,cpp}` と `tests/test_phase4b.cpp`。作意をたどり、攻方節点の代替王手を oracle（`root_move` つき名目評価器 + `verify_bundle`）で調べ、`shorter_yozume` / `same_length_yozume` / `final_move_non_unique` / `promotion_equivalent` を集める（受理条件は `.hpp`、fail-closed）。
+玉方節点は作意の応手だけをたどり、各節点を未検証分岐（`proof_missing`）にするので `Complete` 系は出ない。残りは 4-2b-2b（玉方の応手の網羅、`variable_length_defence`）と 4-2b-2c（駒余り系の所見）。

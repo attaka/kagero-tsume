@@ -4,6 +4,7 @@
 #include "proof/verifier.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <optional>
 #include <set>
@@ -493,8 +494,24 @@ using KeySet = std::unordered_set<ExactBoardKey, ExactBoardKeyHash>;
 
 class Walker {
 public:
-    Walker(const WalkRequest& req, WalkResult& out) : req_(req), out_(out) {
-        oracle_ = req.oracle ? req.oracle : make_nominal_oracle(req.ruleset, req.attacker, req.budget);
+    Walker(const WalkRequest& req, WalkResult& out) : req_(req), out_(out), t0_(Clock::now()) {
+        if (req.oracle) {
+            oracle_ = req.oracle;
+        } else {
+            oracle_ = [this](const std::string& sfen, const std::optional<std::string>& root_move) {
+                nominal::NominalRequest nreq;
+                nreq.ruleset = req_.ruleset;
+                nreq.root_sfen = sfen;
+                nreq.attacker = req_.attacker;
+                nreq.root_move = root_move;
+                nreq.budget = req_.budget;
+                if (has_deadline()) {
+                    const double rem = remaining_ms();
+                    nreq.budget.max_time_ms = (rem > 0.0) ? rem : 0.001;
+                }
+                return OracleAnswer{nominal::NominalEvaluator::evaluate(nreq).bundle};
+            };
+        }
         view_fn_ = req.view_fn ? req.view_fn : ViewFn(verified_view);
         strict_history_parse_ = req.strict_history_parse;
     }
@@ -502,7 +519,20 @@ public:
     void run();
 
 private:
+    using Clock = std::chrono::steady_clock;
     using Path = std::vector<std::string>;
+
+    bool has_deadline() const { return req_.budget.max_time_ms > 0.0; }
+    double remaining_ms() const {
+        if (!has_deadline()) return 0.0;
+        return req_.budget.max_time_ms -
+               std::chrono::duration<double, std::milli>(Clock::now() - t0_).count();
+    }
+    bool budget_stopped() const {
+        if (req_.budget.external_stop && req_.budget.external_stop->load(std::memory_order_relaxed)) return true;
+        if (has_deadline() && remaining_ms() <= 0.0) return true;
+        return false;
+    }
 
     // An oracle answer for (p, m_opt) that passed (a)-(d) and history-revisit checks.
     struct Accepted {
@@ -569,6 +599,7 @@ private:
 
     const WalkRequest& req_;
     WalkResult& out_;
+    Clock::time_point t0_{};
     Oracle oracle_;
     ViewFn view_fn_;
     bool strict_history_parse_ = true;
@@ -583,6 +614,10 @@ private:
 std::optional<Walker::Accepted> Walker::ask(const ExactBoardKey& current_node, const std::string& sfen,
                                             const std::optional<std::string>& m, const Path& at, KeySet* out_keys,
                                             bool& history_revisit) {
+    if (budget_stopped()) {
+        unknown(at, UnknownReason::budget_exhausted);
+        return std::nullopt;
+    }
     Accepted a;
     try {
         a.bundle = oracle_(sfen, m).bundle;
@@ -1003,6 +1038,7 @@ bool Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::opti
 }
 
 void Walker::run() {
+    t0_ = Clock::now();
     out_.coverage_complete = false;
     if (is_two_king_position(req_.root_sfen, req_.ruleset, req_.attacker)) {
         out_.two_kings = true;

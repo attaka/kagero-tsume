@@ -11078,7 +11078,7 @@ int main(int argc, char** argv) {
         bool run_completeness = false;
         std::string export_completeness_path;
         bool completeness_ms_explicit = false;
-        uint64_t completeness_ms = 5000;
+        uint64_t completeness_ms = 30000;
         bool completeness_nodes_explicit = false;
         uint64_t completeness_nodes = 200000;
         bool completeness_pv_explicit = false;

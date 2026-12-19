@@ -396,6 +396,24 @@ private:
         std::vector<rules::UsiMove> ev;
         std::vector<Found> found;
     };
+    struct LbKey {
+        ExactBoardKey parent;
+        rules::UsiMove evasion;
+        uint32_t bound = 0;
+        bool operator==(const LbKey&) const = default;
+    };
+    struct LbKeyHash {
+        size_t operator()(const LbKey& k) const noexcept {
+            size_t h = ExactBoardKeyHash{}(k.parent);
+            h ^= std::hash<uint32_t>{}(k.bound) * 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            h ^= std::hash<std::string>{}(rules::format_usi_move(k.evasion)) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+    struct CachedLb {
+        std::optional<Found> found;
+        Reason reason = Reason::NONE;
+    };
 
     const NominalRequest& req_;
     Clock::time_point t0_;
@@ -403,6 +421,7 @@ private:
     Reason first_reason_ = Reason::NONE;
     NominalBundle bundle_;
     std::unordered_map<ExactBoardKey, Base, ExactBoardKeyHash> base_;
+    std::unordered_map<LbKey, CachedLb, LbKeyHash> base_lb_cache_;
     std::unordered_map<pricing::PairKey, size_t, pricing::PairKeyHash> rec_idx_;
     std::vector<pricing::PairKey> rec_key_;
     uint64_t classified_ = 0;
@@ -534,6 +553,28 @@ private:
         auto vr = IndependentVerifier::verify(cp, req_.budget.verify);
         if (vr.status != VerificationStatus::VALID) return std::nullopt;
         return Found{std::move(cp), vr.proven_upper_bound};
+    }
+
+    std::optional<Found> reprice_lb(const ProofCertificate& c, const PriceSpec& price, uint32_t required_bound) const {
+        ProofCertificate cp = c;
+        cp.header.price = price;
+        if (pricing::assign_edge_costs(cp).status != VerificationStatus::VALID) return std::nullopt;
+        auto vr = IndependentVerifier::verify(cp, req_.budget.verify);
+        if (vr.status != VerificationStatus::VALID) return std::nullopt;
+        const SatBound lb = vr.proven_lower_bound;
+        if (!lb.is_infinite() && lb.value() < required_bound) return std::nullopt;
+        return Found{std::move(cp), lb.is_infinite() ? INF : lb.value()};
+    }
+
+    const CachedLb& cached_unpriced_lb(const ExactBoardKey& parent, const std::string& sfen,
+                                       const rules::UsiMove& ev, uint32_t bound) {
+        const LbKey key{parent, ev, bound};
+        auto [it, inserted] = base_lb_cache_.try_emplace(key);
+        if (!inserted) return it->second;
+        Reason why = Reason::NONE;
+        it->second.found = lower_bound(sfen, {rules::format_usi_move(ev)}, std::nullopt, PriceSpec{}, bound, why);
+        it->second.reason = why;
+        return it->second;
     }
 
     Base& base(const ExactBoardKey& p) {
@@ -685,7 +726,13 @@ void Evaluator::classify(const pricing::PairKey& k) {
     const uint32_t A = b.found[ai].value;
 
     Reason why = Reason::NONE;
-    auto after = mate_id(sfen, {a_usi}, c_usi, PriceSpec{}, 1, req_.budget.max_value, 2, why);
+    std::optional<Found> after;
+    if (mate_root_plays(b.found[ai].cert, c_usi)) {
+        after = b.found[ai];
+    } else {
+        const uint32_t after_hi = std::min(req_.budget.max_value, u + 3u);
+        after = mate_id(sfen, {a_usi}, c_usi, PriceSpec{}, 1, after_hi, 2, why);
+    }
     if (!after.has_value()) {
         // Not found within max_value: either no mate after c (NoMate is out of scope in v1) or too long.
         set_unknown(rec(), why == Reason::NONE ? Reason::OUT_OF_SCOPE : why);
@@ -703,7 +750,16 @@ void Evaluator::classify(const pricing::PairKey& k) {
     if (other_dominates || v >= A) {
         // Predicted YES: V_e(P) >= u via the branch whose V_e value stays u - 1.
         const size_t xi = other_dominates ? bx : ai;
-        auto lb = lower_bound(sfen, {rules::format_usi_move(b.ev[xi])}, std::nullopt, e_price, u - 2u, why);
+        std::optional<Found> lb;
+        if (other_dominates) {
+            const CachedLb& clb = cached_unpriced_lb(k.parent, sfen, b.ev[bx], u - 2u);
+            if (clb.found.has_value()) {
+                lb = reprice_lb(clb.found->cert, e_price, u - 2u);
+            }
+        }
+        if (!lb.has_value()) {
+            lb = lower_bound(sfen, {rules::format_usi_move(b.ev[xi])}, std::nullopt, e_price, u - 2u, why);
+        }
         if (!lb.has_value()) {
             set_unknown(rec(), why);
             return;

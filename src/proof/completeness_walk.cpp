@@ -5,6 +5,10 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 namespace kagero::proof::completeness {
 
@@ -12,7 +16,7 @@ using nominal::IntervalStatus;
 using nominal::NominalBundle;
 
 Oracle make_nominal_oracle(const Ruleset& ruleset, Color attacker, const nominal::NominalBudget& budget) {
-    return [ruleset, attacker, budget](const std::string& sfen, const std::string& root_move) {
+    return [ruleset, attacker, budget](const std::string& sfen, const std::optional<std::string>& root_move) {
         nominal::NominalRequest req;
         req.ruleset = ruleset;
         req.root_sfen = sfen;
@@ -80,6 +84,44 @@ bool is_two_king_position(const std::string& sfen, Ruleset ruleset, Color attack
            VerificationStatus::VALID;
 }
 
+// Extracts the root attacker move from a verified ub_proof certificate and confirms it is a legal check at `p`.
+std::optional<std::string> extract_ub_root_move(const ExactBoardKey& p, const NominalBundle& b,
+                                                const Ruleset& ruleset, const VerifyBudget& verify_budget) {
+    if (!has_proof(b, b.ub_proof)) return std::nullopt;
+    ProofCertificate cert;
+    if (parse_certificate_json(b.proofs.at(*b.ub_proof), cert, ProfileScope::KAGERO_INTERNAL, verify_budget).status !=
+        VerificationStatus::VALID) {
+        return std::nullopt;
+    }
+    const DagNode* root = nullptr;
+    for (const auto& n : cert.dag.nodes) {
+        if (n.id == cert.dag.root) {
+            root = &n;
+            break;
+        }
+    }
+    if (!root || root->kind != DagNodeKind::ATTACK_OR || root->edges.size() != 1) return std::nullopt;
+    auto mv = rules::parse_usi_move(root->edges[0].move);
+    if (!mv) return std::nullopt;
+    const auto checks = rules::generate_legal_checks(p, ruleset);
+    if (std::find(checks.begin(), checks.end(), *mv) == checks.end()) return std::nullopt;
+    return rules::format_usi_move(*mv);
+}
+
+struct NodeBudgetKey {
+    ExactBoardKey board;
+    uint32_t rem = 0;
+    bool operator==(const NodeBudgetKey&) const = default;
+};
+
+struct NodeBudgetKeyHash {
+    size_t operator()(const NodeBudgetKey& k) const noexcept {
+        size_t h = ExactBoardKeyHash{}(k.board);
+        h ^= static_cast<size_t>(k.rem) * 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        return h;
+    }
+};
+
 class Walker {
 public:
     Walker(const WalkRequest& req, WalkResult& out) : req_(req), out_(out) {
@@ -92,7 +134,7 @@ public:
 private:
     using Path = std::vector<std::string>;
 
-    // An oracle answer for (p, m) that passed (a)-(d); only `view`'s interval and status are used.
+    // An oracle answer for (p, m_opt) that passed (a)-(d); only `view`'s interval, status, and evidence are used.
     struct Accepted {
         NominalBundle bundle;
         nominal::VerifiedNominalView view;
@@ -104,21 +146,46 @@ private:
     }
     void unknown(Path path, UnknownReason reason) { out_.unknown_branches.push_back({std::move(path), reason}); }
 
+    void record_finding(const Path& node_path, const std::string& move, FindingKind kind, const NominalBundle& b) {
+        Finding f;
+        f.path = node_path;
+        f.move = move;
+        f.kind = kind;
+        f.cert_sha256 = *b.ub_proof;
+        f.verified = true;  // (a)-(c) passed
+        out_.evidence[*b.ub_proof] = b.proofs.at(*b.ub_proof);
+        out_.findings.push_back(std::move(f));
+        out_.finding_bundles.push_back(nominal::bundle_to_json(b));
+    }
+
     // The accepted answer, or nullopt with the unverified branch `at` recorded.
-    std::optional<Accepted> ask(const std::string& sfen, const std::string& m, const Path& at);
+    std::optional<Accepted> ask(const std::string& sfen, const std::optional<std::string>& m, const Path& at);
 
     // Replays main_pv; false (with the input rejected) on any inconsistency.
     bool replay(std::vector<ExactBoardKey>& before);
-    void attacker_node(const ExactBoardKey& p, const Path& prefix, const std::string& sakui, uint32_t rem,
-                       bool last_sakui_move);
+
+    // Walks an attacker node p with planned move `sakui` and remaining budget `rem` (D_nominal units).
+    // When `spine_idx` is set, p is on `main_pv` at index `*spine_idx` and `before_` provides the spine keys.
+    void walk_attacker(const ExactBoardKey& p, const Path& prefix, const std::string& sakui, uint32_t rem,
+                       std::optional<size_t> spine_idx);
+
+    // Walks a defender node q = p·m* with remaining budget `r` (so child q·d has target `r - 1`).
+    // `star` is the accepted oracle answer for (p, m*) when available (supplies verified PairRecords for q).
+    void walk_defender(const ExactBoardKey& q, const Path& prefix, std::optional<rules::UsiMove> sakui_d, uint32_t r,
+                       const std::optional<Accepted>& star, std::optional<size_t> spine_idx);
 
     const WalkRequest& req_;
     WalkResult& out_;
     Oracle oracle_;
     ViewFn view_fn_;
+    std::vector<ExactBoardKey> before_;
+    std::unordered_set<ExactBoardKey, ExactBoardKeyHash> on_stack_;
+    std::unordered_set<NodeBudgetKey, NodeBudgetKeyHash> visited_attacker_;
+    std::unordered_set<NodeBudgetKey, NodeBudgetKeyHash> visited_defender_;
 };
 
-std::optional<Walker::Accepted> Walker::ask(const std::string& sfen, const std::string& m, const Path& at) {
+std::optional<Walker::Accepted> Walker::ask(const std::string& sfen, const std::optional<std::string>& m,
+                                            const Path& at) {
     Accepted a;
     try {
         a.bundle = oracle_(sfen, m).bundle;
@@ -179,67 +246,242 @@ bool Walker::replay(std::vector<ExactBoardKey>& before) {
     return true;
 }
 
-void Walker::attacker_node(const ExactBoardKey& p, const Path& prefix, const std::string& sakui, uint32_t rem,
-                           bool last_sakui_move) {
-    const std::string sfen = MateDagExtractor::exact_key_to_sfen(p, 1);
-
-    // V*: certified value of the 作意 move, with both bound proofs, equal to the plies left.
-    auto star = ask(sfen, sakui, prefix);
-    if (!star) return;
-    if (star->view.status != IntervalStatus::CERTIFIED) {
-        unknown(prefix, unsettled_reason(star->view.status));
-        return;
-    }
-    if (!has_both_proofs(star->bundle)) {
-        unknown(prefix, UnknownReason::proof_missing);
-        return;
-    }
-    const uint32_t vstar = *star->view.nominal.ub;
-    if (vstar != rem) {
-        // The 作意 may contain mudaai (or disagrees with the oracle): nothing is judged against V*.
+void Walker::walk_attacker(const ExactBoardKey& p, const Path& prefix, const std::string& sakui, uint32_t rem,
+                           std::optional<size_t> spine_idx) {
+    if (on_stack_.count(p)) {
         unknown(prefix, UnknownReason::nominal_gap);
         return;
     }
-    const bool final_node = last_sakui_move && vstar == 1;
-    ++out_.coverage.attacker_nodes;
+    const NodeBudgetKey nbk{p, rem};
+    if (!spine_idx.has_value() && visited_attacker_.count(nbk)) return;
 
-    for (const auto& c : rules::generate_legal_checks(p, req_.ruleset)) {
-        const std::string m = rules::format_usi_move(c);
-        if (m == sakui) continue;
+    on_stack_.insert(p);
+    auto sakui_mv = rules::parse_usi_move(sakui);
+    if (!sakui_mv) {
+        unknown(prefix, UnknownReason::verification_failed);
+        on_stack_.erase(p);
+        return;
+    }
+
+    const ExactBoardKey q = rules::apply_move(p, *sakui_mv);
+    const bool immediate_mate = rules::generate_legal_evasions(q, req_.ruleset).empty();
+    const bool last_move = spine_idx.has_value() ? (*spine_idx + 1 == req_.main_pv.size()) : (rem == 1 && immediate_mate);
+
+    const std::string sfen = MateDagExtractor::exact_key_to_sfen(p, 1);
+
+    // V*: certified value of the planned move `sakui`, with both bound proofs, equal to `rem`.
+    std::optional<Accepted> star = ask(sfen, sakui, prefix);
+    bool vstar_ok = false;
+    uint32_t vstar = 0;
+    if (star) {
+        if (star->view.status != IntervalStatus::CERTIFIED) {
+            unknown(prefix, unsettled_reason(star->view.status));
+        } else if (!has_both_proofs(star->bundle)) {
+            unknown(prefix, UnknownReason::proof_missing);
+        } else {
+            vstar = *star->view.nominal.ub;
+            if (vstar != rem) {
+                // 作意 may contain mudaai (vstar < rem) or a longer defence (vstar > rem):
+                // alternatives at p are not judged against an inconsistent V*.
+                unknown(prefix, UnknownReason::nominal_gap);
+            } else {
+                vstar_ok = true;
+            }
+        }
+    }
+
+    if (vstar_ok) {
+        const bool final_node = last_move && vstar == 1 && immediate_mate;
+        ++out_.coverage.attacker_nodes;
+
+        for (const auto& c : rules::generate_legal_checks(p, req_.ruleset)) {
+            if (c == *sakui_mv) continue;
+            const std::string m = rules::format_usi_move(c);
+            Path at = prefix;
+            at.push_back(m);
+            auto ans = ask(sfen, m, at);
+            if (!ans) continue;
+            const NominalBundle& b = ans->bundle;
+            const nominal::Interval& iv = ans->view.nominal;
+            auto defect = [&](FindingKind kind, bool needs_lb) {
+                if (!has_proof(b, b.ub_proof) || (needs_lb && !has_proof(b, b.lb_proof))) {
+                    unknown(at, UnknownReason::proof_missing);
+                    return;
+                }
+                record_finding(prefix, m, kind, b);
+            };
+            if (iv.ub && *iv.ub < vstar) {
+                defect(FindingKind::shorter_yozume, false);
+            } else if (iv.lb && iv.ub && *iv.lb == vstar && *iv.ub == vstar) {
+                if (!last_move) defect(FindingKind::same_length_yozume, true);
+                else if (!final_node) unknown(at, UnknownReason::nominal_gap);
+                else if (r0_equivalent(p, m, sakui, req_.attacker)) defect(FindingKind::promotion_equivalent, true);
+                else defect(FindingKind::final_move_non_unique, true);
+            } else if (iv.lb && *iv.lb > vstar) {
+                if (!has_proof(b, b.lb_proof)) unknown(at, UnknownReason::proof_missing);
+            } else {
+                unknown(at, unsettled_reason(ans->view.status));
+            }
+        }
+    }
+
+    if (vstar_ok) visited_attacker_.insert(nbk);
+
+    // Step to defender node q = p·sakui unless m* immediately mates (or on spine at final move).
+    if (!immediate_mate && rem >= 2) {
+        Path q_prefix = prefix;
+        q_prefix.push_back(sakui);
+        std::optional<rules::UsiMove> sakui_d;
+        std::optional<size_t> next_spine;
+        if (spine_idx.has_value() && *spine_idx + 1 < req_.main_pv.size()) {
+            sakui_d = rules::parse_usi_move(req_.main_pv[*spine_idx + 1]);
+            next_spine = *spine_idx + 1;
+        }
+        walk_defender(q, q_prefix, sakui_d, rem - 1u, star, next_spine);
+    }
+
+    on_stack_.erase(p);
+}
+
+void Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::optional<rules::UsiMove> sakui_d,
+                           uint32_t r, const std::optional<Accepted>& star, std::optional<size_t> spine_idx) {
+    if (on_stack_.count(q)) {
+        unknown(prefix, UnknownReason::nominal_gap);
+        return;
+    }
+    const NodeBudgetKey nbk{q, r};
+    if (!spine_idx.has_value() && visited_defender_.count(nbk)) return;
+
+    auto evasions = rules::generate_legal_evasions(q, req_.ruleset);
+    if (evasions.empty()) return;  // Terminal checkmate leaf.
+
+    on_stack_.insert(q);
+    ++out_.coverage.defender_nodes;
+
+    // Index verified PairRecords at q from star->view.evidence (only populated after view_fn accepted).
+    const std::string q_sfen = MateDagExtractor::exact_key_to_sfen(q, 1);
+    std::map<std::pair<rules::UsiMove, rules::UsiMove>, nominal::PairVerdict> pair_verdicts;
+    if (star) {
+        for (const auto& rec : star->view.evidence) {
+            bool same_q = (rec.parent_sfen == q_sfen);
+            if (!same_q) {
+                auto ps = parse_sfen_checked(rec.parent_sfen, req_.ruleset, req_.attacker,
+                                             ProfileScope::KAGERO_INTERNAL, opp(req_.attacker));
+                same_q = (ps.status.status == VerificationStatus::VALID && ps.key == q);
+            }
+            if (!same_q) continue;
+            auto ra = rules::parse_usi_move(rec.interposition);
+            auto rc = rules::parse_usi_move(rec.capture);
+            if (ra && rc) {
+                auto [it, inserted] = pair_verdicts.emplace(std::make_pair(*ra, *rc), rec.verdict);
+                if (!inserted && it->second != rec.verdict) it->second = nominal::PairVerdict::UNKNOWN;
+            }
+        }
+    }
+
+    // Deterministic order by USI move string.
+    std::sort(evasions.begin(), evasions.end(), [](const rules::UsiMove& a, const rules::UsiMove& b) {
+        return rules::format_usi_move(a) < rules::format_usi_move(b);
+    });
+
+    const uint32_t target = r - 1u;  // remaining plies after defender reply d
+    const size_t unknowns_before = out_.unknown_branches.size();
+
+    for (const auto& ev : evasions) {
+        const std::string d = rules::format_usi_move(ev);
         Path at = prefix;
-        at.push_back(m);
-        auto ans = ask(sfen, m, at);
+        at.push_back(d);
+        const ExactBoardKey qd = rules::apply_move(q, ev);
+        const bool is_sakui_d = sakui_d.has_value() && ev == *sakui_d;
+
+        // D4 (PHASE3_SPEC.md §2.2, §3.3): classify interpositions under D_nominal.
+        if (pricing::is_interposition(q, ev, req_.ruleset)) {
+            std::vector<rules::UsiMove> caps;
+            for (const auto& c : rules::generate_legal_checks(qd, req_.ruleset)) {
+                if (pricing::captures_interposition(ev, c)) caps.push_back(c);
+            }
+            if (!caps.empty()) {
+                if (!star) {
+                    unknown(at, UnknownReason::nominal_gap);
+                    if (is_sakui_d && spine_idx.has_value() && *spine_idx + 1 < req_.main_pv.size()) {
+                        walk_attacker(before_[*spine_idx + 1], at, req_.main_pv[*spine_idx + 1], target,
+                                      *spine_idx + 1);
+                    }
+                    continue;
+                }
+                std::vector<nominal::PairVerdict> cap_verdicts;
+                cap_verdicts.reserve(caps.size());
+                for (const auto& c : caps) {
+                    auto it = pair_verdicts.find({ev, c});
+                    cap_verdicts.push_back(it != pair_verdicts.end() ? it->second : nominal::PairVerdict::UNKNOWN);
+                }
+                const nominal::PairVerdict iv = nominal::interposition_verdict(cap_verdicts);
+                if (iv == nominal::PairVerdict::YES) {
+                    if (is_sakui_d) {
+                        // 作意 reply is classified as mudaai: fail-closed, do not skip silently.
+                        unknown(at, UnknownReason::nominal_gap);
+                    }
+                    continue;  // Validly excluded as mudaai under D_nominal.
+                }
+                if (iv == nominal::PairVerdict::UNKNOWN) {
+                    unknown(at, UnknownReason::nominal_gap);
+                    if (is_sakui_d && spine_idx.has_value() && *spine_idx + 1 < req_.main_pv.size()) {
+                        walk_attacker(before_[*spine_idx + 1], at, req_.main_pv[*spine_idx + 1], target,
+                                      *spine_idx + 1);
+                    }
+                    continue;
+                }
+                // iv == PairVerdict::NO: valid interposition (有効合), examine normally.
+            }
+        }
+
+        if (is_sakui_d) {
+            if (spine_idx.has_value() && *spine_idx + 1 < req_.main_pv.size()) {
+                walk_attacker(before_[*spine_idx + 1], at, req_.main_pv[*spine_idx + 1], target, *spine_idx + 1);
+            }
+            continue;
+        }
+
+        // Non-作意, non-mudaai defender reply d: query unrestricted D_nominal(q·d).
+        const std::string qd_sfen = MateDagExtractor::exact_key_to_sfen(qd, 1);
+        auto ans = ask(qd_sfen, std::nullopt, at);
         if (!ans) continue;
         const NominalBundle& b = ans->bundle;
         const nominal::Interval& iv = ans->view.nominal;
-        auto defect = [&](FindingKind kind, bool needs_lb) {
-            if (!has_proof(b, b.ub_proof) || (needs_lb && !has_proof(b, b.lb_proof))) {
+
+        if (iv.lb && *iv.lb > target) {
+            // §3 variable_length_defence: proven longer mate (> r - 1) under D_nominal.
+            if (!iv.ub) {
+                unknown(at, unsettled_reason(ans->view.status));
+            } else if (!has_both_proofs(b)) {
                 unknown(at, UnknownReason::proof_missing);
-                return;
+            } else {
+                record_finding(prefix, d, FindingKind::variable_length_defence, b);
             }
-            Finding f;
-            f.path = prefix;
-            f.move = m;
-            f.kind = kind;
-            f.cert_sha256 = *b.ub_proof;
-            f.verified = true;  // (a)-(c) passed
-            out_.evidence[*b.ub_proof] = b.proofs.at(*b.ub_proof);
-            out_.findings.push_back(std::move(f));
-            out_.finding_bundles.push_back(nominal::bundle_to_json(b));
-        };
-        if (iv.ub && *iv.ub < vstar) {
-            defect(FindingKind::shorter_yozume, false);
-        } else if (iv.lb && iv.ub && *iv.lb == vstar && *iv.ub == vstar) {
-            if (!last_sakui_move) defect(FindingKind::same_length_yozume, true);
-            else if (!final_node) unknown(at, UnknownReason::nominal_gap);  // unreachable while vstar == rem
-            else if (r0_equivalent(p, m, sakui, req_.attacker)) defect(FindingKind::promotion_equivalent, true);
-            else defect(FindingKind::final_move_non_unique, true);
-        } else if (iv.lb && *iv.lb > vstar) {
-            if (!has_proof(b, b.lb_proof)) unknown(at, UnknownReason::proof_missing);
+        } else if (iv.ub && *iv.ub <= target) {
+            // §2 & §5: upper bound <= r - 1 proven; expand q·d recursively along its shortest move π_d.
+            if (!has_proof(b, b.ub_proof)) {
+                unknown(at, UnknownReason::proof_missing);
+            } else if (ans->view.status != IntervalStatus::CERTIFIED) {
+                unknown(at, unsettled_reason(ans->view.status));
+            } else if (!has_both_proofs(b)) {
+                unknown(at, UnknownReason::proof_missing);
+            } else {
+                const uint32_t k = *iv.ub;
+                auto best_m = extract_ub_root_move(qd, b, req_.ruleset, req_.budget.verify);
+                if (k == 0 || !best_m) {
+                    unknown(at, UnknownReason::verification_failed);
+                } else {
+                    walk_attacker(qd, at, *best_m, k, std::nullopt);
+                }
+            }
         } else {
             unknown(at, unsettled_reason(ans->view.status));
         }
     }
+
+    if (star && out_.unknown_branches.size() == unknowns_before) visited_defender_.insert(nbk);
+    on_stack_.erase(q);
 }
 
 void Walker::run() {
@@ -253,20 +495,10 @@ void Walker::run() {
         reject_input("only single_king is supported", {}, UnknownReason::unsupported_ruleset);
         return;
     }
-    std::vector<ExactBoardKey> before;
-    if (!replay(before)) return;
+    before_.clear();
+    if (!replay(before_)) return;
 
-    const auto& pv = req_.main_pv;
-    for (size_t i = 0; i < pv.size(); ++i) {
-        const Path prefix(pv.begin(), pv.begin() + static_cast<std::ptrdiff_t>(i));
-        if (i % 2 == 0) {
-            attacker_node(before[i], prefix, pv[i], static_cast<uint32_t>(pv.size() - i), i + 1 == pv.size());
-        } else {
-            // 4-2b-2a: the defender's other replies are not examined.
-            ++out_.coverage.defender_nodes;
-            unknown(prefix, UnknownReason::proof_missing);
-        }
-    }
+    walk_attacker(before_[0], {}, req_.main_pv[0], static_cast<uint32_t>(req_.main_pv.size()), 0);
 }
 
 }  // namespace

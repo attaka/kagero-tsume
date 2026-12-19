@@ -1807,6 +1807,99 @@ void real_tamper_tests() {
     }
 }
 
+void final_mudaai_tests() {
+    nominal::NominalBudget budget;
+    budget.max_value = 9;
+    const Oracle real = make_nominal_oracle(Ruleset::core_v1(), Color::BLACK, budget);
+
+    // 1. DROP_MUDAAI with 1-ply final-move mudaai PV ("5c1c+"): D_nominal=2, Complete (with promotion_equivalent 5c1c).
+    const char* DROP_MUDAAI = "8k/6S2/4R4/6NN1/9/9/9/9/9 b - 1";
+    {
+        const WalkResult w = walk(real_request(DROP_MUDAAI, {"5c1c+"}, 7));
+        const Verdict v = judge_of(w);
+        check(w.error.empty() && w.coverage_complete && v.status == Status::Complete &&
+                  w.coverage.attacker_nodes == 1 && w.coverage.defender_nodes == 0 &&
+                  w.unknown_branches.empty() &&
+                  has_finding(w, FindingKind::promotion_equivalent, {}, "5c1c") &&
+                  w.findings.size() == 1,
+              "FinalMudaai_DROP_MUDAAI_5c1c_Complete", reasons(w));
+    }
+
+    // 2. Counterexample: DROP_MUDAAI with non-terminal 1-ply PV ("5c5a+", D_nominal=5) must fail-closed (Unknown/nominal_gap).
+    {
+        const WalkResult w = walk(real_request(DROP_MUDAAI, {"5c5a+"}, 7));
+        const Verdict v = judge_of(w);
+        check(!w.coverage_complete && v.status == Status::Unknown && v.reason == UnknownReason::nominal_gap &&
+                  has_unknown(w, {}, UnknownReason::nominal_gap),
+              "FinalMudaai_counterexample_nonterminal_5c5a_Unknown", reasons(w));
+    }
+
+    // 3. Counterexample: VALID_INTERPOSITION with truncated 1-ply PV ("5c1c+", valid interposition P*1b is NO)
+    // must fail-closed (Unknown/nominal_gap), never false Complete.
+    {
+        const char* VALID_INTER = "8k/4p1S2/4R4/6NN1/l8/llnn5/gggg5/sssl5/rbb6 b 16P 1";
+        const WalkResult w = walk(real_request(VALID_INTER, {"5c1c+"}, 7));
+        const Verdict v = judge_of(w);
+        check(!w.coverage_complete && v.status == Status::Unknown && v.reason == UnknownReason::nominal_gap &&
+                  has_unknown(w, {}, UnknownReason::nominal_gap),
+              "FinalMudaai_counterexample_valid_interposition_Unknown", reasons(w));
+    }
+
+    // 4. Competing immediate mate (D_nominal=1) vs final-move mudaai (D_nominal=2) -> shorter_yozume + surplus.
+    {
+        const char* DROP_MUDAAI_G = "8k/6S2/4R4/6NN1/9/9/9/9/9 b G 1";
+        const WalkResult w = walk(real_request(DROP_MUDAAI_G, {"5c1c+"}, 7));
+        const Verdict v = judge_of(w);
+        check(w.error.empty() && w.coverage_complete && v.status == Status::Incomplete &&
+                  w.coverage.attacker_nodes == 1 && w.unknown_branches.empty() &&
+                  has_finding(w, FindingKind::shorter_yozume, {}, "G*2b") &&
+                  has_finding(w, FindingKind::surplus, {}, "5c1c+") &&
+                  has_finding(w, FindingKind::promotion_equivalent, {}, "5c1c"),
+              "FinalMudaai_competing_immediate_mate_shorter_yozume_and_surplus", reasons(w));
+    }
+
+    // 5. Consecutive mudaai terminal (z047 ply-7 and ply-5): 5g4e has 2 consecutive mudaai (D_nominal=3, strict=5).
+    {
+        const char* Z047 = "9/9/3p2+P2/5l3/4+p1s2/2B1k4/2S3+R2/2p6/9 b RNb4g2s3n3l14p 1";
+        const std::string z047_ply7 = sfen_after(Z047, {"R*5i", "5f4e", "N*5g", "4e5f", "7f6g", "5f6g"});
+        const WalkResult w7 = walk(real_request(z047_ply7.c_str(), {"5g4e"}, 9));
+        check(w7.error.empty() && w7.coverage.attacker_nodes == 1 && w7.coverage.defender_nodes == 0 &&
+                  !has_unknown(w7, {}, UnknownReason::nominal_gap),
+              "FinalMudaai_z047_ply7_consecutive_mudaai_accepted", reasons(w7));
+
+        const std::string z047_ply5 = sfen_after(Z047, {"R*5i", "5f4e", "N*5g", "4e5f"});
+        WalkRequest req5 = real_request(z047_ply5.c_str(), {"7f6g", "5f6g", "5g4e"}, 9);
+        req5.budget.max_time_ms = 2000.0;
+        const WalkResult w5 = walk(req5);
+        check(w5.error.empty() && w5.coverage.attacker_nodes >= 2 && w5.coverage.defender_nodes >= 1 &&
+                  !has_unknown(w5, {}, UnknownReason::nominal_gap) &&
+                  !has_unknown(w5, {"7f6g", "5f6g"}, UnknownReason::nominal_gap),
+              "FinalMudaai_z047_ply5_spine_rem_unified", reasons(w5));
+    }
+
+    // 6. Counterexample: tampering PairRecord on DROP_MUDAAI ("5c1c+") to UNKNOWN or removing it must fail-closed.
+    {
+        const std::string root_sfen = sfen_after(DROP_MUDAAI, {});
+        const WalkResult w_drop = walk(real_request(
+            DROP_MUDAAI, {"5c1c+"}, 7,
+            tampering(real, root_sfen, std::string("5c1c+"), [](NominalBundle& b) {
+                if (!b.records.empty()) b.records.pop_back();
+            })));
+        const Verdict v_drop = judge_of(w_drop);
+        check(!w_drop.coverage_complete && v_drop.status == Status::Unknown,
+              "FinalMudaai_counterexample_missing_pair_record_Unknown", reasons(w_drop));
+
+        const WalkResult w_unk = walk(real_request(
+            DROP_MUDAAI, {"5c1c+"}, 7,
+            tampering(real, root_sfen, std::string("5c1c+"), [](NominalBundle& b) {
+                if (!b.records.empty()) b.records[0].verdict = nominal::PairVerdict::UNKNOWN;
+            })));
+        const Verdict v_unk = judge_of(w_unk);
+        check(!w_unk.coverage_complete && v_unk.status == Status::Unknown,
+              "FinalMudaai_counterexample_unknown_pair_record_Unknown", reasons(w_unk));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1818,6 +1911,7 @@ int main() {
     input_tests();
     real_tests();
     real_tamper_tests();
+    final_mudaai_tests();
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";
     kagero_test::print_summary("test_phase4b", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

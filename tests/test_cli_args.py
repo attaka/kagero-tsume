@@ -26,6 +26,12 @@ GHI_SFENS = ["9/9/9/7+R1/6gPP/6p1k/6lR1/6GBB/9 b - 1", "9/9/9/7+R1/6gPP/6p1k/6lR
 CANDIDATE_B_PAIRS_SFEN = "8k/6S2/4R4/6NN1/9/9/9/9/9 b - 1"
 
 
+def is_sanitized_binary(bin_path: str) -> bool:
+    """True when the binary was built with ASan or TSan (runtime symbols are linked in)."""
+    data = Path(bin_path).read_bytes()
+    return b"__asan_init" in data or b"__tsan_init" in data
+
+
 def run_cli(
     bin_path: str,
     args: List[str],
@@ -200,12 +206,19 @@ def main() -> int:
                 0,
                 "NoMudaai: plies=9 claim=operational_mudaai_length method=nominal_search",
             )
-        assert_case(
-            "nomudaai_completed_operational",
-            run_cli(bin_path, ["--sfen", NOMINAL_GAP_SFEN, "--shortest"], timeout=120),
-            0,
-            "NoMudaai: plies=9 claim=operational_mudaai_length method=same_as_strict",
-        )
+        # same_as_strict needs the nominal search to finish within the default --nominal-ms (3000 ms);
+        # natively it takes ~2.5 s, so under ASan/TSan it always runs out of time. A larger budget
+        # does not help: it changes the selected PV (method=nominal_search), so skip instead.
+        if is_sanitized_binary(bin_path):
+            print("[SKIP] nomudaai_completed_operational (sanitizer build: depends on the default time budget)")
+        else:
+            assert_case(
+                "nomudaai_completed_operational",
+                run_cli(bin_path, ["--sfen", NOMINAL_GAP_SFEN, "--shortest"], timeout=120),
+                0,
+                "NoMudaai: plies=9 claim=operational_mudaai_length method=same_as_strict",
+            )
+            passed += 1
         assert_case(
             "sfen_unique",
             run_cli(bin_path, ["--sfen", VALID_1PLY_SFEN, "--unique", "--nodes", "10000"]),
@@ -218,7 +231,7 @@ def main() -> int:
             0,
             "readyok",
         )
-        passed += 10
+        passed += 9
 
         # --- R2: --verify-cert standalone (TT uninitialized) ---
         assert_verify_json(

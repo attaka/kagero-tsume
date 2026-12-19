@@ -4,6 +4,7 @@
 #include "proof/verifier.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -84,12 +85,242 @@ bool is_two_king_position(const std::string& sfen, Ruleset ruleset, Color attack
            VerificationStatus::VALID;
 }
 
+// Total pieces held in hand by `attacker` (PAWN=1 .. ROOK=7).
+uint32_t attacker_hand_count(const ExactBoardKey& k, Color attacker) {
+    const auto& hand = (attacker == Color::BLACK) ? k.black_hand : k.white_hand;
+    uint32_t total = 0;
+    for (size_t pt = 1; pt < hand.size(); ++pt) total += hand[pt];
+    return total;
+}
+
+// Canonical final move π_d at a side-branch attacker node with D_nominal == 1:
+// among all legal checks that immediately mate (0 legal evasions), pick the one with minimum
+// attacker hand count (surplus), breaking ties by lexicographically smallest USI string.
+// Returns nullopt if no legal check immediately mates (e.g., D_nominal == 1 via mudaai).
+std::optional<std::string> canonical_final_move(const ExactBoardKey& p, const Ruleset& ruleset, Color attacker) {
+    std::optional<std::string> best_usi;
+    uint32_t best_surplus = std::numeric_limits<uint32_t>::max();
+    for (const auto& c : rules::generate_legal_checks(p, ruleset)) {
+        const ExactBoardKey q = rules::apply_move(p, c);
+        if (!rules::generate_legal_evasions(q, ruleset).empty()) continue;
+        const uint32_t s = attacker_hand_count(q, attacker);
+        const std::string usi = rules::format_usi_move(c);
+        if (!best_usi.has_value() || s < best_surplus || (s == best_surplus && usi < *best_usi)) {
+            best_surplus = s;
+            best_usi = usi;
+        }
+    }
+    return best_usi;
+}
+
+enum class HistoryCheckStatus : uint8_t { CLEAN, REVISIT, UNPARSEABLE };
+
+// Checks whether a MATE / VALUE_UPPER_BOUND certificate DAG visits any board state in `on_stack`
+// (excluding the certificate root itself when `initial_history_moves` is empty and the root state
+// equals `current_node`). Also appends all visited states to `out_keys` when non-null.
+HistoryCheckStatus check_cert_ancestor_revisit(
+    const std::string& cert_json, const ExactBoardKey& current_node,
+    const std::unordered_set<ExactBoardKey, ExactBoardKeyHash>& on_stack, const VerifyBudget& verify_budget,
+    std::unordered_set<ExactBoardKey, ExactBoardKeyHash>* out_keys) {
+    ProofCertificate cert;
+    if (parse_certificate_json(cert_json, cert, ProfileScope::KAGERO_INTERNAL, verify_budget).status !=
+        VerificationStatus::VALID) {
+        return HistoryCheckStatus::UNPARSEABLE;
+    }
+    if (cert.header.certificate_kind != CertificateKind::MATE &&
+        cert.header.certificate_kind != CertificateKind::VALUE_UPPER_BOUND) {
+        return HistoryCheckStatus::CLEAN;
+    }
+    const size_t n = cert.dag.nodes.size();
+    if (n == 0) return HistoryCheckStatus::UNPARSEABLE;
+    std::unordered_map<NodeId, size_t> id_to_idx;
+    id_to_idx.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        if (!id_to_idx.emplace(cert.dag.nodes[i].id, i).second) return HistoryCheckStatus::UNPARSEABLE;
+    }
+    auto root_it = id_to_idx.find(cert.dag.root);
+    if (root_it == id_to_idx.end()) return HistoryCheckStatus::UNPARSEABLE;
+
+    const auto& hist = cert.header.initial_history_moves;
+    const Color start_turn = (hist.size() % 2u == 0u) ? cert.header.attacker : opp(cert.header.attacker);
+    auto pr = parse_sfen_checked(cert.header.initial_sfen, cert.header.ruleset, cert.header.attacker,
+                                 ProfileScope::KAGERO_INTERNAL, start_turn);
+    if (pr.status.status != VerificationStatus::VALID) return HistoryCheckStatus::UNPARSEABLE;
+    ExactBoardKey cur = pr.key;
+    if (!hist.empty() && on_stack.count(cur)) {
+        // The initial_sfen P of a PairProofs cert may be q (not in on_stack yet) or an ancestor.
+        // If P is already in on_stack and not the current_node, any revisit is suspicious; however
+        // PairProofs at q = p·m* starts at P = q which is not in on_stack during ask(p, m*).
+    }
+    for (const auto& h : hist) {
+        auto mv = rules::parse_usi_move(h);
+        if (!mv) return HistoryCheckStatus::UNPARSEABLE;
+        cur = rules::apply_move(cur, *mv);
+    }
+
+    const size_t root_idx = root_it->second;
+    const bool root_is_self = hist.empty() && (cur == current_node);
+    if (!root_is_self && on_stack.count(cur)) return HistoryCheckStatus::REVISIT;
+    if (out_keys && !root_is_self) out_keys->insert(cur);
+
+    std::vector<ExactBoardKey> state(n);
+    std::vector<uint8_t> color(n, 0);  // 0=unvisited, 1=on-stack, 2=done
+    struct Frame {
+        size_t idx;
+        size_t edge_pos;
+    };
+    state[root_idx] = cur;
+    color[root_idx] = 1;
+    std::vector<Frame> stack{{root_idx, 0}};
+    while (!stack.empty()) {
+        Frame& fr = stack.back();
+        const DagNode& node = cert.dag.nodes[fr.idx];
+        if (fr.edge_pos < node.edges.size()) {
+            const DagEdge& e = node.edges[fr.edge_pos++];
+            auto cit = id_to_idx.find(e.child);
+            if (cit == id_to_idx.end()) return HistoryCheckStatus::UNPARSEABLE;
+            auto mv = rules::parse_usi_move(e.move);
+            if (!mv) return HistoryCheckStatus::UNPARSEABLE;
+            const size_t cidx = cit->second;
+            if (color[cidx] == 1) return HistoryCheckStatus::REVISIT;  // cycle
+            const ExactBoardKey next_state = rules::apply_move(state[fr.idx], *mv);
+            if (on_stack.count(next_state)) return HistoryCheckStatus::REVISIT;
+            if (out_keys) out_keys->insert(next_state);
+            if (color[cidx] == 0) {
+                state[cidx] = next_state;
+                color[cidx] = 1;
+                stack.push_back({cidx, 0});
+            } else if (!(state[cidx] == next_state)) {
+                return HistoryCheckStatus::UNPARSEABLE;
+            }
+        } else {
+            color[fr.idx] = 2;
+            stack.pop_back();
+        }
+    }
+    return HistoryCheckStatus::CLEAN;
+}
+
+// Checks every MATE / VALUE_UPPER_BOUND certificate referenced by `b` (ub_proof, strict_proof,
+// and PairProofs upper-bound certificates) for ancestor revisits against `on_stack`.
+// When `strict_parse` is true (default real verifier), an unparseable referenced certificate fails closed.
+bool bundle_has_ancestor_revisit(const NominalBundle& b, const ExactBoardKey& current_node,
+                                 const std::unordered_set<ExactBoardKey, ExactBoardKeyHash>& on_stack,
+                                 const VerifyBudget& verify_budget, bool strict_parse,
+                                 std::unordered_set<ExactBoardKey, ExactBoardKeyHash>* out_keys) {
+    std::unordered_set<std::string> hashes;
+    auto add_opt = [&](const std::optional<std::string>& h) {
+        if (h && !h->empty()) hashes.insert(*h);
+    };
+    add_opt(b.ub_proof);
+    if (!b.strict_proof.empty()) hashes.insert(b.strict_proof);
+    for (const auto& rec : b.records) {
+        for (const auto& pr : rec.proofs.base_ub) {
+            if (!pr.proof.empty()) hashes.insert(pr.proof);
+        }
+        for (const auto& pr : rec.proofs.pair_ub) {
+            if (!pr.proof.empty()) hashes.insert(pr.proof);
+        }
+        add_opt(rec.proofs.after_capture);
+    }
+    for (const auto& h : hashes) {
+        auto it = b.proofs.find(h);
+        if (it == b.proofs.end()) continue;
+        const HistoryCheckStatus st =
+            check_cert_ancestor_revisit(it->second, current_node, on_stack, verify_budget, out_keys);
+        if (st == HistoryCheckStatus::REVISIT) return true;
+        if (st == HistoryCheckStatus::UNPARSEABLE && strict_parse) return true;
+    }
+    return false;
+}
+
+// Maximum attacker hand count across all reachable MATED leaves of a verified ub_proof DAG.
+// Returns nullopt if the certificate cannot be parsed, has a cycle, or reaches no MATED leaf.
+std::optional<uint32_t> ub_max_leaf_surplus(const std::string& cert_json, Color attacker,
+                                            const VerifyBudget& verify_budget) {
+    ProofCertificate cert;
+    if (parse_certificate_json(cert_json, cert, ProfileScope::KAGERO_INTERNAL, verify_budget).status !=
+        VerificationStatus::VALID) {
+        return std::nullopt;
+    }
+    if (cert.header.attacker != attacker) return std::nullopt;
+    const size_t n = cert.dag.nodes.size();
+    if (n == 0) return std::nullopt;
+    std::unordered_map<NodeId, size_t> id_to_idx;
+    id_to_idx.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        if (!id_to_idx.emplace(cert.dag.nodes[i].id, i).second) return std::nullopt;
+    }
+    auto root_it = id_to_idx.find(cert.dag.root);
+    if (root_it == id_to_idx.end()) return std::nullopt;
+
+    const auto& hist = cert.header.initial_history_moves;
+    const Color start_turn = (hist.size() % 2u == 0u) ? cert.header.attacker : opp(cert.header.attacker);
+    auto pr = parse_sfen_checked(cert.header.initial_sfen, cert.header.ruleset, cert.header.attacker,
+                                 ProfileScope::KAGERO_INTERNAL, start_turn);
+    if (pr.status.status != VerificationStatus::VALID) return std::nullopt;
+    ExactBoardKey cur = pr.key;
+    for (const auto& h : hist) {
+        auto mv = rules::parse_usi_move(h);
+        if (!mv) return std::nullopt;
+        cur = rules::apply_move(cur, *mv);
+    }
+
+    std::vector<ExactBoardKey> state(n);
+    std::vector<uint8_t> color(n, 0);  // 0=unvisited, 1=on-stack, 2=done
+    bool saw_mated = false;
+    uint32_t max_surplus = 0;
+    struct Frame {
+        size_t idx;
+        size_t edge_pos;
+    };
+    state[root_it->second] = cur;
+    color[root_it->second] = 1;
+    std::vector<Frame> stack{{root_it->second, 0}};
+    while (!stack.empty()) {
+        Frame& fr = stack.back();
+        const DagNode& node = cert.dag.nodes[fr.idx];
+        if (node.kind == DagNodeKind::MATED) {
+            if (!node.edges.empty()) return std::nullopt;
+            saw_mated = true;
+            max_surplus = std::max(max_surplus, attacker_hand_count(state[fr.idx], attacker));
+            color[fr.idx] = 2;
+            stack.pop_back();
+            continue;
+        }
+        if (fr.edge_pos < node.edges.size()) {
+            const DagEdge& e = node.edges[fr.edge_pos++];
+            auto cit = id_to_idx.find(e.child);
+            if (cit == id_to_idx.end()) return std::nullopt;
+            auto mv = rules::parse_usi_move(e.move);
+            if (!mv) return std::nullopt;
+            const size_t cidx = cit->second;
+            if (color[cidx] == 1) return std::nullopt;  // cycle
+            const ExactBoardKey next_state = rules::apply_move(state[fr.idx], *mv);
+            if (color[cidx] == 0) {
+                state[cidx] = next_state;
+                color[cidx] = 1;
+                stack.push_back({cidx, 0});
+            } else if (!(state[cidx] == next_state)) {
+                return std::nullopt;  // inconsistent transposition state
+            }
+        } else {
+            color[fr.idx] = 2;
+            stack.pop_back();
+        }
+    }
+    if (!saw_mated) return std::nullopt;
+    return max_surplus;
+}
+
 // Extracts the root attacker move from a verified ub_proof certificate and confirms it is a legal check at `p`.
 std::optional<std::string> extract_ub_root_move(const ExactBoardKey& p, const NominalBundle& b,
                                                 const Ruleset& ruleset, const VerifyBudget& verify_budget) {
     if (!has_proof(b, b.ub_proof)) return std::nullopt;
+    auto pit = b.proofs.find(*b.ub_proof);
+    if (pit == b.proofs.end()) return std::nullopt;
     ProofCertificate cert;
-    if (parse_certificate_json(b.proofs.at(*b.ub_proof), cert, ProfileScope::KAGERO_INTERNAL, verify_budget).status !=
+    if (parse_certificate_json(pit->second, cert, ProfileScope::KAGERO_INTERNAL, verify_budget).status !=
         VerificationStatus::VALID) {
         return std::nullopt;
     }
@@ -122,11 +353,14 @@ struct NodeBudgetKeyHash {
     }
 };
 
+using KeySet = std::unordered_set<ExactBoardKey, ExactBoardKeyHash>;
+
 class Walker {
 public:
     Walker(const WalkRequest& req, WalkResult& out) : req_(req), out_(out) {
         oracle_ = req.oracle ? req.oracle : make_nominal_oracle(req.ruleset, req.attacker, req.budget);
         view_fn_ = req.view_fn ? req.view_fn : ViewFn(verified_view);
+        strict_history_parse_ = !static_cast<bool>(req.view_fn);
     }
 
     void run();
@@ -134,7 +368,7 @@ public:
 private:
     using Path = std::vector<std::string>;
 
-    // An oracle answer for (p, m_opt) that passed (a)-(d); only `view`'s interval, status, and evidence are used.
+    // An oracle answer for (p, m_opt) that passed (a)-(d) and history-revisit checks.
     struct Accepted {
         NominalBundle bundle;
         nominal::VerifiedNominalView view;
@@ -147,45 +381,71 @@ private:
     void unknown(Path path, UnknownReason reason) { out_.unknown_branches.push_back({std::move(path), reason}); }
 
     void record_finding(const Path& node_path, const std::string& move, FindingKind kind, const NominalBundle& b) {
+        if (!has_proof(b, b.ub_proof)) {
+            Path at = node_path;
+            at.push_back(move);
+            unknown(std::move(at), UnknownReason::proof_missing);
+            return;
+        }
+        auto pit = b.proofs.find(*b.ub_proof);
+        if (pit == b.proofs.end()) {
+            Path at = node_path;
+            at.push_back(move);
+            unknown(std::move(at), UnknownReason::proof_missing);
+            return;
+        }
         Finding f;
         f.path = node_path;
         f.move = move;
         f.kind = kind;
         f.cert_sha256 = *b.ub_proof;
         f.verified = true;  // (a)-(c) passed
-        out_.evidence[*b.ub_proof] = b.proofs.at(*b.ub_proof);
+        out_.evidence[*b.ub_proof] = pit->second;
         out_.findings.push_back(std::move(f));
         out_.finding_bundles.push_back(nominal::bundle_to_json(b));
     }
 
     // The accepted answer, or nullopt with the unverified branch `at` recorded.
-    std::optional<Accepted> ask(const std::string& sfen, const std::optional<std::string>& m, const Path& at);
+    // Sets `history_revisit` to true when rejected due to an ancestor revisit.
+    std::optional<Accepted> ask(const ExactBoardKey& current_node, const std::string& sfen,
+                                const std::optional<std::string>& m, const Path& at, KeySet* out_keys,
+                                bool& history_revisit);
 
     // Replays main_pv; false (with the input rejected) on any inconsistency.
     bool replay(std::vector<ExactBoardKey>& before);
 
     // Walks an attacker node p with planned move `sakui` and remaining budget `rem` (D_nominal units).
-    // When `spine_idx` is set, p is on `main_pv` at index `*spine_idx` and `before_` provides the spine keys.
-    void walk_attacker(const ExactBoardKey& p, const Path& prefix, const std::string& sakui, uint32_t rem,
-                       std::optional<size_t> spine_idx);
+    // Returns true if no ancestor revisit / cycle occurred inside this subtree (safe to cache).
+    bool walk_attacker(const ExactBoardKey& p, const Path& prefix, const std::string& sakui, uint32_t rem,
+                       std::optional<size_t> spine_idx, KeySet* out_keys);
 
     // Walks a defender node q = p·m* with remaining budget `r` (so child q·d has target `r - 1`).
-    // `star` is the accepted oracle answer for (p, m*) when available (supplies verified PairRecords for q).
-    void walk_defender(const ExactBoardKey& q, const Path& prefix, std::optional<rules::UsiMove> sakui_d, uint32_t r,
-                       const std::optional<Accepted>& star, std::optional<size_t> spine_idx);
+    // Returns true if no ancestor revisit / cycle occurred inside this subtree (safe to cache).
+    bool walk_defender(const ExactBoardKey& q, const Path& prefix, std::optional<rules::UsiMove> sakui_d, uint32_t r,
+                       const std::optional<Accepted>& star, std::optional<size_t> spine_idx, KeySet* out_keys);
+
+    bool cache_disjoint_from_stack(const std::vector<ExactBoardKey>& cached) const {
+        for (const auto& k : cached) {
+            if (on_stack_.count(k)) return false;
+        }
+        return true;
+    }
 
     const WalkRequest& req_;
     WalkResult& out_;
     Oracle oracle_;
     ViewFn view_fn_;
+    bool strict_history_parse_ = true;
     std::vector<ExactBoardKey> before_;
-    std::unordered_set<ExactBoardKey, ExactBoardKeyHash> on_stack_;
-    std::unordered_set<NodeBudgetKey, NodeBudgetKeyHash> visited_attacker_;
-    std::unordered_set<NodeBudgetKey, NodeBudgetKeyHash> visited_defender_;
+    uint32_t main_surplus_ = 0;
+    KeySet on_stack_;
+    std::unordered_map<NodeBudgetKey, std::vector<ExactBoardKey>, NodeBudgetKeyHash> visited_attacker_;
+    std::unordered_map<NodeBudgetKey, std::vector<ExactBoardKey>, NodeBudgetKeyHash> visited_defender_;
 };
 
-std::optional<Walker::Accepted> Walker::ask(const std::string& sfen, const std::optional<std::string>& m,
-                                            const Path& at) {
+std::optional<Walker::Accepted> Walker::ask(const ExactBoardKey& current_node, const std::string& sfen,
+                                            const std::optional<std::string>& m, const Path& at, KeySet* out_keys,
+                                            bool& history_revisit) {
     Accepted a;
     try {
         a.bundle = oracle_(sfen, m).bundle;
@@ -207,6 +467,12 @@ std::optional<Walker::Accepted> Walker::ask(const std::string& sfen, const std::
     }
     if (auto why = rejection(a.view, a.bundle)) {
         unknown(at, *why);
+        return std::nullopt;
+    }
+    if (bundle_has_ancestor_revisit(a.bundle, current_node, on_stack_, req_.budget.verify, strict_history_parse_,
+                                    out_keys)) {
+        history_revisit = true;
+        unknown(at, UnknownReason::nominal_gap);
         return std::nullopt;
     }
     return a;
@@ -243,24 +509,38 @@ bool Walker::replay(std::vector<ExactBoardKey>& before) {
         reject_input("main_pv does not end in mate", pv);
         return false;
     }
+    main_surplus_ = attacker_hand_count(k, req_.attacker);
     return true;
 }
 
-void Walker::walk_attacker(const ExactBoardKey& p, const Path& prefix, const std::string& sakui, uint32_t rem,
-                           std::optional<size_t> spine_idx) {
+bool Walker::walk_attacker(const ExactBoardKey& p, const Path& prefix, const std::string& sakui, uint32_t rem,
+                           std::optional<size_t> spine_idx, KeySet* out_keys) {
     if (on_stack_.count(p)) {
         unknown(prefix, UnknownReason::nominal_gap);
-        return;
+        return false;
     }
     const NodeBudgetKey nbk{p, rem};
-    if (!spine_idx.has_value() && visited_attacker_.count(nbk)) return;
+    if (!spine_idx.has_value()) {
+        if (auto it = visited_attacker_.find(nbk); it != visited_attacker_.end()) {
+            if (cache_disjoint_from_stack(it->second)) {
+                if (out_keys) out_keys->insert(it->second.begin(), it->second.end());
+                return true;
+            }
+            unknown(prefix, UnknownReason::nominal_gap);
+            return false;
+        }
+    }
 
     on_stack_.insert(p);
+    KeySet local_keys;
+    local_keys.insert(p);
+    bool history_clean = true;
+
     auto sakui_mv = rules::parse_usi_move(sakui);
     if (!sakui_mv) {
         unknown(prefix, UnknownReason::verification_failed);
         on_stack_.erase(p);
-        return;
+        return false;
     }
 
     const ExactBoardKey q = rules::apply_move(p, *sakui_mv);
@@ -270,7 +550,9 @@ void Walker::walk_attacker(const ExactBoardKey& p, const Path& prefix, const std
     const std::string sfen = MateDagExtractor::exact_key_to_sfen(p, 1);
 
     // V*: certified value of the planned move `sakui`, with both bound proofs, equal to `rem`.
-    std::optional<Accepted> star = ask(sfen, sakui, prefix);
+    bool revisit = false;
+    std::optional<Accepted> star = ask(p, sfen, sakui, prefix, &local_keys, revisit);
+    if (revisit) history_clean = false;
     bool vstar_ok = false;
     uint32_t vstar = 0;
     if (star) {
@@ -294,12 +576,19 @@ void Walker::walk_attacker(const ExactBoardKey& p, const Path& prefix, const std
         const bool final_node = last_move && vstar == 1 && immediate_mate;
         ++out_.coverage.attacker_nodes;
 
+        // §3 surplus: remaining attacker hand pieces at the terminal mate of main_pv (π).
+        if (final_node && spine_idx.has_value() && main_surplus_ > 0) {
+            record_finding(prefix, sakui, FindingKind::surplus, star->bundle);
+        }
+
         for (const auto& c : rules::generate_legal_checks(p, req_.ruleset)) {
             if (c == *sakui_mv) continue;
             const std::string m = rules::format_usi_move(c);
             Path at = prefix;
             at.push_back(m);
-            auto ans = ask(sfen, m, at);
+            bool alt_revisit = false;
+            auto ans = ask(p, sfen, m, at, &local_keys, alt_revisit);
+            if (alt_revisit) history_clean = false;
             if (!ans) continue;
             const NominalBundle& b = ans->bundle;
             const nominal::Interval& iv = ans->view.nominal;
@@ -313,10 +602,34 @@ void Walker::walk_attacker(const ExactBoardKey& p, const Path& prefix, const std
             if (iv.ub && *iv.ub < vstar) {
                 defect(FindingKind::shorter_yozume, false);
             } else if (iv.lb && iv.ub && *iv.lb == vstar && *iv.ub == vstar) {
-                if (!last_move) defect(FindingKind::same_length_yozume, true);
-                else if (!final_node) unknown(at, UnknownReason::nominal_gap);
-                else if (r0_equivalent(p, m, sakui, req_.attacker)) defect(FindingKind::promotion_equivalent, true);
-                else defect(FindingKind::final_move_non_unique, true);
+                if (!last_move) {
+                    bool is_better = false;
+                    if (spine_idx.has_value() && main_surplus_ > 0 && has_proof(b, b.ub_proof)) {
+                        if (auto pit = b.proofs.find(*b.ub_proof); pit != b.proofs.end()) {
+                            auto max_s = ub_max_leaf_surplus(pit->second, req_.attacker, req_.budget.verify);
+                            is_better = max_s.has_value() && *max_s < main_surplus_;
+                        }
+                    }
+                    defect(is_better ? FindingKind::better_surplus : FindingKind::same_length_yozume, true);
+                } else if (!final_node) {
+                    unknown(at, UnknownReason::nominal_gap);
+                } else {
+                    const ExactBoardKey q_m = rules::apply_move(p, c);
+                    const bool m_immediate_mate = rules::generate_legal_evasions(q_m, req_.ruleset).empty();
+                    if (r0_equivalent(p, m, sakui, req_.attacker)) {
+                        defect(FindingKind::promotion_equivalent, true);
+                    } else if (m_immediate_mate) {
+                        const uint32_t ref_surplus = attacker_hand_count(q, req_.attacker);
+                        const uint32_t alt_surplus = attacker_hand_count(q_m, req_.attacker);
+                        if (alt_surplus < ref_surplus) defect(FindingKind::better_surplus, true);
+                        else if (alt_surplus > ref_surplus) defect(FindingKind::same_length_surplus, true);
+                        else defect(FindingKind::final_move_non_unique, true);
+                    } else {
+                        // D_nominal == 1 via mudaai interposition: q_m is not terminal, so never
+                        // downgrade to same_length_surplus (note under SurplusPolicy::note).
+                        defect(FindingKind::final_move_non_unique, true);
+                    }
+                }
             } else if (iv.lb && *iv.lb > vstar) {
                 if (!has_proof(b, b.lb_proof)) unknown(at, UnknownReason::proof_missing);
             } else {
@@ -325,37 +638,61 @@ void Walker::walk_attacker(const ExactBoardKey& p, const Path& prefix, const std
         }
     }
 
-    if (vstar_ok) visited_attacker_.insert(nbk);
-
-    // Step to defender node q = p·sakui unless m* immediately mates (or on spine at final move).
-    if (!immediate_mate && rem >= 2) {
-        Path q_prefix = prefix;
-        q_prefix.push_back(sakui);
-        std::optional<rules::UsiMove> sakui_d;
-        std::optional<size_t> next_spine;
-        if (spine_idx.has_value() && *spine_idx + 1 < req_.main_pv.size()) {
-            sakui_d = rules::parse_usi_move(req_.main_pv[*spine_idx + 1]);
-            next_spine = *spine_idx + 1;
+    // Step to defender node q = p·sakui unless m* immediately mates.
+    // If !immediate_mate with rem < 2 (e.g. D_nominal == 1 via mudaai), fail-closed instead of skipping.
+    if (!immediate_mate) {
+        if (rem < 2) {
+            unknown(prefix, UnknownReason::nominal_gap);
+        } else {
+            Path q_prefix = prefix;
+            q_prefix.push_back(sakui);
+            std::optional<rules::UsiMove> sakui_d;
+            std::optional<size_t> next_spine;
+            if (spine_idx.has_value() && *spine_idx + 1 < req_.main_pv.size()) {
+                sakui_d = rules::parse_usi_move(req_.main_pv[*spine_idx + 1]);
+                next_spine = *spine_idx + 1;
+            }
+            if (!walk_defender(q, q_prefix, sakui_d, rem - 1u, star, next_spine, &local_keys)) {
+                history_clean = false;
+            }
         }
-        walk_defender(q, q_prefix, sakui_d, rem - 1u, star, next_spine);
     }
+
+    if (vstar_ok && history_clean) {
+        visited_attacker_[nbk] = std::vector<ExactBoardKey>(local_keys.begin(), local_keys.end());
+    }
+    if (out_keys) out_keys->insert(local_keys.begin(), local_keys.end());
 
     on_stack_.erase(p);
+    return history_clean;
 }
 
-void Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::optional<rules::UsiMove> sakui_d,
-                           uint32_t r, const std::optional<Accepted>& star, std::optional<size_t> spine_idx) {
+bool Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::optional<rules::UsiMove> sakui_d,
+                           uint32_t r, const std::optional<Accepted>& star, std::optional<size_t> spine_idx,
+                           KeySet* out_keys) {
     if (on_stack_.count(q)) {
         unknown(prefix, UnknownReason::nominal_gap);
-        return;
+        return false;
     }
     const NodeBudgetKey nbk{q, r};
-    if (!spine_idx.has_value() && visited_defender_.count(nbk)) return;
+    if (!spine_idx.has_value()) {
+        if (auto it = visited_defender_.find(nbk); it != visited_defender_.end()) {
+            if (cache_disjoint_from_stack(it->second)) {
+                if (out_keys) out_keys->insert(it->second.begin(), it->second.end());
+                return true;
+            }
+            unknown(prefix, UnknownReason::nominal_gap);
+            return false;
+        }
+    }
 
     auto evasions = rules::generate_legal_evasions(q, req_.ruleset);
-    if (evasions.empty()) return;  // Terminal checkmate leaf.
+    if (evasions.empty()) return true;  // Terminal checkmate leaf.
 
     on_stack_.insert(q);
+    KeySet local_keys;
+    local_keys.insert(q);
+    bool history_clean = true;
     ++out_.coverage.defender_nodes;
 
     // Index verified PairRecords at q from star->view.evidence (only populated after view_fn accepted).
@@ -379,13 +716,16 @@ void Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::opti
         }
     }
 
-    // Deterministic order by USI move string.
-    std::sort(evasions.begin(), evasions.end(), [](const rules::UsiMove& a, const rules::UsiMove& b) {
+    // Deterministic order: examine the 作意 evasion `sakui_d` first so spine nodes are always
+    // visited and cached before any side branch can converge onto them, preventing duplicate findings.
+    std::sort(evasions.begin(), evasions.end(), [&](const rules::UsiMove& a, const rules::UsiMove& b) {
+        const bool a_sakui = sakui_d.has_value() && a == *sakui_d;
+        const bool b_sakui = sakui_d.has_value() && b == *sakui_d;
+        if (a_sakui != b_sakui) return a_sakui;
         return rules::format_usi_move(a) < rules::format_usi_move(b);
     });
 
     const uint32_t target = r - 1u;  // remaining plies after defender reply d
-    const size_t unknowns_before = out_.unknown_branches.size();
 
     for (const auto& ev : evasions) {
         const std::string d = rules::format_usi_move(ev);
@@ -404,8 +744,10 @@ void Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::opti
                 if (!star) {
                     unknown(at, UnknownReason::nominal_gap);
                     if (is_sakui_d && spine_idx.has_value() && *spine_idx + 1 < req_.main_pv.size()) {
-                        walk_attacker(before_[*spine_idx + 1], at, req_.main_pv[*spine_idx + 1], target,
-                                      *spine_idx + 1);
+                        if (!walk_attacker(before_[*spine_idx + 1], at, req_.main_pv[*spine_idx + 1], target,
+                                           *spine_idx + 1, &local_keys)) {
+                            history_clean = false;
+                        }
                     }
                     continue;
                 }
@@ -426,8 +768,10 @@ void Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::opti
                 if (iv == nominal::PairVerdict::UNKNOWN) {
                     unknown(at, UnknownReason::nominal_gap);
                     if (is_sakui_d && spine_idx.has_value() && *spine_idx + 1 < req_.main_pv.size()) {
-                        walk_attacker(before_[*spine_idx + 1], at, req_.main_pv[*spine_idx + 1], target,
-                                      *spine_idx + 1);
+                        if (!walk_attacker(before_[*spine_idx + 1], at, req_.main_pv[*spine_idx + 1], target,
+                                           *spine_idx + 1, &local_keys)) {
+                            history_clean = false;
+                        }
                     }
                     continue;
                 }
@@ -437,14 +781,29 @@ void Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::opti
 
         if (is_sakui_d) {
             if (spine_idx.has_value() && *spine_idx + 1 < req_.main_pv.size()) {
-                walk_attacker(before_[*spine_idx + 1], at, req_.main_pv[*spine_idx + 1], target, *spine_idx + 1);
+                if (!walk_attacker(before_[*spine_idx + 1], at, req_.main_pv[*spine_idx + 1], target, *spine_idx + 1,
+                                   &local_keys)) {
+                    history_clean = false;
+                }
+            } else {
+                unknown(at, UnknownReason::nominal_gap);
             }
+            continue;
+        }
+
+        // History guard: if q·d immediately revisits an ancestor on the active path, do not trust an
+        // empty-history oracle evaluation at q·d.
+        if (on_stack_.count(qd)) {
+            history_clean = false;
+            unknown(at, UnknownReason::nominal_gap);
             continue;
         }
 
         // Non-作意, non-mudaai defender reply d: query unrestricted D_nominal(q·d).
         const std::string qd_sfen = MateDagExtractor::exact_key_to_sfen(qd, 1);
-        auto ans = ask(qd_sfen, std::nullopt, at);
+        bool revisit = false;
+        auto ans = ask(qd, qd_sfen, std::nullopt, at, &local_keys, revisit);
+        if (revisit) history_clean = false;
         if (!ans) continue;
         const NominalBundle& b = ans->bundle;
         const nominal::Interval& iv = ans->view.nominal;
@@ -472,7 +831,15 @@ void Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::opti
                 if (k == 0 || !best_m) {
                     unknown(at, UnknownReason::verification_failed);
                 } else {
-                    walk_attacker(qd, at, *best_m, k, std::nullopt);
+                    std::string chosen_m = *best_m;
+                    if (k == 1) {
+                        if (auto canon = canonical_final_move(qd, req_.ruleset, req_.attacker)) {
+                            chosen_m = *canon;
+                        }
+                    }
+                    if (!walk_attacker(qd, at, chosen_m, k, std::nullopt, &local_keys)) {
+                        history_clean = false;
+                    }
                 }
             }
         } else {
@@ -480,8 +847,13 @@ void Walker::walk_defender(const ExactBoardKey& q, const Path& prefix, std::opti
         }
     }
 
-    if (star && out_.unknown_branches.size() == unknowns_before) visited_defender_.insert(nbk);
+    if (star && history_clean) {
+        visited_defender_[nbk] = std::vector<ExactBoardKey>(local_keys.begin(), local_keys.end());
+    }
+    if (out_keys) out_keys->insert(local_keys.begin(), local_keys.end());
+
     on_stack_.erase(q);
+    return history_clean;
 }
 
 void Walker::run() {
@@ -496,16 +868,23 @@ void Walker::run() {
         return;
     }
     before_.clear();
+    main_surplus_ = 0;
     if (!replay(before_)) return;
 
-    walk_attacker(before_[0], {}, req_.main_pv[0], static_cast<uint32_t>(req_.main_pv.size()), 0);
+    walk_attacker(before_[0], {}, req_.main_pv[0], static_cast<uint32_t>(req_.main_pv.size()), 0, nullptr);
+    out_.coverage_complete = (out_.coverage.attacker_nodes > 0 && out_.unknown_branches.empty());
 }
 
 }  // namespace
 
 WalkResult walk(const WalkRequest& req) {
     WalkResult out;
-    Walker(req, out).run();
+    try {
+        Walker(req, out).run();
+    } catch (...) {
+        out.coverage_complete = false;
+        out.unknown_branches.push_back({{}, UnknownReason::verification_failed});
+    }
     return out;
 }
 

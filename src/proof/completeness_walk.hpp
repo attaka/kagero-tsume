@@ -47,22 +47,33 @@
 // asked; defender_nodes = non-terminal defender nodes whose legal evasions were examined.
 //
 // 未決事項 (not decided by the spec; recorded here and in the task report):
-//   1. Path dependence: the oracle evaluates p with an empty history. Repetition with positions that
-//      precede p on the path is not taken into account.
-//   2. A 作意 that contains mudaai (V* < rem) is not examined for attacker alternatives at affected
+//   1. Path dependence (remediation in 4-2b-2c): `kagero.bundle.v1` evaluates each queried position
+//      with empty `initial_history_moves`. To prevent empty-history upper bounds from masking
+//      perpetual-check repetitions (and missing `variable_length_defence` or emitting false
+//      `Complete`), every `MATE` / `VALUE_UPPER_BOUND` certificate referenced by an accepted bundle
+//      is checked against the active ancestor stack `on_stack_`; any ancestor revisit fails closed
+//      with `UnknownReason::nominal_gap`. Similarly, any defender reply `q·d` that immediately
+//      revisits `on_stack_` fails closed without trusting the empty-history oracle.
+//   2. Side-branch final move canonicalization (spec interpretation pending confirmation): at a
+//      side-branch attacker node (`!spine_idx`) with `D_nominal == 1`, `π_d`'s reference move is
+//      fixed to the immediate-mate check with the minimum attacker hand count (surplus), breaking
+//      ties by lexicographically smallest USI string, rather than whichever root move the solver
+//      happened to emit in `ub_proof`. This makes `same_length_surplus` vs `better_surplus`
+//      deterministic and solver-independent.
+//   3. A 作意 that contains mudaai (V* < rem) is not examined for attacker alternatives at affected
 //      nodes; whether such a node can be judged against V* instead of rem is left to a later stage.
-//   3. ub == V* without lb (shorter or same length, undecided) is left as an unverified branch.
-//   4. With the default oracle an alternative that does not mate within budget.max_value has no
+//   4. ub == V* without lb (shorter or same length, undecided) is left as an unverified branch.
+//   5. With the default oracle an alternative that does not mate within budget.max_value has no
 //      lower bound (NominalEvaluator needs a strict mate first), so it stays an unverified branch
 //      instead of "no finding".
-//   5. two_kings is "root_sfen is a well-formed position with one black and one white king" (it
+//   6. two_kings is "root_sfen is a well-formed position with one black and one white king" (it
 //      parses under dual_king). A SFEN that does not parse is rejected as input (proof_missing).
-//   6. Non-final `same_length_surplus`: at non-final nodes (rem > 1), a single verified `ub_proof`
+//   7. Non-final `same_length_surplus`: at non-final nodes (rem > 1), a single verified `ub_proof`
 //      DAG can soundly prove `better_surplus` (when every MATED leaf has hand count < main_pv
 //      surplus), but cannot prove that no equal-or-less-surplus line exists in the alternative's
 //      subtree. To avoid false CompleteWithNotes under SurplusPolicy::note, non-final same-length
 //      alternatives that do not prove `better_surplus` remain `same_length_yozume` (fail-closed).
-//   7. `surplus` scope: per §3 ("π の終局時に攻方の持駒が残る"), `surplus` is emitted only at the
+//   8. `surplus` scope: per §3 ("π の終局時に攻方の持駒が残る"), `surplus` is emitted only at the
 //      terminal mate of `main_pv` (backed by its certified final-move bundle), not on side branches.
 
 #include "completeness.hpp"

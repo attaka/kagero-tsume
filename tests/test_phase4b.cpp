@@ -810,9 +810,28 @@ void stub_defender_tests() {
         cs.node(sfen_after(CYC7, {"2b5b", "5a6a"}), "5b6b", 5);
         cs.node(sfen_after(CYC7, {"2b5b", "5a6a", "5b6b", "6a5a"}), "6b5b", 3);
         const WalkResult w = walk(request(CYC7, cyc_pv, cs));
-        check(w.error.empty() &&
-                  has_unknown(w, {"2b5b", "5a6a", "5b6b", "6a5a", "6b5b"}, UnknownReason::nominal_gap),
+        // Ancestor-revisit check catches the cyclic ub_proof (edge 6b5b -> q1 on_stack_) at 6a5a.
+        check(w.error.empty() && !w.coverage_complete &&
+                  has_unknown(w, {"2b5b", "5a6a", "5b6b", "6a5a"}, UnknownReason::nominal_gap) &&
+                  never_complete(judge_of(w)),
               "DefStub_active_stack_cycle_terminates_fail_closed", w.error + reasons(w));
+    }
+
+    // 8b. Transposition convergence onto main_pv spine: a side branch converging onto an already-
+    // visited spine attacker node must not duplicate findings.
+    {
+        Stub s;
+        s.node(u3_root, "G*2c", 3);
+        s.node(u3_2a, "G*2b", 1);
+        s.node(u3_1a, "G*1b", 1);
+        s.iv[{u3_1a, std::string("G*2b")}] = Interval{1, 1};
+        s.node(u3_3a, "G*3b", 1);
+        const WalkResult w = walk(request(UNIQUE3, UNIQUE3_PV, s));
+        size_t cnt = 0;
+        for (const auto& f : w.findings) {
+            if (f.kind == FindingKind::final_move_non_unique && f.move == "G*2b") ++cnt;
+        }
+        check(cnt == 1, "TranspositionStub_no_duplicate_finding_count", reasons(w));
     }
 
     // 9. White attacker defender walk (variable_length_defence + side-branch defect).
@@ -966,6 +985,49 @@ void stub_surplus_tests() {
         check(w.error.empty() && w.coverage_complete && has_finding(w, FindingKind::surplus, {}, "9b9c") &&
                   vd.status == Status::Incomplete && vn.status == Status::CompleteWithNotes,
               "SurplusStub_white_attacker_surplus", w.error + reasons(w));
+    }
+
+    // 8. Critical-fix regression: on a side-branch final node with both a 0-surplus drop mate
+    // (S*3g) and a 1-surplus board mate (3h3g), canonical π_d selection must produce identical
+    // results (same_length_surplus on 3h3g, never better_surplus) regardless of which move the
+    // unrestricted oracle puts in ub_proof.
+    {
+        const char* SB_SURP = "9/9/9/9/5lppp/5l1k1/5p1s1/6PP1/6NN1 b - 1";
+        const Pv sb_pv = {"2h2g", "2f1f", "S*1g"};
+        const std::string root = sfen_after(SB_SURP, {});
+        const std::string b1f = sfen_after(SB_SURP, {"2h2g", "2f1f"});
+        const std::string b3f = sfen_after(SB_SURP, {"2h2g", "2f3f"});
+
+        auto run_with_ub_root = [&](const std::string& solver_ub_root) {
+            Stub s;
+            s.node(root, "2h2g", 3);
+            s.node(b1f, "S*1g", 1);
+            s.node(b3f, "S*3g", 1);
+            s.ub_root[b3f] = solver_ub_root;
+            s.iv[{b3f, std::string("3h3g")}] = Interval{1, 1};
+            s.iv[{b3f, std::string("S*3g")}] = Interval{1, 1};
+            return walk(request(SB_SURP, sb_pv, s));
+        };
+
+        const WalkResult w_drop = run_with_ub_root("S*3g");
+        const WalkResult w_board = run_with_ub_root("3h3g");
+        const Verdict vd_drop = judge(w_drop.findings, w_drop.unknown_branches, w_drop.coverage_complete,
+                                      SurplusPolicy::defect, w_drop.two_kings, w_drop.coverage);
+        const Verdict vn_drop = judge(w_drop.findings, w_drop.unknown_branches, w_drop.coverage_complete,
+                                      SurplusPolicy::note, w_drop.two_kings, w_drop.coverage);
+        const Verdict vd_board = judge(w_board.findings, w_board.unknown_branches, w_board.coverage_complete,
+                                       SurplusPolicy::defect, w_board.two_kings, w_board.coverage);
+        const Verdict vn_board = judge(w_board.findings, w_board.unknown_branches, w_board.coverage_complete,
+                                       SurplusPolicy::note, w_board.two_kings, w_board.coverage);
+        check(w_drop.error.empty() && w_board.error.empty() && w_drop.coverage_complete && w_board.coverage_complete &&
+                  has_finding(w_drop, FindingKind::same_length_surplus, {"2h2g", "2f3f"}, "3h3g") &&
+                  has_finding(w_board, FindingKind::same_length_surplus, {"2h2g", "2f3f"}, "3h3g") &&
+                  !has_finding(w_drop, FindingKind::better_surplus, {"2h2g", "2f3f"}, "S*3g") &&
+                  !has_finding(w_board, FindingKind::better_surplus, {"2h2g", "2f3f"}, "S*3g") &&
+                  vd_drop.status == Status::Incomplete && vd_board.status == Status::Incomplete &&
+                  vn_drop.status == Status::CompleteWithNotes && vn_board.status == Status::CompleteWithNotes,
+              "SurplusStub_side_branch_final_move_canonical_independent_of_solver",
+              reasons(w_drop) + " | " + reasons(w_board));
     }
 }
 
@@ -1483,6 +1545,38 @@ void real_tests() {
                   has_unknown(w, {"2c3b", "2a1a"}, UnknownReason::budget_exhausted) && w.coverage.attacker_nodes == 0,
               "Real_verification_unknown_is_budget_exhausted", reasons(w));
     }
+    // Real 3-ply Complete with mudaai YES interposition exclusion: 1f2f checks 2d king along file 2;
+    // all interposition drops at 2e are proven PairVerdict::YES (mudaai) and skipped, while 2d3e -> 2f2e
+    // is unique with 0 surplus -> Complete.
+    {
+        const char* MUDAAI3_COMP = "9/9/5nppp/5plkl/5l2P/5gB1R/6P1L/9/9 b - 1";
+        const Pv m3_pv = {"1f2f", "2d3e", "2f2e"};
+        const WalkResult w = walk(real_request(MUDAAI3_COMP, m3_pv, 7, real7));
+        const Verdict v = judge_of(w);
+        check(w.error.empty() && w.findings.empty() && w.unknown_branches.empty() && w.coverage_complete &&
+                  w.coverage.attacker_nodes == 2 && w.coverage.defender_nodes == 1 &&
+                  v.status == Status::Complete && v.defects == 0 && v.notes == 0 && v.unknown == 0,
+              "Real_3ply_mudaai_yes_excluded_Complete", w.error + reasons(w));
+    }
+    // Real 3-ply side-branch (π_d) expansion + canonical min-surplus final move: 2h2g 2f1f S*1g is clean,
+    // while non-作意 reply 2f3f expands π_d where both S*3g (surplus 0) and 3h3g (surplus 1) mate in 1.
+    // Canonical π_d picks S*3g -> same_length_surplus on 3h3g (Incomplete under defect, CompleteWithNotes under note).
+    {
+        const char* SB_SURP = "9/9/9/9/5lppp/5l1k1/5p1s1/6PP1/6NN1 b - 1";
+        const Pv sb_pv = {"2h2g", "2f1f", "S*1g"};
+        const WalkResult w = walk(real_request(SB_SURP, sb_pv, 7, real7));
+        const Verdict vd = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::defect,
+                                 w.two_kings, w.coverage);
+        const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                 w.two_kings, w.coverage);
+        check(w.error.empty() && w.unknown_branches.empty() && w.coverage_complete &&
+                  w.coverage.attacker_nodes == 3 && w.coverage.defender_nodes == 1 &&
+                  w.findings.size() == 1 &&
+                  has_finding(w, FindingKind::same_length_surplus, {"2h2g", "2f3f"}, "3h3g") &&
+                  vd.status == Status::Incomplete && vn.status == Status::CompleteWithNotes && vn.notes == 1 &&
+                  evidence_valid(w) && bundles_valid(w, SB_SURP),
+              "Real_3ply_side_branch_canonical_min_surplus", w.error + reasons(w));
+    }
 }
 
 // ---------- Tampered real bundles through the default view_fn ----------
@@ -1652,6 +1746,62 @@ void real_tamper_tests() {
             check(!w.coverage_complete && v.status == Status::Unknown && v.reason == mut.reason,
                   "RealTamper_complete_" + mut.name + "_becomes_Unknown", reasons(w));
         }
+    }
+
+    // Tampering real side-branch (π_d) bundles (both unrestricted q·d and restricted (q·d, π_d))
+    // must prevent CompleteWithNotes and turn the verdict into Unknown / verification_failed.
+    {
+        const char* SB_SURP = "9/9/9/9/5lppp/5l1k1/5p1s1/6PP1/6NN1 b - 1";
+        const Pv sb_pv = {"2h2g", "2f1f", "S*1g"};
+        const std::string qd_sfen = sfen_after(SB_SURP, {"2h2g", "2f3f"});
+        const std::vector<BundleMutation> sb_unrest_muts = {
+            {"drop_ub_proof", [](NominalBundle& b) { b.ub_proof.reset(); }, UnknownReason::verification_failed},
+            {"drop_lb_proof", [](NominalBundle& b) { b.lb_proof.reset(); }, UnknownReason::verification_failed},
+            {"corrupt_ub_body",
+             [](NominalBundle& b) { if (b.ub_proof && b.proofs.count(*b.ub_proof)) b.proofs[*b.ub_proof] += " "; },
+             UnknownReason::verification_failed},
+            {"inject_root_move", [](NominalBundle& b) { b.root_move = "S*3g"; }, UnknownReason::verification_failed},
+        };
+        for (const auto& mut : sb_unrest_muts) {
+            const WalkResult w =
+                walk(real_request(SB_SURP, sb_pv, 7, tampering(real, qd_sfen, std::nullopt, mut.apply)));
+            const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                     w.two_kings, w.coverage);
+            check(!w.coverage_complete && vn.status == Status::Unknown && vn.reason == mut.reason &&
+                      has_unknown(w, {"2h2g", "2f3f"}, mut.reason),
+                  "RealTamper_side_branch_unrestricted_" + mut.name, reasons(w));
+        }
+        const std::vector<BundleMutation> sb_rest_muts = {
+            {"drop_ub_proof", [](NominalBundle& b) { b.ub_proof.reset(); }, UnknownReason::verification_failed},
+            {"drop_lb_proof", [](NominalBundle& b) { b.lb_proof.reset(); }, UnknownReason::verification_failed},
+            {"corrupt_ub_body",
+             [](NominalBundle& b) { if (b.ub_proof && b.proofs.count(*b.ub_proof)) b.proofs[*b.ub_proof] += " "; },
+             UnknownReason::verification_failed},
+        };
+        for (const auto& mut : sb_rest_muts) {
+            const WalkResult w =
+                walk(real_request(SB_SURP, sb_pv, 7, tampering(real, qd_sfen, std::string("S*3g"), mut.apply)));
+            const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                     w.two_kings, w.coverage);
+            check(!w.coverage_complete && vn.status == Status::Unknown && vn.reason == mut.reason &&
+                      has_unknown(w, {"2h2g", "2f3f"}, mut.reason),
+                  "RealTamper_side_branch_restricted_" + mut.name, reasons(w));
+        }
+    }
+
+    // Tampering real mudaai 3-ply Complete bundle must turn Complete into Unknown / verification_failed.
+    {
+        const char* MUDAAI3_COMP = "9/9/5nppp/5plkl/5l2P/5gB1R/6P1L/9/9 b - 1";
+        const Pv m3_pv = {"1f2f", "2d3e", "2f2e"};
+        const std::string root_sfen = sfen_after(MUDAAI3_COMP, {});
+        const WalkResult w = walk(real_request(
+            MUDAAI3_COMP, m3_pv, 7,
+            tampering(real, root_sfen, std::string("1f2f"), [](NominalBundle& b) {
+                if (b.ub_proof && b.proofs.count(*b.ub_proof)) b.proofs[*b.ub_proof] += " ";
+            })));
+        const Verdict v = judge_of(w);
+        check(!w.coverage_complete && v.status == Status::Unknown && v.reason == UnknownReason::verification_failed,
+              "RealTamper_mudaai_3ply_complete_becomes_Unknown", reasons(w));
     }
 }
 

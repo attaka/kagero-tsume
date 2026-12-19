@@ -231,6 +231,17 @@ void roundtrip_tests() {
         roundtrip_real("RT_SB_SURP_defect", SB_SURP, SB_SURP_PV, SurplusPolicy::defect,
                        Status::Incomplete, true);
     check(sb_defect.verdict.defects == 1, "RT_SB_SURP_defect_count");
+
+    // 12. DROP_MUDAAI: 1-ply final-move mudaai (D_nominal=2, Complete with promotion_equivalent 5c1c)
+    {
+        const char* DROP_MUDAAI = "8k/6S2/4R4/6NN1/9/9/9/9/9 b - 1";
+        const CompletenessCertificate dm =
+            roundtrip_real("RT_DROP_MUDAAI", DROP_MUDAAI, {"5c1c+"}, SurplusPolicy::defect,
+                           Status::Complete, true);
+        check(dm.findings.size() == 1 && dm.findings[0].kind == FindingKind::promotion_equivalent &&
+                  dm.findings[0].move == "5c1c" && dm.verdict.coverage.attacker_nodes == 1,
+              "RT_DROP_MUDAAI_finding_and_coverage");
+    }
 }
 
 void tamper_and_parser_tests() {

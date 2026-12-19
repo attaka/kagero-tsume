@@ -37,6 +37,7 @@
 R0 は最終手だけ（Phase 3 §1 と同じ）。それ以外の成・不成の同値は定義せず、別手として扱う。
 
 ## 4. 判定
+双玉は以下の優先順位に先立ち、欠陥の有無にかかわらず `Unknown / unsupported_ruleset` とする。
 1. 欠陥が 1 件でも**検証済みの根拠つき**で存在 → `Incomplete`（他に未検証分岐があっても `Incomplete` を優先）。
 2. そうでなく、未検証の分岐（予算切れ・`D_nominal` が `GAP` / `UNKNOWN`・非対応規則）が 1 件でもある → `Unknown`。
 3. そうでなく、注記が 1 件でもある → `CompleteWithNotes`。

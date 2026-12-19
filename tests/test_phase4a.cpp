@@ -127,9 +127,9 @@ int main() {
               true, SurplusPolicy::note);
         check(v.status == Status::Incomplete && v.defects == 1 && v.notes == 1, "defect_beats_note");
 
-        // Verified defect also beats the fail-closed inputs.
+        // Unsupported rules take precedence even when a defect is reported.
         v = J({finding(FindingKind::better_surplus, true)}, {}, false, SurplusPolicy::defect, true);
-        check(v.status == Status::Incomplete, "defect_beats_coverage_gap_and_two_kings");
+        check(v.status == Status::Unknown && v.reason == UnknownReason::unsupported_ruleset, "two_kings_beats_defect");
     }
 
     // Unverified defects never give Incomplete.
@@ -205,8 +205,9 @@ int main() {
         for (SurplusPolicy p : POLICIES) {
             for (bool verified : {true, false}) {
                 v = J({finding(FindingKind::promotion_equivalent, verified)}, {}, true, p);
-                check(v.status == Status::Complete && v.notes == 0 && v.defects == 0 && v.unknown == 0,
-                      std::string("s7_R0_only_is_Complete_") + to_string(p) + (verified ? "_verified" : "_unverified"));
+                check(v.status == (verified ? Status::Complete : Status::Unknown) && v.notes == 0 &&
+                      v.defects == 0 && v.unknown == (verified ? 0u : 1u),
+                      std::string("s7_R0_evidence_") + to_string(p) + (verified ? "_verified" : "_unverified"));
             }
         }
         v = J({finding(FindingKind::promotion_equivalent, true), finding(FindingKind::promotion_equivalent, true),
@@ -214,6 +215,30 @@ int main() {
         check(v.status == Status::CompleteWithNotes && v.notes == 1, "R0_not_counted_among_notes");
         v = J({finding(FindingKind::promotion_equivalent, true)}, {}, false);
         check(v.status == Status::Unknown, "R0_does_not_override_coverage_gap");
+    }
+
+    // Evidence is required for both defects and notes; a SHA must be well formed.
+    {
+        for (auto kind : {FindingKind::shorter_yozume, FindingKind::same_length_surplus, FindingKind::promotion_equivalent}) {
+            const auto policy = SurplusPolicy::note;
+            for (bool verified : {false, true}) {
+                auto f = finding(kind, verified, false);
+                auto v = J({f}, {}, true, policy);
+                check(v.status == Status::Unknown && v.reason == UnknownReason::proof_missing &&
+                      v.defects == 0 && v.notes == 0, "missing_evidence_fails_closed");
+                f.cert_sha256 = "not-a-sha";
+                v = J({f}, {}, true, policy);
+                check(v.status == Status::Unknown && v.reason == UnknownReason::proof_missing,
+                      "malformed_sha_fails_closed");
+                f.cert_sha256 = std::string(63, 'a') + 'z';
+                v = J({f}, {}, true, policy);
+                check(v.status == Status::Unknown && v.reason == UnknownReason::proof_missing,
+                      "non_hex_sha_fails_closed");
+            }
+            auto v = J({finding(kind, false)}, {}, true, policy);
+            check(v.status == Status::Unknown && v.reason == UnknownReason::verification_failed,
+                  "unverified_evidence_fails_closed");
+        }
     }
 
     // Coverage counts are passed through.
@@ -243,7 +268,7 @@ int main() {
                                 Finding f = finding(k, verified);
                                 Verdict v = J({f}, us, cov, p, two);
                                 bool verified_defect = classify(k, p) == Severity::defect && verified;
-                                bool unverified_defect = classify(k, p) == Severity::defect && !verified;
+                                bool unverified_defect = !verified;
                                 bool expected_family = !verified_defect && !unverified_defect && !has_branch &&
                                                        cov && !two;
                                 bool got_family = is_complete_family(v.status);
@@ -251,7 +276,7 @@ int main() {
                                     property_ok = false;
                                     if (first_bad.empty()) first_bad = std::string(to_string(k));
                                 }
-                                if ((v.status == Status::Incomplete) != verified_defect) incomplete_ok = false;
+                                if ((v.status == Status::Incomplete) != (verified_defect && !two)) incomplete_ok = false;
                                 if (v.status == Status::Unknown && v.reason == UnknownReason::none) property_ok = false;
                                 if (v.status != Status::Unknown && v.reason != UnknownReason::none) property_ok = false;
                                 if (v.status == Status::Complete) seen_complete = true;

@@ -87,26 +87,15 @@ const char* to_string(Severity severity);
 const char* to_string(UnknownReason reason);
 const char* to_string(Status status);
 
-// §4, applied in order:
-//  1. a verified defect                     -> Incomplete (wins over any unverified branch)
-//  2. otherwise an unverified branch        -> Unknown
-//  3. otherwise a note                      -> CompleteWithNotes
-//  4. otherwise                             -> Complete
-//
-// Unverified defects: a defect finding with verified=false is never evidence for Incomplete. It is
-// counted as an unverified branch instead, with reason verification_failed if it references a
-// certificate (cert_sha256 set; the certificate was not accepted) and proof_missing otherwise.
-//
-// Notes: counted whatever their `verified` flag. `promotion_equivalent` (R0, a note in §3) does NOT
-// count as a note: §3 says it does not hinder Complete, so a tree with only R0 findings is
-// Complete, not CompleteWithNotes, and `Verdict::notes` excludes it. The surplus kinds under
-// SurplusPolicy::note are counted as notes.
-//
-// Fail-closed (both count as one implicit unverified branch, so Unknown always has unknown >= 1):
-//  - coverage_complete == false (§4 closing paragraph: every node of the solution tree examined and
-//    a lower-bound certificate for every alternative check) -> proof_missing.
-//  - two_kings (a black king on the board, D5)                -> unsupported_ruleset.
-// Neither can yield Complete / CompleteWithNotes. A verified defect still gives Incomplete.
+// D5 takes precedence: two_kings always gives Unknown / unsupported_ruleset.
+// Otherwise §4 applies in order: a verified defect gives Incomplete, then any
+// unverified item gives Unknown, then a verified note gives CompleteWithNotes,
+// otherwise Complete. Evidence must have a 64-character hexadecimal SHA-256
+// reference and be verified. Missing or malformed references give proof_missing;
+// rejected evidence gives verification_failed. promotion_equivalent (R0) is
+// informational after verification and is not counted as a note.
+// Incomplete coverage and two_kings each add an implicit unverified item.
+// This count includes these markers and is not necessarily a distinct branch count.
 //
 // `reason` (only for Unknown, otherwise none) is the highest-priority reason among all unverified
 // branches, independent of input order. Priority, highest first:

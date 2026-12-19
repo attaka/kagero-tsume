@@ -103,13 +103,17 @@ Verdict judge(const std::vector<Finding>& findings,
     };
 
     for (const auto& f : findings) {
-        if (classify(f.kind, policy) == Severity::defect) {
-            if (f.verified) {
-                ++v.defects;
-            } else {
-                add_unknown(f.cert_sha256 ? UnknownReason::verification_failed : UnknownReason::proof_missing);
-            }
-        } else if (f.kind != FindingKind::promotion_equivalent) {
+        const bool valid_sha = f.cert_sha256 && f.cert_sha256->size() == 64 &&
+            f.cert_sha256->find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
+        if (!valid_sha) {
+            add_unknown(UnknownReason::proof_missing);
+        } else if (!f.verified) {
+            add_unknown(UnknownReason::verification_failed);
+        } else if (f.kind == FindingKind::promotion_equivalent) {
+            continue;  // Verified R0 findings are informational.
+        } else if (classify(f.kind, policy) == Severity::defect) {
+            ++v.defects;
+        } else {
             ++v.notes;
         }
     }
@@ -117,7 +121,10 @@ Verdict judge(const std::vector<Finding>& findings,
     if (!coverage_complete) add_unknown(UnknownReason::proof_missing);
     if (two_kings) add_unknown(UnknownReason::unsupported_ruleset);
 
-    if (v.defects > 0) {
+    if (two_kings) {
+        v.status = Status::Unknown;
+        v.reason = UnknownReason::unsupported_ruleset;
+    } else if (v.defects > 0) {
         v.status = Status::Incomplete;
         v.reason = UnknownReason::none;
     } else if (v.unknown > 0) {

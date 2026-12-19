@@ -297,6 +297,7 @@ std::optional<Walker::Accepted> Walker::ask(const std::string& sfen, const std::
         unknown(at, *why);
         return std::nullopt;
     }
+    out_.verified_bundles[{sfen, m}] = a.bundle;
     return a;
 }
 

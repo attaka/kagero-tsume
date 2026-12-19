@@ -679,11 +679,182 @@ def main() -> int:
             ("sfen_surplus_policy_missing", ["--sfen", VALID_1PLY_SFEN, "--surplus-policy"], 2),
             ("sfen_unique_with_eval", ["--sfen", VALID_1PLY_SFEN, "--unique", "--eval"], 2),
             ("sfen_unique_with_sakui", ["--sfen", VALID_1PLY_SFEN, "--unique", "--sakui-mode"], 2),
+            ("verify_completeness_missing_path", ["--verify-completeness"], 2),
+            ("verify_completeness_unknown_flag", ["--verify-completeness", str(base01), "--bogus"], 2),
+            ("verify_completeness_invalid_scope", ["--verify-completeness", str(base01), "--scope", "bad"], 2),
+            ("verify_completeness_invalid_nodes", ["--verify-completeness", str(base01), "--max-verify-nodes", "0"], 2),
+            ("verify_completeness_with_sfen", ["--sfen", VALID_1PLY_SFEN, "--verify-completeness", str(base01)], 2),
         ]
 
         for cname, cargs, exp_rc in abnormal_cases:
             assert_case(cname, run_cli(bin_path, cargs), exp_rc, stderr_nonempty=True)
             passed += 1
+
+        # --- Phase 4-3: --verify-completeness standalone (Zero-Trust, TT uninitialized) ---
+        def assert_verify_completeness_json(
+            name: str,
+            proc: subprocess.CompletedProcess[str],
+            expected_rc: int,
+            expected_status: str,
+            expected_failure: Optional[str] = None,
+            expected_verdict: Optional[str] = None,
+        ) -> None:
+            if proc.returncode != expected_rc:
+                raise AssertionError(
+                    f"[{name}] expected rc={expected_rc}, got {proc.returncode}\n"
+                    f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
+                )
+            lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+            if not lines:
+                raise AssertionError(f"[{name}] empty stdout JSON")
+            data = json.loads(lines[-1])
+            if data.get("status") != expected_status:
+                raise AssertionError(f"[{name}] expected status={expected_status}, got {data!r}")
+            if expected_failure is not None and data.get("failure_kind") != expected_failure:
+                raise AssertionError(f"[{name}] expected failure_kind={expected_failure}, got {data!r}")
+            if expected_verdict is not None and data.get("verdict") != expected_verdict:
+                raise AssertionError(f"[{name}] expected verdict={expected_verdict}, got {data!r}")
+
+        dk_cert_path = tmpdir / "comp_dk.json"
+        dk_cert_obj = {
+            "format_version": "kagero.completeness.v1",
+            "root_sfen": "8k/9/7GP/9/9/9/9/9/K8 b - 1",
+            "attacker": "black",
+            "ruleset": "core_v1",
+            "surplus_policy": "defect",
+            "main_pv": ["1c1b+"],
+            "verdict": {
+                "status": "Unknown",
+                "reason": "unsupported_ruleset",
+                "defects": 0,
+                "notes": 0,
+                "unknown": 3,
+                "coverage": {
+                    "attacker_nodes": 0,
+                    "defender_nodes": 0,
+                },
+                "coverage_complete": False,
+                "two_kings": True,
+            },
+            "findings": [],
+            "unknown_branches": [{"path": [], "reason": "unsupported_ruleset"}],
+            "evaluations": {},
+            "proofs": {},
+        }
+        dk_cert_path.write_text(json.dumps(dk_cert_obj), encoding="utf-8")
+        assert_verify_completeness_json(
+            "verify_completeness_dk_valid",
+            run_cli(bin_path, ["--verify-completeness", str(dk_cert_path)]),
+            0,
+            "VALID",
+            "NONE",
+            "Unknown",
+        )
+        tampered_dk = json.loads(json.dumps(dk_cert_obj))
+        tampered_dk["verdict"]["two_kings"] = False
+        tampered_dk_path = tmpdir / "comp_dk_tampered.json"
+        tampered_dk_path.write_text(json.dumps(tampered_dk), encoding="utf-8")
+        assert_verify_completeness_json(
+            "verify_completeness_dk_tampered",
+            run_cli(bin_path, ["--verify-completeness", str(tampered_dk_path)]),
+            1,
+            "INVALID",
+        )
+        bad_ver_obj = dict(dk_cert_obj)
+        bad_ver_obj["format_version"] = "kagero.completeness.v99"
+        bad_ver_path = tmpdir / "comp_bad_ver.json"
+        bad_ver_path.write_text(json.dumps(bad_ver_obj), encoding="utf-8")
+        assert_verify_completeness_json(
+            "verify_completeness_unsupported_version",
+            run_cli(bin_path, ["--verify-completeness", str(bad_ver_path)]),
+            2,
+            "UNKNOWN",
+            "UNSUPPORTED_FORMAT_VERSION",
+        )
+        bad_rules_obj = dict(dk_cert_obj)
+        bad_rules_obj["ruleset"] = "future_v2"
+        bad_rules_path = tmpdir / "comp_bad_rules.json"
+        bad_rules_path.write_text(json.dumps(bad_rules_obj), encoding="utf-8")
+        assert_verify_completeness_json(
+            "verify_completeness_unsupported_ruleset",
+            run_cli(bin_path, ["--verify-completeness", str(bad_rules_path)]),
+            2,
+            "UNKNOWN",
+            "UNSUPPORTED_PROFILE",
+        )
+        assert_verify_completeness_json(
+            "verify_completeness_missing_file",
+            run_cli(bin_path, ["--verify-completeness", str(tmpdir / "no_such_comp.json")]),
+            1,
+            "INVALID",
+            "MALFORMED_HEADER_OR_SFEN",
+        )
+        assert_verify_completeness_json(
+            "verify_completeness_directory",
+            run_cli(bin_path, ["--verify-completeness", str(tmpdir)]),
+            1,
+            "INVALID",
+            "MALFORMED_HEADER_OR_SFEN",
+        )
+        assert_verify_completeness_json(
+            "verify_completeness_bytes_limit",
+            run_cli(bin_path, ["--verify-completeness", str(dk_cert_path), "--max-verify-bytes", "16"]),
+            2,
+            "UNKNOWN",
+            "VERIFY_MEMORY_LIMIT",
+        )
+        passed += 7
+
+        phase4c_bin = Path(bin_path).resolve().parent / "build_test" / "test_phase4c"
+        if phase4c_bin.is_file():
+            comp1_path = tmpdir / "comp1_complete.json"
+            gen = subprocess.run([str(phase4c_bin), "--write-cli-fixture", str(comp1_path)],
+                                 capture_output=True, text=True, timeout=30)
+            if gen.returncode != 0:
+                raise AssertionError(f"test_phase4c --write-cli-fixture failed: {gen.stderr}")
+            assert_verify_completeness_json(
+                "verify_completeness_comp1_valid",
+                run_cli(bin_path, ["--verify-completeness", str(comp1_path)]),
+                0,
+                "VALID",
+                "NONE",
+                "Complete",
+            )
+            assert_verify_completeness_json(
+                "verify_completeness_comp1_internal",
+                run_cli(bin_path, ["--verify-completeness", str(comp1_path), "--scope", "internal"]),
+                0,
+                "VALID",
+                "NONE",
+                "Complete",
+            )
+            assert_verify_completeness_json(
+                "verify_completeness_dk_core_v1",
+                run_cli(bin_path, ["--verify-completeness", str(dk_cert_path), "--scope", "core_v1"]),
+                0,
+                "VALID",
+                "NONE",
+                "Unknown",
+            )
+            assert_verify_completeness_json(
+                "verify_completeness_comp1_node_limit",
+                run_cli(bin_path, ["--verify-completeness", str(comp1_path), "--max-verify-nodes", "1"]),
+                2,
+                "UNKNOWN",
+                "VERIFY_NODE_LIMIT",
+            )
+            comp1_tampered = tmpdir / "comp1_tampered.json"
+            comp1_tampered.write_text(
+                comp1_path.read_text(encoding="utf-8").replace('"Complete"', '"Incomplete"', 1),
+                encoding="utf-8",
+            )
+            assert_verify_completeness_json(
+                "verify_completeness_comp1_tampered",
+                run_cli(bin_path, ["--verify-completeness", str(comp1_tampered)]),
+                1,
+                "INVALID",
+            )
+            passed += 4
 
     # Phase 6: ablation switches change search effort only, never a verdict (docs/PHASE6_SPEC.md §3).
     def verdict_key(proc: subprocess.CompletedProcess[str]) -> str:

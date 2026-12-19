@@ -360,7 +360,7 @@ public:
     Walker(const WalkRequest& req, WalkResult& out) : req_(req), out_(out) {
         oracle_ = req.oracle ? req.oracle : make_nominal_oracle(req.ruleset, req.attacker, req.budget);
         view_fn_ = req.view_fn ? req.view_fn : ViewFn(verified_view);
-        strict_history_parse_ = !static_cast<bool>(req.view_fn);
+        strict_history_parse_ = req.strict_history_parse;
     }
 
     void run();
@@ -475,6 +475,7 @@ std::optional<Walker::Accepted> Walker::ask(const ExactBoardKey& current_node, c
         unknown(at, UnknownReason::nominal_gap);
         return std::nullopt;
     }
+    out_.verified_bundles[{sfen, m}] = a.bundle;
     return a;
 }
 

@@ -201,3 +201,36 @@ NoMate による NO（`PHASE3_SPEC.md` §3.2 の 1・2 番目）は v1 では扱
 4. 主張された区間・状態・理由（`CERTIFIED` のときだけ `none`）が再計算と一致すること。
 5. 結果: すべて一致すれば `VALID`。改ざん・証明の失敗・裏付けのない主張は `INVALID`、予算超過だけなら `UNKNOWN`。再計算した判定・区間は失敗した主張を `UNKNOWN` に落とした値で返す（昇格はしない）。
 6. strict 証明のないバンドルは、何も主張しない（区間・レコード・証明が空で `UNKNOWN`）場合に限り `VALID`。
+
+## 8. 完全性証明書 `kagero.completeness.v1`（Phase 4-3、`PHASE4_SPEC.md` §2〜§6・§8）
+
+詰将棋の完全性検証（解図木走査・余詰・非限定・変長・余り駒・打歩詰・双玉除外・4 値判定）の結果と、その根拠となるすべての `kagero.bundle.v1` / `kagero.cert.v2` を 1 ファイルにまとめる。実装は `src/proof/completeness_cert.{hpp,cpp}`（`build_completeness_certificate`・`completeness_to_json`・`parse_completeness_json`・`verify_completeness`）および独立検証 CLI `--verify-completeness`。
+
+### 8.1 フィールド
+| フィールド | 内容 |
+|---|---|
+| `format_version` | `"kagero.completeness.v1"`（それ以外は `UNKNOWN(UNSUPPORTED_FORMAT_VERSION)`） |
+| `root_sfen`, `attacker`, `ruleset` | 根局面（空履歴）、攻方（`"black"` / `"white"`）、規則（`"core_v1"` のみ。未知規則は `UNKNOWN(UNSUPPORTED_PROFILE)`） |
+| `surplus_policy` | 余り駒方針（`"defect"` / `"note"`） |
+| `main_pv` | 作意手順（USI 文字列の配列） |
+| `verdict` | `{status, reason, defects, notes, unknown, coverage, coverage_complete, two_kings}`。`status` は `"Complete"` / `"CompleteWithNotes"` / `"Incomplete"` / `"Unknown"`、`coverage` は `{attacker_nodes, defender_nodes}`、`coverage_complete` は全分岐被覆の完了（`bool`）、`two_kings` は根局面の攻方玉の有無（`bool`。`true` のときは D5 により常に `Unknown / unsupported_ruleset`） |
+| `findings[]` | `{path, move, kind, cert_sha256}` |
+| `unknown_branches[]` | `{path, reason}` |
+| `evaluations` | `{ハッシュ: 脱水済み kagero.bundle.v1 オブジェクト}`。各評価は `kagero.bundle.v1` から `format_version` と `proofs` を除いた正規 JSON で、キーはその正規 JSON の SHA-256（16 進小文字） |
+| `proofs` | `{ハッシュ: kagero.cert.v2 正規 JSON 文字列}`。ハッシュは文字列の SHA-256（16 進小文字）。任意の `proofs[sha]` を取り出してそのまま `--verify-cert` に渡せる |
+
+- 未知のフィールド・重複フィールド・末尾ゴミは `INVALID(MALFORMED_HEADER_OR_SFEN)`。
+
+### 8.2 検証規則（`verify_completeness` / `--verify-completeness`）
+Zero-Trust 独立検証器であり、置換表（TT）および `DfPnSolver` を一切初期化しない。
+
+1. `proofs` の全エントリについて、SHA-256 一致・`parse_certificate_json` 成功・再シリアライズによる正規形一致を確認する。また、いずれの `evaluations` からも参照されない孤立証明は `INVALID(EXTRA_OR_DUPLICATE_BRANCH)` とする。
+2. `evaluations` の全エントリについて、キーの SHA-256 一致と `(root_sfen, root_move)` の一意性を確認し、参照する証明書を `proofs` から復元した `NominalBundle` を `nominal::verify_bundle(bundle, sub_budget, scope)` で独立検証する（復元バイト総量が `max_verify_bytes` を超える場合は `UNKNOWN(VERIFY_MEMORY_LIMIT)`）。
+3. 検証済み評価マップのみをオラクルとして `completeness::walk` と `completeness::judge` を再実行し、`verdict`・`coverage_complete`・`two_kings`・`findings`・`unknown_branches` をゼロから再導出する。走査中に一度も参照されなかった `evaluations` エントリが存在する場合は `INVALID(EXTRA_OR_DUPLICATE_BRANCH)` とする。
+4. 証明書内の主張（`verdict`（`reason` を含む）, `coverage`, `coverage_complete`, `two_kings`, `findings`, `unknown_branches`（経路および理由））が再導出結果と完全一致すれば `VALID`、改ざん・欠落・不一致があれば `INVALID`、予算超過（`max_verify_nodes` / `max_verify_bytes` / 期限切れ / 外部停止）や未対応バージョン・規則のみなら `UNKNOWN` を返す。
+
+### 8.3 CLI（`--verify-completeness`）
+```
+kagero_tsume --verify-completeness <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]
+```
+終了コードは `--verify-cert` と同一: `0` = `VALID`、`1` = `INVALID`（またはファイル不在・非通常ファイル）、`2` = `UNKNOWN`（予算超過・未対応バージョン・規則・CLI 引数不正）。`--sfen` との併用は不可（終了コード `2`）。

@@ -235,7 +235,7 @@ void Walker::attacker_node(const ExactBoardKey& p, const Path& prefix, const std
             else if (r0_equivalent(p, m, sakui, req_.attacker)) defect(FindingKind::promotion_equivalent, true);
             else defect(FindingKind::final_move_non_unique, true);
         } else if (iv.lb && *iv.lb > vstar) {
-            if (!has_both_proofs(b)) unknown(at, UnknownReason::proof_missing);
+            if (!has_proof(b, b.lb_proof)) unknown(at, UnknownReason::proof_missing);
         } else {
             unknown(at, unsettled_reason(ans->view.status));
         }

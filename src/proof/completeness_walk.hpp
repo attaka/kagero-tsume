@@ -24,8 +24,9 @@
 //   (d) the view's lb <= ub, view.status == classify_interval(view.nominal), and the view's interval
 //       and status equal the bundle's claims. Only the view's values are used for classification;
 //   (e) a defect needs ub_proof = a 64-digit hex SHA-256 present in bundle.proofs (it becomes
-//       Finding::cert_sha256); same_length_yozume / final_move_non_unique / promotion_equivalent,
-//       "no finding" and V* need both ub_proof and lb_proof; missing -> proof_missing;
+//       Finding::cert_sha256); same_length_yozume / final_move_non_unique / promotion_equivalent
+//       and V* need both ub_proof and lb_proof; "no finding" (lb > V*) needs lb_proof; missing
+//       -> proof_missing;
 //   (f) Finding::verified is true only because (a)-(c) passed.
 // Values are compared in the oracle's unit (D_nominal, the root move included) and never converted
 // to a number of plies.

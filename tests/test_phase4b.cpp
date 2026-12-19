@@ -96,11 +96,12 @@ size_t checks_at(const char* sfen, const Pv& moves) {
 
 // ---------- Stub oracle and stub view ----------
 
-OracleAnswer stub_answer(const std::string& sfen, const std::string& m, Interval iv) {
+OracleAnswer stub_answer(const std::string& sfen, const std::string& m, Interval iv,
+                         Color attacker = Color::BLACK) {
     OracleAnswer a;
     NominalBundle& b = a.bundle;
     b.root_sfen = sfen;
-    b.attacker = Color::BLACK;
+    b.attacker = attacker;
     b.root_move = m;
     b.nominal = iv;
     b.status = nominal::classify_interval(iv);
@@ -403,13 +404,62 @@ void stub_logic_tests() {
                   w.coverage.attacker_nodes == 2 && w.coverage.defender_nodes == 2,
               "Stub_5ply_middle_vstar_below_rem_is_unverified", reasons(w));
     }
-    // "No finding" needs the lower-bound proof.
+    // "No finding" needs the lower-bound proof (LB_ONLY without ub_proof is valid).
     {
         Yozume3Stub t;
         t.s.tamper[{t.root, root_alt}] = [](OracleAnswer& a) { a.bundle.lb_proof.reset(); };
         const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
         check(w.findings.empty() && has_unknown(w, {root_alt}, UnknownReason::proof_missing),
               "Stub_no_finding_without_lb_proof_is_unverified");
+    }
+    {
+        Yozume3Stub t;
+        t.s.iv[{t.root, root_alt}] = Interval{5, std::nullopt};
+        const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
+        check(w.findings.empty() && !has_unknown(w, {root_alt}) && w.unknown_branches.size() == 1 &&
+                  has_unknown(w, {"2c3b"}, UnknownReason::proof_missing),
+              "Stub_no_finding_from_lb_only", reasons(w));
+    }
+    {
+        Yozume3Stub t;
+        t.s.iv[{t.root, root_alt}] = Interval{5, std::nullopt};
+        t.s.tamper[{t.root, root_alt}] = [](OracleAnswer& a) { a.bundle.lb_proof.reset(); };
+        const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
+        check(w.findings.empty() && has_unknown(w, {root_alt}, UnknownReason::proof_missing),
+              "Stub_no_finding_lb_only_without_lb_proof_is_unverified", reasons(w));
+    }
+    // White attacker: R0 equivalence, non-R0 final move, and two-king rejection.
+    {
+        const char* WHITE_R0 = "9/9/9/9/9/9/7sg/9/8K w - 1";
+        auto pr = parse_sfen_checked(WHITE_R0, Ruleset::core_v1(), Color::WHITE, ProfileScope::KAGERO_INTERNAL,
+                                     Color::WHITE);
+        KAGERO_TEST_REQUIRE(pr.status.status == VerificationStatus::VALID);
+        Oracle o = [&](const std::string& sfen, const std::string& m) {
+            if (m == "2g2h+" || m == "2g2h" || m == "1g2h" || m == "2g1h") {
+                return stub_answer(sfen, m, Interval{1, 1}, Color::WHITE);
+            }
+            return stub_answer(sfen, m, Interval{3, std::nullopt}, Color::WHITE);
+        };
+        WalkRequest r;
+        r.root_sfen = WHITE_R0;
+        r.attacker = Color::WHITE;
+        r.main_pv = {"2g2h+"};
+        r.oracle = o;
+        r.view_fn = stub_view;
+        const WalkResult w = walk(r);
+        check(w.error.empty() && w.findings.size() == 3 &&
+                  has_finding(w, FindingKind::promotion_equivalent, {}, "2g2h") &&
+                  has_finding(w, FindingKind::final_move_non_unique, {}, "1g2h") &&
+                  has_finding(w, FindingKind::final_move_non_unique, {}, "2g1h") &&
+                  w.unknown_branches.empty() && w.coverage.attacker_nodes == 1,
+              "Stub_white_attacker_r0_and_final_move", w.error + reasons(w));
+
+        WalkRequest r2 = r;
+        r2.root_sfen = "8k/9/9/9/9/9/7sg/9/8K w - 1";
+        const WalkResult w2 = walk(r2);
+        check(w2.two_kings && !w2.error.empty() && has_unknown(w2, {}, UnknownReason::unsupported_ruleset) &&
+                  judge_of(w2).reason == UnknownReason::unsupported_ruleset,
+              "Stub_white_attacker_two_kings_rejected", w2.error);
     }
     // same_length_yozume / final_move_non_unique / promotion_equivalent need both bound proofs.
     for (int side = 0; side < 2; ++side) {

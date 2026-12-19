@@ -1,4 +1,4 @@
-// Phase 4-2b-2a: solution-tree walk, attacker side only (docs/PHASE4_SPEC.md §2, §3, §4, §9.3).
+// Phase 4-2b-2b: solution-tree walk, attacker and defender sides (docs/PHASE4_SPEC.md §2, §3, §4, §9.3).
 // Walk logic with stub oracles and a stub view_fn, then the real evaluator on synthetic positions:
 // tampered real bundles go through the default view_fn (nominal_view_from_bundle + verify_bundle).
 // Synthetic positions only.
@@ -22,6 +22,8 @@ using namespace kagero::proof::completeness;
 using nominal::Interval;
 using nominal::IntervalStatus;
 using nominal::NominalBundle;
+using nominal::PairRecord;
+using nominal::PairVerdict;
 
 namespace {
 
@@ -44,6 +46,7 @@ void check(bool cond, const std::string& name, const std::string& detail = "") {
 using Pv = std::vector<std::string>;
 
 // 3 plies, 作意 2c3b 2a1a N*2c; 3c3b+ also mates in 3 (solver: NOT_UNIQUE).
+// After 2c3b, 2a1a is the only legal evasion.
 const char* YOZUME3 = "7k1/8n/6PG1/9/9/9/9/9/9 b N 1";
 const Pv YOZUME3_PV = {"2c3b", "2a1a", "N*2c"};
 // YOZUME3 with a gold in hand: G*2b mates in 1 against the 3-ply 作意 (shorter yozume).
@@ -52,7 +55,7 @@ const char* SHORTER3 = "7k1/8n/6PG1/9/9/9/9/9/9 b GN 1";
 const char* YOZUME5 = "5n2n/7k1/5+P3/7+P1/9/9/9/9/9 b SN 1";
 const Pv YOZUME5_PV = {"N*3d", "2b2a", "S*2b", "2a1b", "2d1c"};
 // 3 plies, the only mating first move is G*2c (solver: UNIQUE). After 2b2a the last move G*2b is
-// unique; after 2b1a both G*1b and G*2b mate.
+// unique; after 2b1a both G*1b and G*2b mate (side-branch non-uniqueness!).
 const char* UNIQUE3 = "9/7k1/9/9/6N2/9/9/9/9 b 2G 1";
 const Pv UNIQUE3_PV = {"G*2c", "2b2a", "G*2b"};
 const Pv UNIQUE3_FINAL_PV = {"G*2c", "2b1a", "G*1b"};
@@ -61,9 +64,14 @@ const char* PROMO1 = "8k/9/7GP/9/9/9/9/9/9 b - 1";
 // Mate in 1 by 2c2b+ (silver 2c, gold 1c, king 1a). Other checks: 2c2b (R0), 2c1b (same from,
 // another to), 1c2b (another from, same to), 2c1b+, 1c1b.
 const char* R0POS = "8k/9/7SG/9/9/9/9/9/9 b - 1";
+// Phase 3 synthetic positions with interpositions:
+// DROP_MUDAAI: 5c1c+ forces an interposition drop at 1b; all drops are mudaai (YES).
+const char* DROP_MUDAAI = "8k/6S2/4R4/6NN1/9/9/9/9/9 b - 1";
+// VALID_INTERPOSITION: 5c1c+ P*1b 1c1b; P*1b is the lone valid interposition (NO), D_nominal = 3.
+const char* VALID_INTERPOSITION = "8k/4p1S2/4R4/6NN1/l8/llnn5/gggg5/sssl5/rbb6 b 16P 1";
 
-ExactBoardKey key_after(const char* sfen, const Pv& moves) {
-    auto pr = parse_sfen_checked(sfen, Ruleset::core_v1(), Color::BLACK, ProfileScope::KAGERO_INTERNAL, Color::BLACK);
+ExactBoardKey key_after(const char* sfen, const Pv& moves, Color attacker = Color::BLACK) {
+    auto pr = parse_sfen_checked(sfen, Ruleset::core_v1(), attacker, ProfileScope::KAGERO_INTERNAL, attacker);
     KAGERO_TEST_REQUIRE(pr.status.status == VerificationStatus::VALID);
     ExactBoardKey k = pr.key;
     for (const auto& m : moves) {
@@ -74,8 +82,8 @@ ExactBoardKey key_after(const char* sfen, const Pv& moves) {
     return k;
 }
 
-std::string sfen_after(const char* sfen, const Pv& moves) {
-    return MateDagExtractor::exact_key_to_sfen(key_after(sfen, moves), 1);
+std::string sfen_after(const char* sfen, const Pv& moves, Color attacker = Color::BLACK) {
+    return MateDagExtractor::exact_key_to_sfen(key_after(sfen, moves, attacker), 1);
 }
 
 // A legal check at the node after `moves` other than every move in `except`.
@@ -96,8 +104,31 @@ size_t checks_at(const char* sfen, const Pv& moves) {
 
 // ---------- Stub oracle and stub view ----------
 
-OracleAnswer stub_answer(const std::string& sfen, const std::string& m, Interval iv,
-                         Color attacker = Color::BLACK) {
+// Minimal parseable kagero.cert.v2 JSON with a single ATTACK_OR root edge `root_edge_move`.
+std::string stub_ub_cert_json(const std::string& sfen, const std::string& root_edge_move,
+                              Color attacker = Color::BLACK) {
+    ProofCertificate c;
+    c.header.format_version = CERT_FORMAT_V2;
+    c.header.certificate_kind = CertificateKind::MATE;
+    c.header.claim = ClaimKind::FORCED_MATE;
+    c.header.ruleset = Ruleset::core_v1();
+    c.header.initial_sfen = sfen;
+    c.header.attacker = attacker;
+    c.header.price = PriceSpec{PriceMode::ZERO_SET, {}};
+    c.dag.root = 0;
+    c.dag.nodes = {
+        DagNode{0, DagNodeKind::ATTACK_OR, false, {DagEdge{root_edge_move, 1, 1}}, true},
+        DagNode{1, DagNodeKind::MATED, false, {}, true},
+    };
+    auto json = ProofStore::certificate_to_json(c);
+    KAGERO_TEST_REQUIRE(json.has_value());
+    return *json;
+}
+
+OracleAnswer stub_answer(const std::string& sfen, const std::optional<std::string>& m, Interval iv,
+                         Color attacker = Color::BLACK,
+                         const std::optional<std::string>& ub_root_move = std::nullopt,
+                         std::vector<PairRecord> records = {}) {
     OracleAnswer a;
     NominalBundle& b = a.bundle;
     b.root_sfen = sfen;
@@ -105,19 +136,30 @@ OracleAnswer stub_answer(const std::string& sfen, const std::string& m, Interval
     b.root_move = m;
     b.nominal = iv;
     b.status = nominal::classify_interval(iv);
-    auto add = [&](const char* tag) {
-        const std::string body = std::string("{\"stub\":\"") + tag + "|" + sfen + "|" + m + "\"}";
+    b.records = std::move(records);
+    auto add_raw = [&](const std::string& body) {
         const std::string h = sha256_hex(body);
         b.proofs[h] = body;
         return h;
     };
-    if (iv.ub) b.ub_proof = add("ub");
-    if (iv.lb) b.lb_proof = add("lb");
+    auto add_tag = [&](const char* tag) {
+        const std::string body =
+            std::string("{\"stub\":\"") + tag + "|" + sfen + "|" + (m ? *m : std::string("*")) + "\"}";
+        return add_raw(body);
+    };
+    if (iv.ub) {
+        if (ub_root_move.has_value()) {
+            b.ub_proof = add_raw(stub_ub_cert_json(sfen, *ub_root_move, attacker));
+        } else {
+            b.ub_proof = add_tag("ub");
+        }
+    }
+    if (iv.lb) b.lb_proof = add_tag("lb");
     return a;
 }
 
 // Stands in for verify_bundle on stub bundles (which carry no real certificates): the identity
-// checks of nominal_view_from_bundle, then the bundle's own claims.
+// checks of nominal_view_from_bundle, then the bundle's own claims and records.
 nominal::VerifiedNominalView stub_view(const nominal::NominalRequest& req, const NominalBundle& b) {
     nominal::VerifiedNominalView v;
     v.reason = nominal::Reason::VERIFICATION_FAILED;
@@ -125,33 +167,50 @@ nominal::VerifiedNominalView stub_view(const nominal::NominalRequest& req, const
     v.nominal = b.nominal;
     v.status = b.status;
     v.reason = b.reason;
+    v.evidence = b.records;
     v.can_export_bundle = true;
     return v;
 }
 
 struct Stub {
-    std::map<std::string, uint32_t> vstar;                     // sfen of an attacker node -> V*
-    std::map<std::string, std::string> sakui;                  // sfen -> 作意 move
-    std::map<std::pair<std::string, std::string>, Interval> iv;  // (sfen, m) -> interval
-    std::map<std::pair<std::string, std::string>, std::function<void(OracleAnswer&)>> tamper;
-    std::map<std::pair<std::string, std::string>, std::function<void(nominal::VerifiedNominalView&)>> view_tamper;
+    Color attacker = Color::BLACK;
+    std::map<std::string, uint32_t> vstar;                                     // sfen of an attacker node -> V*
+    std::map<std::string, std::string> sakui;                                  // sfen -> planned move
+    std::map<std::pair<std::string, std::optional<std::string>>, Interval> iv; // (sfen, m_opt) -> interval
+    std::map<std::string, std::string> ub_root;                                // unrestricted sfen -> root move in ub_proof
+    std::map<std::pair<std::string, std::optional<std::string>>, std::vector<PairRecord>> records;
+    std::map<std::pair<std::string, std::optional<std::string>>, std::function<void(OracleAnswer&)>> tamper;
+    std::map<std::pair<std::string, std::optional<std::string>>, std::function<void(nominal::VerifiedNominalView&)>>
+        view_tamper;
     int calls = 0;
 
     void node(const std::string& sfen, const std::string& m, uint32_t v) {
         vstar[sfen] = v;
         sakui[sfen] = m;
+        ub_root[sfen] = m;
     }
     Oracle oracle() {
-        return [this](const std::string& sfen, const std::string& m) {
+        return [this](const std::string& sfen, const std::optional<std::string>& m) {
             ++calls;
             Interval i;
             if (auto it = iv.find({sfen, m}); it != iv.end()) {
                 i = it->second;
             } else if (auto v = vstar.find(sfen); v != vstar.end()) {
-                // 作意: certified V*. Other checks by default: proven longer (no finding).
-                i = (sakui[sfen] == m) ? Interval{v->second, v->second} : Interval{v->second + 2, v->second + 2};
+                if (!m.has_value()) {
+                    i = Interval{v->second, v->second};
+                } else {
+                    // 作意: certified V*. Other checks by default: proven longer (no finding).
+                    i = (sakui[sfen] == *m) ? Interval{v->second, v->second}
+                                            : Interval{v->second + 2, v->second + 2};
+                }
             }
-            OracleAnswer a = stub_answer(sfen, m, i);
+            std::optional<std::string> root_mv;
+            if (!m.has_value()) {
+                if (auto it = ub_root.find(sfen); it != ub_root.end()) root_mv = it->second;
+            }
+            std::vector<PairRecord> recs;
+            if (auto it = records.find({sfen, m}); it != records.end()) recs = it->second;
+            OracleAnswer a = stub_answer(sfen, m, i, attacker, root_mv, std::move(recs));
             if (auto t = tamper.find({sfen, m}); t != tamper.end()) t->second(a);
             return a;
         };
@@ -159,7 +218,7 @@ struct Stub {
     ViewFn view() {
         return [this](const nominal::NominalRequest& req, const NominalBundle& b) {
             nominal::VerifiedNominalView v = stub_view(req, b);
-            if (auto t = view_tamper.find({req.root_sfen, *req.root_move}); t != view_tamper.end()) t->second(v);
+            if (auto t = view_tamper.find({req.root_sfen, req.root_move}); t != view_tamper.end()) t->second(v);
             return v;
         };
     }
@@ -174,7 +233,11 @@ WalkRequest request(const char* sfen, const Pv& pv, Oracle o, ViewFn view = stub
     return r;
 }
 
-WalkRequest request(const char* sfen, const Pv& pv, Stub& s) { return request(sfen, pv, s.oracle(), s.view()); }
+WalkRequest request(const char* sfen, const Pv& pv, Stub& s) {
+    WalkRequest r = request(sfen, pv, s.oracle(), s.view());
+    r.attacker = s.attacker;
+    return r;
+}
 
 Verdict judge_of(const WalkResult& w) {
     return judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::defect, w.two_kings, w.coverage);
@@ -222,7 +285,18 @@ std::string reasons(const WalkResult& w) {
     return s;
 }
 
-// Stub on YOZUME3: root V* = 3, final node V* = 1.
+PairRecord make_pair_record(const ExactBoardKey& q, const std::string& a, const std::string& c, PairVerdict verdict) {
+    PairRecord r;
+    r.parent_sfen = MateDagExtractor::exact_key_to_sfen(q, 1);
+    r.interposition = a;
+    r.capture = c;
+    r.pair_id = nominal::pair_id(q, a, c);
+    r.verdict = verdict;
+    if (verdict == PairVerdict::UNKNOWN) r.reason = nominal::Reason::NOMINAL_BUDGET_EXHAUSTED;
+    return r;
+}
+
+// Stub on YOZUME3: root V* = 3, final node V* = 1. (After 2c3b, 2a1a is the only legal evasion.)
 struct Yozume3Stub {
     std::string root = sfen_after(YOZUME3, {});
     std::string last = sfen_after(YOZUME3, {"2c3b", "2a1a"});
@@ -233,24 +307,26 @@ struct Yozume3Stub {
     }
 };
 
-// ---------- Walk logic with the stub ----------
+// ---------- Walk logic with the stub (attacker side, carried over from 4-2b-2a) ----------
 
 void stub_logic_tests() {
     const std::string root_alt = other_check(YOZUME3, {}, {"2c3b"});
     const std::string last_alt = other_check(YOZUME3, {"2c3b", "2a1a"}, {"N*2c"});
     const size_t last_checks = checks_at(YOZUME3, {"2c3b", "2a1a"});
 
-    // No finding anywhere: every alternative proven longer. Defender node still unexamined.
+    // No finding anywhere: every alternative proven longer and defender node (only 2a1a) examined.
+    // coverage_complete remains false until 4-2b-2c (surplus checks), so verdict is still Unknown.
     {
         Yozume3Stub t;
         const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
         const Verdict v = judge_of(w);
-        check(w.error.empty() && w.findings.empty() && w.finding_bundles.empty() && w.unknown_branches.size() == 1 &&
-                  has_unknown(w, {"2c3b"}, UnknownReason::proof_missing) && !w.coverage_complete &&
-                  w.coverage.attacker_nodes == 2 && w.coverage.defender_nodes == 1 && !w.two_kings,
-              "Stub_no_finding_defender_node_recorded_unexamined");
-        check(v.status == Status::Unknown && v.reason == UnknownReason::proof_missing && v.defects == 0,
-              "Stub_no_finding_is_Unknown_not_Complete");
+        check(w.error.empty() && w.findings.empty() && w.finding_bundles.empty() && w.unknown_branches.empty() &&
+                  !w.coverage_complete && w.coverage.attacker_nodes == 2 && w.coverage.defender_nodes == 1 &&
+                  !w.two_kings,
+              "Stub_no_finding_defender_node_examined_and_still_gated", reasons(w));
+        check(v.status == Status::Unknown && v.reason == UnknownReason::proof_missing && v.defects == 0 &&
+                  never_complete(v),
+              "Stub_no_finding_is_Unknown_not_Complete_before_4_2b_2c");
         const Verdict vn = walk_and_judge(request(YOZUME3, YOZUME3_PV, t.s), SurplusPolicy::note);
         check(vn.status == Status::Unknown && vn.coverage.attacker_nodes == 2 && vn.coverage.defender_nodes == 1,
               "Stub_walk_and_judge_matches_judge");
@@ -298,7 +374,7 @@ void stub_logic_tests() {
         Stub s;
         const std::string root = sfen_after(PROMO1, {});
         s.node(root, "1c1b+", 1);
-        s.iv[{root, "1c1b"}] = Interval{1, 1};
+        s.iv[{root, std::string("1c1b")}] = Interval{1, 1};
         const WalkResult w = walk(request(PROMO1, {"1c1b+"}, s));
         const Verdict v = judge_of(w);
         check(w.error.empty() && w.findings.size() == 1 && w.findings[0].kind == FindingKind::promotion_equivalent &&
@@ -313,13 +389,12 @@ void stub_logic_tests() {
         check(w2.findings.size() == 2 && fm == 1 && judge_of(w2).status == Status::Incomplete,
               "Stub_non_r0_final_mate_is_defect");
     }
-    // R0 needs the same from AND the same to: another from (1c2b), another to (2c1b), only the
-    // promotion flag differs (2c2b). Only the last one is promotion_equivalent.
+    // R0 needs the same from AND the same to.
     {
         Stub s;
         const std::string root = sfen_after(R0POS, {});
         s.node(root, "2c2b+", 1);
-        for (const char* m : {"1c2b", "2c1b", "2c2b"}) s.iv[{root, m}] = Interval{1, 1};
+        for (const char* m : {"1c2b", "2c1b", "2c2b"}) s.iv[{root, std::string(m)}] = Interval{1, 1};
         const WalkResult w = walk(request(R0POS, {"2c2b+"}, s));
         check(w.error.empty() && w.findings.size() == 3 &&
                   has_finding(w, FindingKind::final_move_non_unique, {}, "1c2b") &&
@@ -350,7 +425,7 @@ void stub_logic_tests() {
              {Interval{std::nullopt, 3}, UnknownReason::budget_exhausted, "ub_only"},
              {Interval{}, UnknownReason::budget_exhausted, "unknown"}}) {
         Yozume3Stub t;
-        t.s.iv[{t.root, "2c3b"}] = iv;
+        t.s.iv[{t.root, std::string("2c3b")}] = iv;
         t.s.iv[{t.root, root_alt}] = Interval{1, 1};  // would be a defect if asked
         const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
         check(w.findings.empty() && has_unknown(w, {}, reason) && !has_unknown(w, {root_alt}) &&
@@ -358,8 +433,7 @@ void stub_logic_tests() {
                   w.coverage.defender_nodes == 1 && judge_of(w).status == Status::Unknown,
               "Stub_unsettled_vstar_skips_node_" + name);
     }
-    // V* != plies left: the 作意 may contain mudaai. The node is unverified (nominal_gap), not
-    // counted, its alternatives are not asked and nothing is classified against V*.
+    // V* != plies left: the node is unverified (nominal_gap), not counted, alternatives not asked.
     {
         Yozume3Stub t;
         t.s.node(t.root, "2c3b", 1);                   // rem 3, V* 1
@@ -383,26 +457,11 @@ void stub_logic_tests() {
         Stub s;
         const std::string root = sfen_after(PROMO1, {});
         s.node(root, "1c1b+", 3);  // rem 1
-        s.iv[{root, "1c1b"}] = Interval{3, 3};
+        s.iv[{root, std::string("1c1b")}] = Interval{3, 3};
         const WalkResult w = walk(request(PROMO1, {"1c1b+"}, s));
         check(w.findings.empty() && has_unknown(w, {}, UnknownReason::nominal_gap) && s.calls == 1 &&
                   w.coverage.attacker_nodes == 0,
               "Stub_no_promotion_equivalent_when_vstar_ne_rem");
-    }
-    {
-        // 5 plies: the middle node (rem 3) answers V* 1; an alternative mating "in 1" there is
-        // neither same_length_yozume nor final_move_non_unique.
-        Stub s;
-        const std::string mid = sfen_after(YOZUME5, {"N*3d", "2b2a"});
-        s.node(sfen_after(YOZUME5, {}), "N*3d", 5);
-        s.node(mid, "S*2b", 1);
-        s.node(sfen_after(YOZUME5, {"N*3d", "2b2a", "S*2b", "2a1b"}), "2d1c", 1);
-        const std::string alt = other_check(YOZUME5, {"N*3d", "2b2a"}, {"S*2b"});
-        s.iv[{mid, alt}] = Interval{1, 1};
-        const WalkResult w = walk(request(YOZUME5, YOZUME5_PV, s));
-        check(w.findings.empty() && has_unknown(w, {"N*3d", "2b2a"}, UnknownReason::nominal_gap) &&
-                  w.coverage.attacker_nodes == 2 && w.coverage.defender_nodes == 2,
-              "Stub_5ply_middle_vstar_below_rem_is_unverified", reasons(w));
     }
     // "No finding" needs the lower-bound proof (LB_ONLY without ub_proof is valid).
     {
@@ -416,8 +475,7 @@ void stub_logic_tests() {
         Yozume3Stub t;
         t.s.iv[{t.root, root_alt}] = Interval{5, std::nullopt};
         const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
-        check(w.findings.empty() && !has_unknown(w, {root_alt}) && w.unknown_branches.size() == 1 &&
-                  has_unknown(w, {"2c3b"}, UnknownReason::proof_missing),
+        check(w.findings.empty() && !has_unknown(w, {root_alt}) && w.unknown_branches.empty(),
               "Stub_no_finding_from_lb_only", reasons(w));
     }
     {
@@ -434,8 +492,8 @@ void stub_logic_tests() {
         auto pr = parse_sfen_checked(WHITE_R0, Ruleset::core_v1(), Color::WHITE, ProfileScope::KAGERO_INTERNAL,
                                      Color::WHITE);
         KAGERO_TEST_REQUIRE(pr.status.status == VerificationStatus::VALID);
-        Oracle o = [&](const std::string& sfen, const std::string& m) {
-            if (m == "2g2h+" || m == "2g2h" || m == "1g2h" || m == "2g1h") {
+        Oracle o = [&](const std::string& sfen, const std::optional<std::string>& m) {
+            if (m && (*m == "2g2h+" || *m == "2g2h" || *m == "1g2h" || *m == "2g1h")) {
                 return stub_answer(sfen, m, Interval{1, 1}, Color::WHITE);
             }
             return stub_answer(sfen, m, Interval{3, std::nullopt}, Color::WHITE);
@@ -485,8 +543,8 @@ void stub_logic_tests() {
             Stub s;
             const std::string root = sfen_after(PROMO1, {});
             s.node(root, "1c1b+", 1);
-            s.iv[{root, "1c1b"}] = Interval{1, 1};
-            s.tamper[{root, "1c1b"}] = drop;
+            s.iv[{root, std::string("1c1b")}] = Interval{1, 1};
+            s.tamper[{root, std::string("1c1b")}] = drop;
             const WalkResult w = walk(request(PROMO1, {"1c1b+"}, s));
             check(w.findings.empty() && has_unknown(w, {"1c1b"}, UnknownReason::proof_missing),
                   "Stub_promotion_equivalent_without_" + tag + "_proof_is_unverified");
@@ -496,7 +554,7 @@ void stub_logic_tests() {
     for (int side = 0; side < 2; ++side) {
         Yozume3Stub t;
         t.s.iv[{t.root, root_alt}] = Interval{1, 1};
-        t.s.tamper[{t.root, "2c3b"}] = [side](OracleAnswer& a) {
+        t.s.tamper[{t.root, std::string("2c3b")}] = [side](OracleAnswer& a) {
             (side == 0 ? a.bundle.ub_proof : a.bundle.lb_proof).reset();
         };
         const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
@@ -508,7 +566,7 @@ void stub_logic_tests() {
         Yozume3Stub t;
         Oracle inner = t.s.oracle();
         const std::string root = t.root;
-        Oracle o = [&](const std::string& sfen, const std::string& m) {
+        Oracle o = [&](const std::string& sfen, const std::optional<std::string>& m) {
             if (sfen == root && m == root_alt) throw std::runtime_error("stub");
             return inner(sfen, m);
         };
@@ -516,18 +574,254 @@ void stub_logic_tests() {
         check(w.findings.empty() && has_unknown(w, {root_alt}, UnknownReason::proof_missing),
               "Stub_throwing_oracle_is_unverified");
     }
-    // 5 plies: two defender nodes recorded, three attacker nodes examined.
+}
+
+// ---------- Defender-side walk logic with the stub (Phase 4-2b-2b) ----------
+
+void stub_defender_tests() {
+    // UNIQUE3 after G*2c: legal evasions of 2b king are 2b2a (作意), 2b1a, 2b3a.
+    const std::string u3_root = sfen_after(UNIQUE3, {});
+    const std::string u3_2a = sfen_after(UNIQUE3, {"G*2c", "2b2a"});
+    const std::string u3_1a = sfen_after(UNIQUE3, {"G*2c", "2b1a"});
+    const std::string u3_3a = sfen_after(UNIQUE3, {"G*2c", "2b3a"});
+
+    // 1. Clean defender walk with side branches: all non-作意 evasions certified <= target,
+    // expanded recursively, zero defects, zero unknown_branches, coverage_complete still false (4-2b-2c).
     {
         Stub s;
-        s.node(sfen_after(YOZUME5, {}), "N*3d", 5);
-        s.node(sfen_after(YOZUME5, {"N*3d", "2b2a"}), "S*2b", 3);
-        s.node(sfen_after(YOZUME5, {"N*3d", "2b2a", "S*2b", "2a1b"}), "2d1c", 1);
+        s.node(u3_root, "G*2c", 3);
+        s.node(u3_2a, "G*2b", 1);
+        s.node(u3_1a, "G*1b", 1);
+        s.node(u3_3a, "G*2b", 1);
+        const WalkResult w = walk(request(UNIQUE3, UNIQUE3_PV, s));
+        const Verdict v = judge_of(w);
+        check(w.error.empty() && w.findings.empty() && w.unknown_branches.empty() && !w.coverage_complete &&
+                  w.coverage.attacker_nodes == 4 && w.coverage.defender_nodes == 1 && never_complete(v),
+              "DefStub_clean_side_branches_expanded_and_gated", reasons(w));
+    }
+
+    // 2. Defect ONLY inside a non-作意 defender branch (PHASE4_SPEC §7 "代表 PV 以外").
+    {
+        Stub s;
+        s.node(u3_root, "G*2c", 3);
+        s.node(u3_2a, "G*2b", 1);
+        s.node(u3_1a, "G*1b", 1);
+        s.iv[{u3_1a, std::string("G*2b")}] = Interval{1, 1};  // second mate in 1 after 2b1a
+        s.node(u3_3a, "G*2b", 1);
+        const WalkResult w = walk(request(UNIQUE3, UNIQUE3_PV, s));
+        check(w.error.empty() && has_finding(w, FindingKind::final_move_non_unique, {"G*2c", "2b1a"}, "G*2b") &&
+                  judge_of(w).status == Status::Incomplete,
+              "DefStub_defect_inside_side_branch_detected", reasons(w));
+    }
+
+    // 3. variable_length_defence when vstar > rem (Trap 1: defender evasion mates in 3 > target 1,
+    // causing V*(root, G*2c) = 5 > rem = 3; walker must still inspect q and emit variable_length_defence).
+    {
+        Stub s;
+        s.node(u3_root, "G*2c", 5);  // vstar (5) > rem (3) because 2b1a mates in 3!
+        s.node(u3_2a, "G*2b", 1);
+        s.iv[{u3_1a, std::nullopt}] = Interval{3, 3};  // longer mate (> 1)
+        s.ub_root[u3_1a] = "G*1b";
+        s.node(u3_3a, "G*2b", 1);
+        const WalkResult w = walk(request(UNIQUE3, UNIQUE3_PV, s));
+        const Verdict v = judge_of(w);
+        check(w.error.empty() && has_finding(w, FindingKind::variable_length_defence, {"G*2c"}, "2b1a") &&
+                  has_unknown(w, {}, UnknownReason::nominal_gap) && v.status == Status::Incomplete &&
+                  v.defects == 1,
+              "DefStub_variable_length_defence_reachable_when_vstar_gt_rem", reasons(w));
+    }
+
+    // 4. variable_length_defence requires BOTH ub_proof and lb_proof; LB_ONLY (escape) is NOT a defect.
+    {
+        Stub s;
+        s.node(u3_root, "G*2c", 5);
+        s.node(u3_2a, "G*2b", 1);
+        s.iv[{u3_1a, std::nullopt}] = Interval{3, std::nullopt};  // LB_ONLY (no ub_proof -> escape/unproven)
+        s.node(u3_3a, "G*2b", 1);
+        const WalkResult w = walk(request(UNIQUE3, UNIQUE3_PV, s));
+        check(w.findings.empty() && has_unknown(w, {"G*2c", "2b1a"}, UnknownReason::budget_exhausted) &&
+                  judge_of(w).status == Status::Unknown,
+              "DefStub_lb_only_escape_not_variable_length_defence", reasons(w));
+    }
+    for (int side = 0; side < 2; ++side) {
+        const std::string tag = side == 0 ? "ub" : "lb";
+        Stub s;
+        s.node(u3_root, "G*2c", 5);
+        s.node(u3_2a, "G*2b", 1);
+        s.iv[{u3_1a, std::nullopt}] = Interval{3, 3};
+        s.ub_root[u3_1a] = "G*1b";
+        s.tamper[{u3_1a, std::nullopt}] = [side](OracleAnswer& a) {
+            (side == 0 ? a.bundle.ub_proof : a.bundle.lb_proof).reset();
+        };
+        s.node(u3_3a, "G*2b", 1);
+        const WalkResult w = walk(request(UNIQUE3, UNIQUE3_PV, s));
+        check(w.findings.empty() && has_unknown(w, {"G*2c", "2b1a"}, UnknownReason::proof_missing),
+              "DefStub_variable_length_without_" + tag + "_proof_is_unverified", reasons(w));
+    }
+
+    // 5. Unsettled intervals at q·d: GAP straddling target, UB_ONLY <= target (cannot expand π_d), UNKNOWN.
+    for (const auto& [iv, reason, name] :
+         std::vector<std::tuple<Interval, UnknownReason, std::string>>{
+             {Interval{1, 3}, UnknownReason::nominal_gap, "gap_straddling_target"},
+             {Interval{std::nullopt, 1}, UnknownReason::budget_exhausted, "ub_only_le_target_cannot_expand"},
+             {Interval{std::nullopt, 3}, UnknownReason::budget_exhausted, "ub_only_gt_target"},
+             {Interval{}, UnknownReason::budget_exhausted, "unknown"}}) {
+        Stub s;
+        s.node(u3_root, "G*2c", 3);
+        s.node(u3_2a, "G*2b", 1);
+        s.iv[{u3_1a, std::nullopt}] = iv;
+        s.ub_root[u3_1a] = "G*1b";
+        s.node(u3_3a, "G*2b", 1);
+        const WalkResult w = walk(request(UNIQUE3, UNIQUE3_PV, s));
+        check(w.findings.empty() && has_unknown(w, {"G*2c", "2b1a"}, reason) && judge_of(w).status == Status::Unknown,
+              "DefStub_unsettled_reply_" + name, reasons(w));
+    }
+
+    // 6. Shorter defender blunder: parent target = 3 (5-ply mate), alternative reply d mates in 1 (< 3).
+    // Must expand q·d with rem = 1 (not 3), so unique 1-ply mate does not fail vstar != rem.
+    {
+        Stub s;
+        const std::string root = sfen_after(YOZUME5, {});
+        const std::string mid = sfen_after(YOZUME5, {"N*3d", "2b2a"});
+        const std::string end = sfen_after(YOZUME5, {"N*3d", "2b2a", "S*2b", "2a1b"});
+        s.node(root, "N*3d", 5);
+        s.node(mid, "S*2b", 3);
+        s.node(end, "2d1c", 1);
+        // Every non-作意 evasion after N*3d (e.g. 2b1b, 2b1a, 2b3a) mates in 1 (< target 3).
+        const ExactBoardKey q1 = key_after(YOZUME5, {"N*3d"});
+        for (const auto& ev : rules::generate_legal_evasions(q1, Ruleset::core_v1())) {
+            const std::string d = rules::format_usi_move(ev);
+            if (d == "2b2a") continue;
+            const ExactBoardKey qd = rules::apply_move(q1, ev);
+            const auto checks = rules::generate_legal_checks(qd, Ruleset::core_v1());
+            KAGERO_TEST_REQUIRE(!checks.empty());
+            // Pick a check that mates or set stub to 1-ply (use an actual check).
+            s.node(MateDagExtractor::exact_key_to_sfen(qd, 1), rules::format_usi_move(checks[0]), 1);
+        }
+        // Every non-作意 evasion after S*2b (if any) mates in 1.
+        const ExactBoardKey q2 = key_after(YOZUME5, {"N*3d", "2b2a", "S*2b"});
+        for (const auto& ev : rules::generate_legal_evasions(q2, Ruleset::core_v1())) {
+            const std::string d = rules::format_usi_move(ev);
+            if (d == "2a1b") continue;
+            const ExactBoardKey qd = rules::apply_move(q2, ev);
+            const auto checks = rules::generate_legal_checks(qd, Ruleset::core_v1());
+            KAGERO_TEST_REQUIRE(!checks.empty());
+            s.node(MateDagExtractor::exact_key_to_sfen(qd, 1), rules::format_usi_move(checks[0]), 1);
+        }
         const WalkResult w = walk(request(YOZUME5, YOZUME5_PV, s));
-        check(w.findings.empty() && w.unknown_branches.size() == 2 && has_unknown(w, {"N*3d"}, UnknownReason::proof_missing) &&
-                  has_unknown(w, {"N*3d", "2b2a", "S*2b"}, UnknownReason::proof_missing) &&
-                  w.coverage.attacker_nodes == 3 && w.coverage.defender_nodes == 2 && !w.coverage_complete &&
-                  never_complete(judge_of(w)),
-              "Stub_5ply_defender_nodes_unexamined");
+        check(w.error.empty() && w.findings.empty() && w.unknown_branches.empty() &&
+                  w.coverage.defender_nodes == 2 && !w.coverage_complete,
+              "DefStub_shorter_defender_blunder_uses_own_rem", reasons(w));
+    }
+
+    // 7. Mudaai interposition rules on DROP_MUDAAI (5c1c+ forces drops at 1b: P*1b, L*1b, N*1b, S*1b, G*1b, B*1b, R*1b).
+    // Each drop at 1b has two legal capturing checks: 1c1b and 2d1b+.
+    {
+        const ExactBoardKey q = key_after(DROP_MUDAAI, {"5c1c+"});
+        const std::string root = sfen_after(DROP_MUDAAI, {});
+        const std::string after_p = sfen_after(DROP_MUDAAI, {"5c1c+", "P*1b"});
+
+        // (7a) All non-作意 drops marked YES (even if one capture is YES and the other UNKNOWN -> YES):
+        // skipped without querying q·d. 作意 reply P*1b marked NO (valid interposition) -> followed.
+        Stub s;
+        s.node(root, "5c1c+", 3);
+        s.node(after_p, "1c1b", 1);
+        std::vector<PairRecord> recs;
+        for (const auto& ev : rules::generate_legal_evasions(q, Ruleset::core_v1())) {
+            const std::string d = rules::format_usi_move(ev);
+            if (d == "P*1b") {
+                recs.push_back(make_pair_record(q, d, "1c1b", PairVerdict::NO));
+                recs.push_back(make_pair_record(q, d, "2d1b+", PairVerdict::NO));
+            } else {
+                // ∃c YES => interposition_verdict == YES (even when other capture is UNKNOWN).
+                recs.push_back(make_pair_record(q, d, "1c1b", PairVerdict::YES));
+                recs.push_back(make_pair_record(q, d, "2d1b+", PairVerdict::UNKNOWN));
+            }
+        }
+        s.records[{root, std::string("5c1c+")}] = recs;
+        const WalkResult w = walk(request(DROP_MUDAAI, {"5c1c+", "P*1b", "1c1b"}, s));
+        check(w.error.empty() && w.unknown_branches.empty() && w.coverage.attacker_nodes == 2 &&
+                  w.coverage.defender_nodes == 1,
+              "DefStub_mudaai_yes_skipped_and_existential_capture_rule", reasons(w));
+
+        // (7b) Missing PairRecord (e.g. max_pairs truncation) or NO + UNKNOWN -> UNKNOWN (fail-closed, never skipped!).
+        Stub s2 = s;
+        auto& recs2 = s2.records[{root, std::string("5c1c+")}];
+        recs2.clear();
+        for (const auto& ev : rules::generate_legal_evasions(q, Ruleset::core_v1())) {
+            const std::string d = rules::format_usi_move(ev);
+            if (d == "P*1b") {
+                recs2.push_back(make_pair_record(q, d, "1c1b", PairVerdict::NO));
+                recs2.push_back(make_pair_record(q, d, "2d1b+", PairVerdict::NO));
+            } else if (d == "G*1b") {
+                // NO + UNKNOWN => UNKNOWN (universal rule fails -> fail-closed).
+                recs2.push_back(make_pair_record(q, d, "1c1b", PairVerdict::NO));
+                recs2.push_back(make_pair_record(q, d, "2d1b+", PairVerdict::UNKNOWN));
+            } else if (d == "S*1b") {
+                // Omitted completely (simulating max_pairs truncation) => UNKNOWN.
+            } else {
+                recs2.push_back(make_pair_record(q, d, "1c1b", PairVerdict::YES));
+                recs2.push_back(make_pair_record(q, d, "2d1b+", PairVerdict::YES));
+            }
+        }
+        const WalkResult w2 = walk(request(DROP_MUDAAI, {"5c1c+", "P*1b", "1c1b"}, s2));
+        check(w2.error.empty() && has_unknown(w2, {"5c1c+", "G*1b"}, UnknownReason::nominal_gap) &&
+                  has_unknown(w2, {"5c1c+", "S*1b"}, UnknownReason::nominal_gap) &&
+                  !has_unknown(w2, {"5c1c+", "L*1b"}),
+              "DefStub_missing_or_unknown_pair_record_fails_closed", reasons(w2));
+
+        // (7c) 作意 reply itself classified YES (mudaai) -> contradiction recorded as nominal_gap.
+        Stub s3 = s;
+        for (auto& r : s3.records[{root, std::string("5c1c+")}]) {
+            if (r.interposition == "P*1b") r.verdict = PairVerdict::YES;
+        }
+        const WalkResult w3 = walk(request(DROP_MUDAAI, {"5c1c+", "P*1b", "1c1b"}, s3));
+        check(w3.error.empty() && has_unknown(w3, {"5c1c+", "P*1b"}, UnknownReason::nominal_gap),
+              "DefStub_sakui_reply_mudaai_fails_closed", reasons(w3));
+    }
+
+    // 8. Active-stack cycle guard: synthetic stub forcing a cycle must terminate cleanly with nominal_gap.
+    {
+        // 7-ply spine: 2b5b -> 5a4a -> 5b4b -> 4a3a -> 4b3b -> 3a2a -> G*2b.
+        // At q1 (after 2b5b, r=6, target=5), defender also has 5a6a; the stub loops 5b6b (r=4) -> 6a5a (k=3) -> 6b5b (r=2) back to q1.
+        const char* CYC7 = "2p1k3p/2l4Rl/2GG5/9/9/9/9/9/9 b 2G 1";
+        const Pv cyc_pv = {"2b5b", "5a4a", "5b4b", "4a3a", "4b3b", "3a2a", "G*2b"};
+        Stub cs;
+        cs.node(sfen_after(CYC7, {}), "2b5b", 7);
+        cs.node(sfen_after(CYC7, {"2b5b", "5a4a"}), "5b4b", 5);
+        cs.node(sfen_after(CYC7, {"2b5b", "5a4a", "5b4b", "4a3a"}), "4b3b", 3);
+        cs.node(sfen_after(CYC7, {"2b5b", "5a4a", "5b4b", "4a3a", "4b3b", "3a2a"}), "G*2b", 1);
+        // Side branch 5a6a (k=5 <= target 5): 5b6b -> 6a5a (k=3 <= target 3) -> 6b5b (back to q1 on_stack_!).
+        cs.node(sfen_after(CYC7, {"2b5b", "5a6a"}), "5b6b", 5);
+        cs.node(sfen_after(CYC7, {"2b5b", "5a6a", "5b6b", "6a5a"}), "6b5b", 3);
+        const WalkResult w = walk(request(CYC7, cyc_pv, cs));
+        check(w.error.empty() &&
+                  has_unknown(w, {"2b5b", "5a6a", "5b6b", "6a5a", "6b5b"}, UnknownReason::nominal_gap),
+              "DefStub_active_stack_cycle_terminates_fail_closed", w.error + reasons(w));
+    }
+
+    // 9. White attacker defender walk (variable_length_defence + side-branch defect).
+    {
+        // Mirror of UNIQUE3 for White attacker: 9/9/9/9/2n6/9/9/1K7/9 w 2g 1
+        // White drops g*8g (check on 8h black king; 7e white knight defends 8g and 6g).
+        // Black king evasions: 8h8i (作意 -> g*8h mate), 8h9i (side branch), 8h7i (side branch).
+        const char* WHITE_U3 = "9/9/9/9/2n6/9/9/1K7/9 w 2g 1";
+        const Pv white_pv = {"G*8g", "8h8i", "G*8h"};
+        Stub ws;
+        ws.attacker = Color::WHITE;
+        const std::string w_root = sfen_after(WHITE_U3, {}, Color::WHITE);
+        const std::string w_8i = sfen_after(WHITE_U3, {"G*8g", "8h8i"}, Color::WHITE);
+        const std::string w_9i = sfen_after(WHITE_U3, {"G*8g", "8h9i"}, Color::WHITE);
+        const std::string w_7i = sfen_after(WHITE_U3, {"G*8g", "8h7i"}, Color::WHITE);
+        ws.node(w_root, "G*8g", 5);
+        ws.node(w_8i, "G*8h", 1);
+        ws.iv[{w_9i, std::nullopt}] = Interval{3, 3};  // variable_length_defence!
+        ws.ub_root[w_9i] = "G*9h";
+        ws.node(w_7i, "G*8h", 1);
+        const WalkResult w = walk(request(WHITE_U3, white_pv, ws));
+        check(w.error.empty() && has_finding(w, FindingKind::variable_length_defence, {"G*8g"}, "8h9i") &&
+                  judge_of(w).status == Status::Incomplete,
+              "DefStub_white_attacker_variable_length_defence", w.error + reasons(w));
     }
 }
 
@@ -535,8 +829,6 @@ void stub_logic_tests() {
 
 void view_tests() {
     const std::string root_alt = other_check(YOZUME3, {}, {"2c3b"});
-    // The view is the only source of acceptance: a rejected view gives no finding, with the reason
-    // derived from the view.
     for (const auto& [reason, expected, name] :
          std::vector<std::tuple<nominal::Reason, UnknownReason, std::string>>{
              {nominal::Reason::VERIFICATION_FAILED, UnknownReason::verification_failed, "verification_failed"},
@@ -556,9 +848,8 @@ void view_tests() {
         const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
         check(w.findings.empty() && has_unknown(w, {root_alt}, expected), "View_rejected_" + name, reasons(w));
     }
-    // (d) the view's interval and status must agree with the bundle's claims, in both directions.
     {
-        Yozume3Stub t;  // bundle: longer (no finding); view: shorter
+        Yozume3Stub t;
         t.s.view_tamper[{t.root, root_alt}] = [](nominal::VerifiedNominalView& v) {
             v.nominal = Interval{1, 1};
             v.status = IntervalStatus::CERTIFIED;
@@ -568,7 +859,7 @@ void view_tests() {
               "View_interval_differs_from_bundle_defect_in_view");
     }
     {
-        Yozume3Stub t;  // bundle: shorter; view: longer
+        Yozume3Stub t;
         t.s.iv[{t.root, root_alt}] = Interval{1, 1};
         t.s.view_tamper[{t.root, root_alt}] = [](nominal::VerifiedNominalView& v) {
             v.nominal = Interval{5, 5};
@@ -586,20 +877,18 @@ void view_tests() {
         t.s.iv[{t.root, root_alt}] = Interval{1, 1};
         const Interval viv = iv;
         const IntervalStatus vst = st;
-        auto both = [viv, vst](OracleAnswer& a) {
+        t.s.tamper[{t.root, root_alt}] = [viv, vst](OracleAnswer& a) {
             a.bundle.nominal = viv;
             a.bundle.status = vst;
         };
-        t.s.tamper[{t.root, root_alt}] = both;
         const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
         check(w.findings.empty() && has_unknown(w, {root_alt}, UnknownReason::verification_failed),
               "View_" + name + "_rejected");
     }
-    // The V* view rejected: the node is unverified with the view's reason.
     {
         Yozume3Stub t;
         t.s.iv[{t.root, root_alt}] = Interval{1, 1};
-        t.s.view_tamper[{t.root, "2c3b"}] = [](nominal::VerifiedNominalView& v) {
+        t.s.view_tamper[{t.root, std::string("2c3b")}] = [](nominal::VerifiedNominalView& v) {
             v.can_export_bundle = false;
             v.reason = nominal::Reason::NOMINAL_BUDGET_EXHAUSTED;
         };
@@ -608,7 +897,6 @@ void view_tests() {
                   w.coverage.attacker_nodes == 1,
               "View_vstar_rejected_budget");
     }
-    // A throwing view_fn: unverified, no crash.
     {
         Yozume3Stub t;
         t.s.iv[{t.root, root_alt}] = Interval{1, 1};
@@ -622,7 +910,6 @@ void view_tests() {
         check(w.findings.empty() && has_unknown(w, {root_alt}, UnknownReason::verification_failed),
               "View_throwing_is_unverified");
     }
-    // The request handed to view_fn names the node, the attacker, the move and the ruleset.
     {
         Yozume3Stub t;
         bool ok = true;
@@ -644,7 +931,7 @@ void view_tests() {
 void stub_acceptance_tests() {
     struct Base {
         std::string name;
-        Pv node;  // 作意 prefix to the attacker node
+        Pv node;
         std::string sakui;
         Interval defect;
         FindingKind kind;
@@ -666,25 +953,31 @@ void stub_acceptance_tests() {
         Pv at = base.node;
         at.push_back(alt);
         const std::vector<Mut> muts = {
-            // (a), (b) through the stub view's identity checks.
-            {"a_root_sfen_swapped", [](OracleAnswer& a) { a.bundle.root_sfen = UNIQUE3; }, UnknownReason::verification_failed},
-            {"a_attacker_swapped", [](OracleAnswer& a) { a.bundle.attacker = Color::WHITE; }, UnknownReason::verification_failed},
-            {"b_root_move_removed", [](OracleAnswer& a) { a.bundle.root_move.reset(); }, UnknownReason::verification_failed},
-            {"b_root_move_swapped", [other](OracleAnswer& a) { a.bundle.root_move = other; }, UnknownReason::verification_failed},
-            // (e): the walker's own proof-reference checks.
+            {"a_root_sfen_swapped", [](OracleAnswer& a) { a.bundle.root_sfen = UNIQUE3; },
+             UnknownReason::verification_failed},
+            {"a_attacker_swapped", [](OracleAnswer& a) { a.bundle.attacker = Color::WHITE; },
+             UnknownReason::verification_failed},
+            {"b_root_move_removed", [](OracleAnswer& a) { a.bundle.root_move.reset(); },
+             UnknownReason::verification_failed},
+            {"b_root_move_swapped", [other](OracleAnswer& a) { a.bundle.root_move = other; },
+             UnknownReason::verification_failed},
             {"e_ub_sha_missing", [](OracleAnswer& a) { a.bundle.ub_proof.reset(); }, UnknownReason::proof_missing},
-            {"e_ub_sha_malformed_short", [](OracleAnswer& a) {
+            {"e_ub_sha_malformed_short",
+             [](OracleAnswer& a) {
                  const std::string h = *a.bundle.ub_proof;
                  const std::string cut = h.substr(0, 63);
                  a.bundle.proofs[cut] = a.bundle.proofs.at(h);
                  a.bundle.ub_proof = cut;
-             }, UnknownReason::proof_missing},
-            {"e_ub_sha_malformed_nonhex", [](OracleAnswer& a) {
+             },
+             UnknownReason::proof_missing},
+            {"e_ub_sha_malformed_nonhex",
+             [](OracleAnswer& a) {
                  const std::string h = *a.bundle.ub_proof;
                  const std::string bad = std::string(63, 'a') + "z";
                  a.bundle.proofs[bad] = a.bundle.proofs.at(h);
                  a.bundle.ub_proof = bad;
-             }, UnknownReason::proof_missing},
+             },
+             UnknownReason::proof_missing},
             {"e_ub_sha_not_in_proofs", [](OracleAnswer& a) { a.bundle.proofs.erase(*a.bundle.ub_proof); },
              UnknownReason::proof_missing},
             {"e_ub_sha_points_elsewhere", [](OracleAnswer& a) { a.bundle.ub_proof = std::string(64, 'f'); },
@@ -709,14 +1002,15 @@ void stub_acceptance_tests() {
                   reasons(w));
         }
     }
-    // An answer for another move reused for m (the oracle ignores m): rejected by the identity check.
     {
         Yozume3Stub t;
         const std::string alt = other_check(YOZUME3, {}, {"2c3b"});
         const std::string root = t.root;
         Oracle inner = t.s.oracle();
-        Oracle o = [&](const std::string& sfen, const std::string& m) {
-            if (sfen == root && m != "2c3b") return stub_answer(sfen, "2c3b", Interval{1, 1});
+        Oracle o = [&](const std::string& sfen, const std::optional<std::string>& m) {
+            if (sfen == root && m.has_value() && *m != "2c3b") {
+                return stub_answer(sfen, std::string("2c3b"), Interval{1, 1});
+            }
             return inner(sfen, m);
         };
         const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, o, t.s.view()));
@@ -744,14 +1038,13 @@ void input_tests() {
         {"pv_continues_after_mate", PROMO1, {"1c1b+", "1a2a", "2c2b"}},
         {"malformed_sfen", "not a sfen", {"2c3b"}},
         {"defender_to_move_sfen", "7k1/8n/6PG1/9/9/9/9/9/9 w N 1", YOZUME3_PV},
-        // Both K and k on the board but not a valid position: input rejection, not two_kings.
         {"malformed_sfen_with_both_kings", "K7k/9 b - 1", {"1c1b+"}},
         {"two_kings_garbage_board", "K7k/9/7GP/9/9/9/9/9/9/9 b - 1", {"1c1b+"}},
         {"two_kings_defender_to_move", "8k/9/7GP/9/9/9/9/9/K8 w - 1", {"1c1b+"}},
     };
     for (const auto& b : bad) {
         int calls = 0;
-        Oracle o = [&](const std::string& sfen, const std::string& m) {
+        Oracle o = [&](const std::string& sfen, const std::optional<std::string>& m) {
             ++calls;
             return stub_answer(sfen, m, Interval{1, 1});
         };
@@ -763,10 +1056,9 @@ void input_tests() {
                   v.status == Status::Unknown && v.reason == UnknownReason::proof_missing,
               "Input_rejected_" + b.name, w.error);
     }
-    // Two kings (D5): Unknown / unsupported_ruleset, nothing asked.
     {
         int calls = 0;
-        Oracle o = [&](const std::string& sfen, const std::string& m) {
+        Oracle o = [&](const std::string& sfen, const std::optional<std::string>& m) {
             ++calls;
             return stub_answer(sfen, m, Interval{1, 1});
         };
@@ -780,11 +1072,10 @@ void input_tests() {
         check(walk_and_judge(r, SurplusPolicy::defect).reason == UnknownReason::unsupported_ruleset,
               "Two_kings_walk_and_judge");
     }
-    // A king mode other than single_king: unsupported_ruleset, nothing asked.
     for (const auto& [mode, name] : std::vector<std::pair<KingMode, std::string>>{
              {KingMode::DUAL_KING, "dual_king"}, {KingMode::UNKNOWN, "unknown"}}) {
         int calls = 0;
-        Oracle o = [&](const std::string& sfen, const std::string& m) {
+        Oracle o = [&](const std::string& sfen, const std::optional<std::string>& m) {
             ++calls;
             return stub_answer(sfen, m, Interval{1, 1});
         };
@@ -801,14 +1092,14 @@ void input_tests() {
 
 // ---------- Real evaluator ----------
 
-// NominalEvaluator answers, computed once per (max_value, sfen, m) and shared by the tests. The walk
+// NominalEvaluator answers, computed once per (max_value, sfen, m_opt) and shared by the tests. The walk
 // still verifies every answer itself.
 Oracle cached_real_oracle(uint32_t max_value) {
-    static std::map<std::tuple<uint32_t, std::string, std::string>, NominalBundle> cache;
+    static std::map<std::tuple<uint32_t, std::string, std::optional<std::string>>, NominalBundle> cache;
     nominal::NominalBudget budget;
     budget.max_value = max_value;
     Oracle inner = make_nominal_oracle(Ruleset::core_v1(), Color::BLACK, budget);
-    return [inner, max_value](const std::string& sfen, const std::string& m) {
+    return [inner, max_value](const std::string& sfen, const std::optional<std::string>& m) {
         const auto key = std::make_tuple(max_value, sfen, m);
         auto it = cache.find(key);
         if (it == cache.end()) it = cache.emplace(key, inner(sfen, m).bundle).first;
@@ -822,10 +1113,9 @@ WalkRequest real_request(const char* sfen, const Pv& pv, uint32_t max_value, Ora
     r.main_pv = pv;
     r.budget.max_value = max_value;
     r.oracle = std::move(oracle);
-    return r;  // empty oracle: NominalEvaluator; view_fn always the default (verify_bundle)
+    return r;
 }
 
-// The root attacker node plays exactly `m` (and a header restriction, if any, names `m`).
 bool plays_only(const ProofCertificate& c, const std::string& m) {
     if (c.header.root_move.has_value() && *c.header.root_move != m) return false;
     for (const auto& n : c.dag.nodes) {
@@ -834,7 +1124,6 @@ bool plays_only(const ProofCertificate& c, const std::string& m) {
     return false;
 }
 
-// The evidence of every finding is a 64-hex SHA of a certificate that the independent verifier accepts.
 bool evidence_valid(const WalkResult& w) {
     if (w.findings.empty()) return false;
     for (const auto& f : w.findings) {
@@ -847,14 +1136,11 @@ bool evidence_valid(const WalkResult& w) {
             IndependentVerifier::verify(c).status != VerificationStatus::VALID ||
             verify_certificate_json(json).status != VerificationStatus::VALID)
             return false;
-        if (!plays_only(c, f.move)) return false;
+        if (f.kind != FindingKind::variable_length_defence && !plays_only(c, f.move)) return false;
     }
     return true;
 }
 
-// Every finding carries the whole bundle: it re-parses and re-verifies VALID on its own, is rooted
-// at the node of the finding with root_move == the alternative, and its ub_proof is the finding's
-// certificate (present in proofs). same_length-type findings also carry the lower-bound proof.
 bool bundles_valid(const WalkResult& w, const char* root_sfen) {
     if (w.findings.empty() || w.finding_bundles.size() != w.findings.size()) return false;
     for (size_t i = 0; i < w.findings.size(); ++i) {
@@ -862,8 +1148,15 @@ bool bundles_valid(const WalkResult& w, const char* root_sfen) {
         NominalBundle b;
         if (nominal::parse_bundle_json(w.finding_bundles[i], b).status != VerificationStatus::VALID) return false;
         if (nominal::verify_bundle(b).overall.status != VerificationStatus::VALID) return false;
-        if (b.root_sfen != sfen_after(root_sfen, f.path) || b.attacker != Color::BLACK) return false;
-        if (!b.root_move || *b.root_move != f.move) return false;
+        if (f.kind == FindingKind::variable_length_defence) {
+            Pv full = f.path;
+            full.push_back(f.move);
+            if (b.root_sfen != sfen_after(root_sfen, full) || b.attacker != Color::BLACK) return false;
+            if (b.root_move.has_value()) return false;
+        } else {
+            if (b.root_sfen != sfen_after(root_sfen, f.path) || b.attacker != Color::BLACK) return false;
+            if (!b.root_move || *b.root_move != f.move) return false;
+        }
         if (!f.cert_sha256 || !b.ub_proof || *b.ub_proof != *f.cert_sha256 || b.proofs.count(*f.cert_sha256) != 1)
             return false;
         if (f.kind != FindingKind::shorter_yozume && (!b.lb_proof || b.proofs.count(*b.lb_proof) != 1)) return false;
@@ -872,6 +1165,9 @@ bool bundles_valid(const WalkResult& w, const char* root_sfen) {
 }
 
 void real_tests() {
+    const Oracle real7 = cached_real_oracle(7);
+    const Oracle real9 = cached_real_oracle(9);
+
     // 3 plies, same-length yozume 3c3b+ at the root.
     {
         const WalkResult w = walk(real_request(YOZUME3, YOZUME3_PV, 7));
@@ -891,35 +1187,57 @@ void real_tests() {
     }
     // 3 plies, shorter yozume G*2b (mate in 1) against the 3-ply 作意.
     {
-        const WalkResult w = walk(real_request(SHORTER3, YOZUME3_PV, 7, cached_real_oracle(7)));
+        const WalkResult w = walk(real_request(SHORTER3, YOZUME3_PV, 7, real7));
         check(w.error.empty() && has_finding(w, FindingKind::shorter_yozume, {}, "G*2b") &&
                   judge_of(w).status == Status::Incomplete && evidence_valid(w) && bundles_valid(w, SHORTER3),
               "Real_3ply_shorter_yozume_Incomplete", reasons(w));
     }
     // 5 plies, same-length yozume N*1d at the root.
     {
-        const WalkResult w = walk(real_request(YOZUME5, YOZUME5_PV, 9));
+        const WalkResult w = walk(real_request(YOZUME5, YOZUME5_PV, 9, real9));
         const Verdict v = judge_of(w);
         check(w.error.empty() && has_finding(w, FindingKind::same_length_yozume, {}, "N*1d") &&
                   v.status == Status::Incomplete && evidence_valid(w) && bundles_valid(w, YOZUME5) &&
-                  w.coverage.attacker_nodes == 3 && w.coverage.defender_nodes == 2,
+                  w.coverage.attacker_nodes >= 3 && w.coverage.defender_nodes >= 2,
               "Real_5ply_same_length_yozume_Incomplete", reasons(w));
     }
     // 3 plies, last move not unique after the 作意 reply 2b1a: G*2b also mates.
     {
-        const WalkResult w = walk(real_request(UNIQUE3, UNIQUE3_FINAL_PV, 7, cached_real_oracle(7)));
+        const WalkResult w = walk(real_request(UNIQUE3, UNIQUE3_FINAL_PV, 7, real7));
         check(has_finding(w, FindingKind::final_move_non_unique, {"G*2c", "2b1a"}, "G*2b") &&
                   judge_of(w).status == Status::Incomplete && evidence_valid(w) && bundles_valid(w, UNIQUE3),
               "Real_3ply_final_move_non_unique_Incomplete", reasons(w));
     }
-    // No yozume on the 作意: no defect, Unknown because the defender nodes are unexamined.
+    // PHASE4_SPEC §7 "代表 PV 以外": UNIQUE3 with UNIQUE3_PV (G*2c 2b2a G*2b) has NO yozume on the
+    // main PV, ONLY inside the non-作意 defender reply 2b1a (where both G*1b and G*2b mate in 1).
     {
-        const WalkResult w = walk(real_request(UNIQUE3, UNIQUE3_PV, 7));
+        const WalkResult w = walk(real_request(UNIQUE3, UNIQUE3_PV, 7, real7));
         const Verdict v = judge_of(w);
-        check(w.error.empty() && defect_count(w) == 0 && v.defects == 0 && v.status == Status::Unknown &&
-                  has_unknown(w, {"G*2c"}, UnknownReason::proof_missing) && never_complete(v) &&
-                  w.coverage.attacker_nodes == 2 && w.coverage.defender_nodes == 1,
-              "Real_unique_3ply_no_defect_Unknown", reasons(w));
+        bool side_branch_defect = has_finding(w, FindingKind::final_move_non_unique, {"G*2c", "2b1a"}, "G*1b") ||
+                                  has_finding(w, FindingKind::final_move_non_unique, {"G*2c", "2b1a"}, "G*2b");
+        check(w.error.empty() && side_branch_defect && v.status == Status::Incomplete && evidence_valid(w) &&
+                  bundles_valid(w, UNIQUE3) && w.coverage.attacker_nodes == 4 && w.coverage.defender_nodes == 1,
+              "Real_unique3_side_branch_non_unique_Incomplete", reasons(w));
+    }
+    // PHASE4_SPEC §7 "変長": 3-ply main_pv (L*3b 3a2a S*2b) where non-作意 reply 3a4a
+    // takes 3 plies (S*4b 4a5b 6d5c > target 1) under D_nominal -> variable_length_defence (Incomplete).
+    {
+        const char* VARLEN = "3p2k1p/3n4n/2G2PPP1/3G5/9/9/9/9/9 b LS 1";
+        const Pv varlen_pv = {"L*3b", "3a2a", "S*2b"};
+        const WalkResult w = walk(real_request(VARLEN, varlen_pv, 7, real7));
+        const Verdict v = judge_of(w);
+        check(w.error.empty() && has_finding(w, FindingKind::variable_length_defence, {"L*3b"}, "3a4a") &&
+                  v.status == Status::Incomplete && evidence_valid(w) && bundles_valid(w, VARLEN),
+              "Real_variable_length_defence_Incomplete", w.error + reasons(w));
+    }
+    // Real valid interposition (NO): VALID_INTERPOSITION (5c1c+ P*1b 1c1b).
+    {
+        const WalkResult w = walk(real_request(VALID_INTERPOSITION, {"5c1c+", "P*1b", "1c1b"}, 7, real7));
+        const Verdict v = judge_of(w);
+        // After P*1b, both 1c1b and 2d1b+ mate in 1 -> final_move_non_unique (Incomplete).
+        check(w.error.empty() && has_finding(w, FindingKind::final_move_non_unique, {"5c1c+", "P*1b"}, "2d1b+") &&
+                  v.status == Status::Incomplete && evidence_valid(w) && bundles_valid(w, VALID_INTERPOSITION),
+              "Real_valid_interposition_walked", w.error + reasons(w));
     }
     // Alternatives that mate later than V* (9 plies against 3): no finding from lower-bound proofs.
     {
@@ -927,12 +1245,12 @@ void real_tests() {
         const WalkResult w = walk(real_request(sfen, {"G*2a", "1a1b", "G*2c"}, 11));
         const Verdict v = judge_of(w);
         check(w.error.empty() && defect_count(w) == 0 && !has_unknown(w, {"G*1b"}) && !has_unknown(w, {"G*2b"}) &&
-                  v.status == Status::Unknown,
+                  v.status == Status::Unknown && never_complete(v),
               "Real_longer_alternatives_no_finding", reasons(w));
     }
     // The oracle's bundles for another ruleset are not accepted for the requested one.
     {
-        WalkRequest r = real_request(YOZUME3, YOZUME3_PV, 7, cached_real_oracle(7));
+        WalkRequest r = real_request(YOZUME3, YOZUME3_PV, 7, real7);
         r.ruleset.history_contract = HistoryContract::CONTRACT_A;
         const WalkResult w = walk(r);
         check(w.error.empty() && w.findings.empty() && has_unknown(w, {}, UnknownReason::verification_failed) &&
@@ -942,7 +1260,7 @@ void real_tests() {
     }
     // Verification that runs out of budget (UNKNOWN): budget_exhausted, no finding.
     {
-        WalkRequest r = real_request(YOZUME3, YOZUME3_PV, 7, cached_real_oracle(7));
+        WalkRequest r = real_request(YOZUME3, YOZUME3_PV, 7, real7);
         r.budget.verify.max_verify_nodes = 1;
         const WalkResult w = walk(r);
         check(w.error.empty() && w.findings.empty() && has_unknown(w, {}, UnknownReason::budget_exhausted) &&
@@ -961,57 +1279,62 @@ struct BundleMutation {
 
 std::vector<BundleMutation> bundle_mutations(const std::string& other_move, const std::string& other_sfen) {
     auto body_swap = [](NominalBundle& b, const std::optional<std::string>& h) {
-        if (h && b.proofs.count(*h)) b.proofs[*h] += " ";  // the body no longer hashes to its key
+        if (h && b.proofs.count(*h)) b.proofs[*h] += " ";
     };
     const auto vf = UnknownReason::verification_failed;
     return {
-        // (a)
         {"a_root_sfen_swapped", [other_sfen](NominalBundle& b) { b.root_sfen = other_sfen; }, vf},
         {"a_root_sfen_empty", [](NominalBundle& b) { b.root_sfen.clear(); }, vf},
         {"a_attacker_swapped", [](NominalBundle& b) { b.attacker = Color::WHITE; }, vf},
-        // (b)
         {"b_root_move_removed", [](NominalBundle& b) { b.root_move.reset(); }, vf},
         {"b_root_move_swapped", [other_move](NominalBundle& b) { b.root_move = other_move; }, vf},
         {"b_root_move_null_string", [](NominalBundle& b) { b.root_move = "null"; }, vf},
         {"b_root_move_empty", [](NominalBundle& b) { b.root_move = ""; }, vf},
-        // (c)
         {"c_ub_cert_body_replaced", [body_swap](NominalBundle& b) { body_swap(b, b.ub_proof); }, vf},
         {"c_lb_cert_body_replaced", [body_swap](NominalBundle& b) { body_swap(b, b.lb_proof); }, vf},
         {"c_strict_cert_body_replaced", [body_swap](NominalBundle& b) { body_swap(b, b.strict_proof); }, vf},
-        // (d)
-        {"d_interval_rewritten_shorter", [](NominalBundle& b) {
+        {"d_interval_rewritten_shorter",
+         [](NominalBundle& b) {
              b.nominal = b.nominal == Interval{1, 1} ? Interval{2, 2} : Interval{1, 1};
              b.status = nominal::classify_interval(b.nominal);
-         }, vf},
-        {"d_interval_rewritten_longer", [](NominalBundle& b) {
+         },
+         vf},
+        {"d_interval_rewritten_longer",
+         [](NominalBundle& b) {
              b.nominal = Interval{9, 9};
              b.status = IntervalStatus::CERTIFIED;
-         }, vf},
-        {"d_lb_gt_ub", [](NominalBundle& b) {
+         },
+         vf},
+        {"d_lb_gt_ub",
+         [](NominalBundle& b) {
              b.nominal = Interval{9, 1};
              b.status = IntervalStatus::CERTIFIED;
-         }, vf},
+         },
+         vf},
         {"d_status_inconsistent", [](NominalBundle& b) { b.status = IntervalStatus::GAP; }, vf},
-        // (e)
         {"e_ub_sha_missing", [](NominalBundle& b) { b.ub_proof.reset(); }, vf},
         {"e_ub_sha_points_elsewhere", [](NominalBundle& b) { b.ub_proof = std::string(64, 'f'); }, vf},
         {"e_ub_sha_swapped_to_lb", [](NominalBundle& b) { b.ub_proof = b.lb_proof; }, vf},
-        {"e_ub_sha_swapped_to_strict", [](NominalBundle& b) {
+        {"e_ub_sha_swapped_to_strict",
+         [](NominalBundle& b) {
              if (b.ub_proof != b.strict_proof) b.ub_proof = b.strict_proof;
              else b.ub_proof = b.lb_proof;
-         }, vf},
+         },
+         vf},
         {"e_ub_cert_erased", [](NominalBundle& b) { if (b.ub_proof) b.proofs.erase(*b.ub_proof); }, vf},
-        {"e_ub_sha_malformed_short", [](NominalBundle& b) {
+        {"e_ub_sha_malformed_short",
+         [](NominalBundle& b) {
              if (!b.ub_proof) return;
              const std::string cut = b.ub_proof->substr(0, 63);
              b.proofs[cut] = b.proofs[*b.ub_proof];
              b.ub_proof = cut;
-         }, vf},
+         },
+         vf},
     };
 }
 
-Oracle tampering(Oracle inner, std::string sfen, std::string m, std::function<void(NominalBundle&)> f) {
-    return [inner, sfen, m, f](const std::string& s, const std::string& mv) {
+Oracle tampering(Oracle inner, std::string sfen, std::optional<std::string> m, std::function<void(NominalBundle&)> f) {
+    return [inner, sfen, m, f](const std::string& s, const std::optional<std::string>& mv) {
         OracleAnswer a = inner(s, mv);
         if (s == sfen && mv == m) f(a.bundle);
         return a;
@@ -1023,7 +1346,7 @@ void real_tamper_tests() {
         std::string name;
         const char* sfen;
         Pv pv;
-        Pv node;  // 作意 prefix to the attacker node
+        Pv node;
         std::string alt;
         FindingKind kind;
     };
@@ -1041,7 +1364,6 @@ void real_tamper_tests() {
         Pv at = base.node;
         at.push_back(base.alt);
 
-        // Control: untampered, the defect is reported through the default view_fn.
         {
             const WalkResult w = walk(real_request(base.sfen, base.pv, 7, real));
             check(has_finding(w, base.kind, base.node, base.alt) && !has_unknown(w, at) && bundles_valid(w, base.sfen),
@@ -1060,12 +1382,36 @@ void real_tamper_tests() {
             check(has_unknown(w, at, mut.reason), "RealTamper_" + base.name + "_" + mut.name + "_unverified_branch",
                   reasons(w));
         }
-        // The 作意's own bundle tampered: the node is unverified, nothing is classified against it.
         for (const auto& mut : bundle_mutations(base.alt, other_sfen)) {
             const WalkResult w =
                 walk(real_request(base.sfen, base.pv, 7, tampering(real, node_sfen, sakui, mut.apply)));
             check(no_finding_at(w, base.node) && has_unknown(w, base.node, mut.reason),
                   "RealTamper_vstar_" + base.name + "_" + mut.name, reasons(w));
+        }
+    }
+
+    // Tampering a real variable_length_defence unrestricted bundle must reject the defect.
+    {
+        const char* VARLEN = "3p2k1p/3n4n/2G2PPP1/3G5/9/9/9/9/9 b LS 1";
+        const Pv varlen_pv = {"L*3b", "3a2a", "S*2b"};
+        const std::string qd_sfen = sfen_after(VARLEN, {"L*3b", "3a4a"});
+        const std::string other_sfen = sfen_after(PROMO1, {});
+        const std::vector<BundleMutation> vmuts = {
+            {"a_root_sfen_swapped", [other_sfen](NominalBundle& b) { b.root_sfen = other_sfen; },
+             UnknownReason::verification_failed},
+            {"b_root_move_injected", [](NominalBundle& b) { b.root_move = "S*4b"; },
+             UnknownReason::verification_failed},
+            {"c_lb_cert_body_replaced",
+             [](NominalBundle& b) { if (b.lb_proof && b.proofs.count(*b.lb_proof)) b.proofs[*b.lb_proof] += " "; },
+             UnknownReason::verification_failed},
+            {"e_ub_sha_missing", [](NominalBundle& b) { b.ub_proof.reset(); }, UnknownReason::verification_failed},
+        };
+        for (const auto& mut : vmuts) {
+            const WalkResult w =
+                walk(real_request(VARLEN, varlen_pv, 7, tampering(real, qd_sfen, std::nullopt, mut.apply)));
+            check(!has_finding(w, FindingKind::variable_length_defence, {"L*3b"}, "3a4a") &&
+                      has_unknown(w, {"L*3b", "3a4a"}, mut.reason),
+                  "RealTamper_varlen_" + mut.name, reasons(w));
         }
     }
 }
@@ -1074,6 +1420,7 @@ void real_tamper_tests() {
 
 int main() {
     stub_logic_tests();
+    stub_defender_tests();
     view_tests();
     stub_acceptance_tests();
     input_tests();

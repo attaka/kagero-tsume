@@ -123,6 +123,8 @@ struct WalkResult {
     bool coverage_complete = false;          // true iff full walk finished with >=1 attacker node and 0 unknowns
     bool two_kings = false;
     std::map<std::string, std::string> evidence;  // cert_sha256 -> certificate JSON of each finding
+    // Phase 4-3: all accepted NominalBundles keyed by (canonical sfen, optional root_move) for kagero.completeness.v1.
+    std::map<std::pair<std::string, std::optional<std::string>>, nominal::NominalBundle> verified_bundles;
     std::string error;                       // non-empty when the input was rejected before the walk
 };
 

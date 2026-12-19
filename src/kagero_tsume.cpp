@@ -50,6 +50,7 @@
 #include "proof/extractor_lb.hpp"
 #include "proof/extractor_nomate.hpp"
 #include "proof/nominal.hpp"
+#include "proof/completeness_cert.hpp"
 
 namespace kagero {
 
@@ -10407,6 +10408,7 @@ inline void print_cli_usage(std::ostream& os) {
        << "  kagero_tsume --self-test\n"
        << "  kagero_tsume --bench\n"
        << "  kagero_tsume --verify-cert <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]\n"
+       << "  kagero_tsume --verify-completeness <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]\n"
        << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--export-bundle PATH] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--opt-off tca,mate1,hysteresis,portfolio,hand-dom,bhand-dom,staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
        << "  kagero_tsume --usi\n";
 }
@@ -10613,6 +10615,155 @@ inline int run_verify_cert_cli(int argc, char** argv) {
         return 1;
     }
     if (!vr.message.empty()) std::cerr << "UNKNOWN: " << vr.message << "\n";
+    return 2;
+}
+
+inline void print_verify_completeness_json(
+    std::ostream& os,
+    const kagero::proof::completeness::CompletenessVerification& cv,
+    bool has_verdict) {
+    os << "{\"status\":\"" << kagero::proof::to_string(cv.overall.status) << "\""
+       << ",\"failure_kind\":\"" << kagero::proof::to_string(cv.overall.failure_kind) << "\""
+       << ",\"verdict\":";
+    if (has_verdict) {
+        os << "\"" << kagero::proof::completeness::to_string(cv.verdict.status) << "\"";
+    } else {
+        os << "null";
+    }
+    os << ",\"coverage_complete\":" << (cv.coverage_complete ? "true" : "false")
+       << ",\"two_kings\":" << (cv.two_kings ? "true" : "false")
+       << ",\"bundles_verified\":" << cv.bundles_verified
+       << ",\"proofs_verified\":" << cv.proofs_verified
+       << ",\"findings_count\":" << cv.findings.size()
+       << ",\"unknown_branches_count\":" << cv.unknown_branches.size()
+       << ",\"verified_nodes\":" << cv.overall.verified_nodes
+       << ",\"verified_edges\":" << cv.overall.verified_edges
+       << ",\"message\":\"" << cli_json_escape(cv.overall.message) << "\"}\n";
+}
+
+inline int run_verify_completeness_cli(int argc, char** argv) {
+    using namespace kagero::proof;
+    using namespace kagero::proof::completeness;
+    if (argc < 3 || std::string(argv[2]).empty()) {
+        std::cerr << "Error: missing path for --verify-completeness\n";
+        return 2;
+    }
+    std::string cert_path = argv[2];
+    ProfileScope scope = ProfileScope::KAGERO_INTERNAL;
+    VerifyBudget budget;
+
+    for (int i = 3; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--scope") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing value for --scope\n";
+                return 2;
+            }
+            std::string sc = argv[++i];
+            if (sc == "internal" || sc == "kagero_internal") {
+                scope = ProfileScope::KAGERO_INTERNAL;
+            } else if (sc == "core_v1") {
+                scope = ProfileScope::CORE_V1;
+            } else {
+                std::cerr << "Error: invalid --scope (expected internal|core_v1): " << sc << "\n";
+                return 2;
+            }
+        } else if (arg == "--max-verify-nodes") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing value for --max-verify-nodes\n";
+                return 2;
+            }
+            uint64_t v = 0;
+            if (!parse_cli_u64(argv[++i], v, 1)) {
+                std::cerr << "Error: invalid integer for --max-verify-nodes (expected >= 1): " << argv[i] << "\n";
+                return 2;
+            }
+            budget.max_verify_nodes = v;
+        } else if (arg == "--max-verify-bytes") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing value for --max-verify-bytes\n";
+                return 2;
+            }
+            uint64_t v = 0;
+            if (!parse_cli_u64(argv[++i], v, 1)) {
+                std::cerr << "Error: invalid integer for --max-verify-bytes (expected >= 1): " << argv[i] << "\n";
+                return 2;
+            }
+            budget.max_verify_bytes = static_cast<size_t>(v);
+        } else {
+            std::cerr << "Error: unknown or unexpected argument for --verify-completeness: '" << arg << "'\n";
+            return 2;
+        }
+    }
+
+    struct stat st{};
+    if (::stat(cert_path.c_str(), &st) != 0) {
+        std::string msg = "failed to stat completeness certificate file (" + std::string(std::strerror(errno)) + "): " + cert_path;
+        CompletenessVerification cv;
+        cv.overall = VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, msg);
+        print_verify_completeness_json(std::cout, cv, false);
+        std::cerr << "Error: " << msg << "\n";
+        return 1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        std::string msg = "completeness certificate path is not a regular file: " + cert_path;
+        CompletenessVerification cv;
+        cv.overall = VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, msg);
+        print_verify_completeness_json(std::cout, cv, false);
+        std::cerr << "Error: " << msg << "\n";
+        return 1;
+    }
+    if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) > budget.max_verify_bytes) {
+        std::string msg = "completeness certificate file exceeds max_verify_bytes";
+        CompletenessVerification cv;
+        cv.overall = VerificationResult::make_failure(VerificationFailureKind::VERIFY_MEMORY_LIMIT, msg);
+        print_verify_completeness_json(std::cout, cv, false);
+        std::cerr << "Error: " << msg << "\n";
+        return 2;
+    }
+
+    std::ifstream ifs(cert_path, std::ios::binary);
+    if (!ifs.good()) {
+        std::string msg = "failed to open completeness certificate file: " + cert_path;
+        CompletenessVerification cv;
+        cv.overall = VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, msg);
+        print_verify_completeness_json(std::cout, cv, false);
+        std::cerr << "Error: " << msg << "\n";
+        return 1;
+    }
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    if (ifs.bad()) {
+        std::string msg = "failed while reading completeness certificate file: " + cert_path;
+        CompletenessVerification cv;
+        cv.overall = VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN, msg);
+        print_verify_completeness_json(std::cout, cv, false);
+        std::cerr << "Error: " << msg << "\n";
+        return 1;
+    }
+    const std::string raw_json = oss.str();
+
+    // TT and DfPnSolver are never initialized on --verify-completeness path (Zero-Trust verifier only).
+    CompletenessCertificate cert;
+    VerificationResult pr = parse_completeness_json(raw_json, cert, budget);
+    CompletenessVerification cv;
+    bool has_verdict = false;
+    if (pr.status != VerificationStatus::VALID) {
+        cv.overall = pr;
+    } else {
+        cv = verify_completeness(cert, budget, scope);
+        has_verdict = (cv.overall.status == VerificationStatus::VALID);
+    }
+
+    print_verify_completeness_json(std::cout, cv, has_verdict);
+    if (cv.overall.status == VerificationStatus::VALID) {
+        return 0;
+    }
+    if (cv.overall.status == VerificationStatus::INVALID) {
+        if (!cv.overall.message.empty()) std::cerr << "INVALID: " << cv.overall.message << "\n";
+        return 1;
+    }
+    if (!cv.overall.message.empty()) std::cerr << "UNKNOWN: " << cv.overall.message << "\n";
     return 2;
 }
 
@@ -10850,6 +11001,9 @@ int main(int argc, char** argv) {
     }
     if (cmd == "--verify-cert") {
         return run_verify_cert_cli(argc, argv);
+    }
+    if (cmd == "--verify-completeness") {
+        return run_verify_completeness_cli(argc, argv);
     }
     if (cmd == "--export-cert") {
         std::cerr << "Error: --export-cert requires --sfen \"<SFEN>\"\n";
@@ -11093,6 +11247,9 @@ int main(int argc, char** argv) {
                 force_overwrite = true;
             } else if (arg == "--verify-cert") {
                 std::cerr << "Error: --verify-cert is a standalone mode and cannot be combined with --sfen\n";
+                return 2;
+            } else if (arg == "--verify-completeness") {
+                std::cerr << "Error: --verify-completeness is a standalone mode and cannot be combined with --sfen\n";
                 return 2;
             } else {
                 std::cerr << "Error: unknown or unexpected argument '" << arg << "'\n";

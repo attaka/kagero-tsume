@@ -475,6 +475,7 @@ std::optional<Walker::Accepted> Walker::ask(const ExactBoardKey& current_node, c
         unknown(at, UnknownReason::nominal_gap);
         return std::nullopt;
     }
+    out_.verified_bundles[{sfen, m}] = a.bundle;
     return a;
 }
 

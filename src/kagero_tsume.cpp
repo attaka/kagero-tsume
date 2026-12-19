@@ -10409,7 +10409,7 @@ inline void print_cli_usage(std::ostream& os) {
        << "  kagero_tsume --bench\n"
        << "  kagero_tsume --verify-cert <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]\n"
        << "  kagero_tsume --verify-completeness <path> [--scope internal|core_v1] [--max-verify-nodes N] [--max-verify-bytes N]\n"
-       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--export-bundle PATH] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--opt-off tca,mate1,hysteresis,portfolio,hand-dom,bhand-dom,staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
+       << "  kagero_tsume --sfen \"<SFEN>\" [--shortest] [--json] [--candidate-b] [--candidate-b-ms MS] [--export-bundle PATH] [--completeness] [--completeness-pv \"<USI PV>\"] [--completeness-ms MS] [--completeness-nodes N] [--export-completeness PATH] [--unique] [--eval] [--sakui-mode] [--sakui-max-pvs N] [--surplus-policy defect|note|allowed_note] [--eval-nodes N] [--no-nominal] [--no-staged-inter] [--opt-off tca,mate1,hysteresis,portfolio,hand-dom,bhand-dom,staged-inter] [--nominal-nodes N] [--nominal-ms MS] [--nodes N] [--max-depth N] [--time-ms MS] [--threads N] [--tt-mb MB] [--export-cert <path> [--cert-kind mate|ub|lb|nomate] [--cert-bound N] [--force|--overwrite]]\n"
        << "  kagero_tsume --usi\n";
 }
 
@@ -10826,10 +10826,16 @@ inline long peak_rss_kb() {
 #endif
 }
 
+struct ResultCompletenessView {
+    kagero::proof::completeness::Verdict verdict;
+    std::vector<kagero::proof::completeness::Finding> findings;
+};
+
 inline std::string result_v1_json(
     const kagero::SolveResult& res,
     const std::optional<kagero::proof::nominal::VerifiedNominalView>& candidate,
-    bool sakui_mode, bool convention_enabled, const ResultRunInfo& run = ResultRunInfo{}) {
+    bool sakui_mode, bool convention_enabled, const ResultRunInfo& run = ResultRunInfo{},
+    const std::optional<ResultCompletenessView>& completeness = std::nullopt) {
     using namespace kagero;
     namespace n = kagero::proof::nominal;
     auto quote = [](const std::string& s) { return "\"" + cli_json_escape(s) + "\""; };
@@ -10954,6 +10960,36 @@ inline std::string result_v1_json(
            << ",\"node_limit\":" << run.node_limit
            << ",\"time_limit_ms\":" << run.time_limit_ms << "}";
     }
+    if (completeness.has_value()) {
+        namespace comp = kagero::proof::completeness;
+        const auto& cv = completeness->verdict;
+        os << ",\"completeness\":{\"status\":" << quote(comp::to_string(cv.status))
+           << ",\"reason\":" << quote(comp::to_string(cv.reason))
+           << ",\"defects\":" << cv.defects
+           << ",\"notes\":" << cv.notes
+           << ",\"unknown_branches\":" << cv.unknown
+           << ",\"coverage\":{\"attacker_nodes\":" << cv.coverage.attacker_nodes
+           << ",\"defender_nodes\":" << cv.coverage.defender_nodes << "}"
+           << ",\"findings\":[";
+        bool first_finding = true;
+        for (const auto& f : completeness->findings) {
+            if (!f.verified) continue;
+            if (!first_finding) os << ",";
+            first_finding = false;
+            os << "{\"kind\":" << quote(comp::to_string(f.kind))
+               << ",\"path\":[";
+            for (size_t j = 0; j < f.path.size(); ++j) {
+                if (j) os << ",";
+                os << quote(f.path[j]);
+            }
+            os << "],\"move\":" << quote(f.move)
+               << ",\"cert_sha256\":";
+            if (f.cert_sha256.has_value()) os << quote(*f.cert_sha256);
+            else os << "null";
+            os << "}";
+        }
+        os << "]}";
+    }
     os << "}";
     return os.str();
 }
@@ -11039,6 +11075,14 @@ int main(int argc, char** argv) {
         // KT-INSTANT-008: candidate-B CLI settings are parsed here but remain gated until 009/010.
         bool candidate_b = false;
         std::string export_bundle_path;
+        bool run_completeness = false;
+        std::string export_completeness_path;
+        bool completeness_ms_explicit = false;
+        uint64_t completeness_ms = 5000;
+        bool completeness_nodes_explicit = false;
+        uint64_t completeness_nodes = 200000;
+        bool completeness_pv_explicit = false;
+        std::vector<std::string> completeness_pv;
         bool json_output = false;
         bool candidate_b_ms_explicit = false;
         uint64_t candidate_b_ms = 3000;
@@ -11059,6 +11103,50 @@ int main(int argc, char** argv) {
                 json_output = true;
             } else if (arg == "--candidate-b") {
                 candidate_b = true;
+            } else if (arg == "--completeness") {
+                run_completeness = true;
+            } else if (arg == "--export-completeness") {
+                if (i + 1 >= argc || std::string(argv[i + 1]).empty() ||
+                    std::string(argv[i + 1]).rfind("--", 0) == 0) {
+                    std::cerr << "Error: missing path for --export-completeness\n";
+                    return 2;
+                }
+                export_completeness_path = argv[++i];
+            } else if (arg == "--completeness-ms") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --completeness-ms\n";
+                    return 2;
+                }
+                if (!parse_cli_u64(argv[++i], completeness_ms, 1)) {
+                    std::cerr << "Error: invalid integer for --completeness-ms (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+                completeness_ms_explicit = true;
+            } else if (arg == "--completeness-nodes") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Error: missing value for --completeness-nodes\n";
+                    return 2;
+                }
+                if (!parse_cli_u64(argv[++i], completeness_nodes, 1)) {
+                    std::cerr << "Error: invalid integer for --completeness-nodes (expected >= 1): " << argv[i] << "\n";
+                    return 2;
+                }
+                completeness_nodes_explicit = true;
+            } else if (arg == "--completeness-pv") {
+                if (i + 1 >= argc || std::string(argv[i + 1]).empty() ||
+                    std::string(argv[i + 1]).rfind("--", 0) == 0) {
+                    std::cerr << "Error: missing PV for --completeness-pv\n";
+                    return 2;
+                }
+                completeness_pv.clear();
+                std::istringstream pvs(argv[++i]);
+                std::string tok;
+                while (pvs >> tok) completeness_pv.push_back(tok);
+                if (completeness_pv.empty()) {
+                    std::cerr << "Error: empty PV for --completeness-pv\n";
+                    return 2;
+                }
+                completeness_pv_explicit = true;
             } else if (arg == "--export-bundle") {
                 if (i + 1 >= argc || std::string(argv[i + 1]).empty()) {
                     std::cerr << "Error: missing path for --export-bundle\n";
@@ -11264,12 +11352,29 @@ int main(int argc, char** argv) {
             std::cerr << "Error: --candidate-b-ms requires --candidate-b\n";
             return 2;
         }
+        if (!export_completeness_path.empty() && !run_completeness) {
+            std::cerr << "Error: --export-completeness requires --completeness\n";
+            return 2;
+        }
+        if ((completeness_ms_explicit || completeness_nodes_explicit || completeness_pv_explicit) && !run_completeness) {
+            std::cerr << "Error: --completeness-pv, --completeness-ms and --completeness-nodes require --completeness\n";
+            return 2;
+        }
+        if (!export_completeness_path.empty() && !export_bundle_path.empty() &&
+            export_completeness_path == export_bundle_path) {
+            std::cerr << "Error: --export-completeness and --export-bundle must use distinct paths\n";
+            return 2;
+        }
         if (json_output && (unique || export_cert_requested || run_eval)) {
             std::cerr << "Error: --json cannot be combined with --unique, --export-cert or --eval\n";
             return 2;
         }
         if (candidate_b && (unique || export_cert_requested)) {
             std::cerr << "Error: --candidate-b cannot be combined with --unique or --export-cert\n";
+            return 2;
+        }
+        if (run_completeness && (unique || export_cert_requested)) {
+            std::cerr << "Error: --completeness cannot be combined with --unique or --export-cert\n";
             return 2;
         }
         if (unique && (run_eval || sakui_mode)) {
@@ -11280,8 +11385,12 @@ int main(int argc, char** argv) {
             std::cerr << "Error: --unique cannot be combined with --export-cert\n";
             return 2;
         }
-        if (!export_cert_requested && (cert_kind_explicit || export_cert_bound.has_value() || force_overwrite)) {
-            std::cerr << "Error: --cert-kind, --cert-bound, and --force/--overwrite require --export-cert\n";
+        if (!export_cert_requested && (cert_kind_explicit || export_cert_bound.has_value())) {
+            std::cerr << "Error: --cert-kind and --cert-bound require --export-cert\n";
+            return 2;
+        }
+        if (force_overwrite && !export_cert_requested && export_completeness_path.empty()) {
+            std::cerr << "Error: --force/--overwrite requires --export-cert or --export-completeness\n";
             return 2;
         }
         if (cert_kind_explicit && export_cert_bound.has_value() &&
@@ -11304,6 +11413,14 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
+        if (!export_completeness_path.empty() && !force_overwrite) {
+            struct stat est{};
+            if (::lstat(export_completeness_path.c_str(), &est) == 0) {
+                std::cerr << "Error: output file already exists (use --force to overwrite): "
+                          << export_completeness_path << "\n";
+                return 2;
+            }
+        }
         Position pos;
         if (!pos.parse_sfen(sfen)) {
             std::cerr << "Error: Invalid SFEN\n";
@@ -11319,7 +11436,7 @@ int main(int argc, char** argv) {
         cfg.max_depth = max_depth;
         cfg.max_time_ms = max_time_ms;
         cfg.num_threads = threads;
-        cfg.find_shortest = shortest;
+        cfg.find_shortest = shortest || run_completeness;
         cfg.verify_proof = true;
         cfg.find_nominal = find_nominal;
         cfg.staged_interpositions = staged_inter;
@@ -11454,6 +11571,143 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
+        std::optional<ResultCompletenessView> completeness_view;
+        if (run_completeness) {
+            namespace comp = proof::completeness;
+            const comp::SurplusPolicy comp_policy =
+                (rules.same_length_surplus_hand == DfPnSolver::SameLengthSurplusPolicy::AllowedNote)
+                    ? comp::SurplusPolicy::note
+                    : comp::SurplusPolicy::defect;
+            const bool has_two_kings = (pos.king_sq[BLACK] != SQ_NONE && pos.king_sq[WHITE] != SQ_NONE);
+            comp::WalkRequest comp_req;
+            comp_req.ruleset = proof::Ruleset::core_v1();
+            comp_req.root_sfen = sfen;
+            comp_req.attacker = (pos.side == BLACK) ? proof::Color::BLACK : proof::Color::WHITE;
+            comp_req.budget.extract.max_nodes = completeness_nodes;
+            double effective_ms = static_cast<double>(completeness_ms);
+            bool budget_already_exhausted = false;
+            if (!completeness_ms_explicit && max_time_ms > 0.0) {
+                const double remaining = max_time_ms - res.stats.elapsed_ms;
+                if (remaining <= 0.0) {
+                    budget_already_exhausted = true;
+                } else {
+                    effective_ms = std::min(effective_ms, remaining);
+                }
+            }
+            comp_req.budget.max_time_ms = effective_ms;
+
+            comp::WalkResult comp_walk;
+            bool comp_walk_ran = false;
+            if (has_two_kings) {
+                // D5 takes precedence over solver verdict and budget exhaustion.
+                if (completeness_pv_explicit) {
+                    comp_req.main_pv = completeness_pv;
+                } else if (res.verdict == Verdict::MATE && res.verified) {
+                    for (const Move& mv : res.pv) comp_req.main_pv.push_back(mv.to_usi());
+                }
+                comp_walk = comp::walk(comp_req);
+                comp_walk.two_kings = true;
+                comp_walk.coverage_complete = false;
+                comp_walk_ran = true;
+            } else if (completeness_pv_explicit || (res.verdict == Verdict::MATE && res.verified && !res.pv.empty())) {
+                if (completeness_pv_explicit) {
+                    comp_req.main_pv = completeness_pv;
+                } else {
+                    const auto& chosen_pv =
+                        (res.mudaai_status == "OPERATIONAL" && !res.mudaai_excluded_pv.empty())
+                            ? res.mudaai_excluded_pv
+                            : res.pv;
+                    for (const Move& mv : chosen_pv) comp_req.main_pv.push_back(mv.to_usi());
+                }
+                if (budget_already_exhausted) {
+                    comp_walk.unknown_branches.push_back(comp::UnknownBranch{{}, comp::UnknownReason::budget_exhausted});
+                    comp_walk.coverage_complete = false;
+                } else {
+                    comp_walk = comp::walk(comp_req);
+                    comp_walk_ran = true;
+                }
+            } else {
+                comp::UnknownReason r = comp::UnknownReason::proof_missing;
+                if (res.verdict == Verdict::MATE && !res.verified) {
+                    r = comp::UnknownReason::verification_failed;
+                } else if (res.verdict == Verdict::UNKNOWN) {
+                    switch (res.abort_reason) {
+                        case AbortReason::NODE_LIMIT:
+                        case AbortReason::TIME_LIMIT:
+                        case AbortReason::DEPTH_LIMIT:
+                        case AbortReason::EXTERNAL_STOP:
+                            r = comp::UnknownReason::budget_exhausted;
+                            break;
+                        case AbortReason::VERIFICATION_FAILED:
+                        case AbortReason::MOVELIST_OVERFLOW:
+                            r = comp::UnknownReason::verification_failed;
+                            break;
+                        case AbortReason::NONE:
+                            r = comp::UnknownReason::proof_missing;
+                            break;
+                    }
+                }
+                comp_walk.unknown_branches.push_back(comp::UnknownBranch{{}, r});
+                comp_walk.coverage_complete = false;
+            }
+            const comp::Verdict comp_verdict = comp::judge(
+                comp_walk.findings, comp_walk.unknown_branches, comp_walk.coverage_complete,
+                comp_policy, comp_walk.two_kings, comp_walk.coverage);
+            completeness_view = ResultCompletenessView{comp_verdict, comp_walk.findings};
+
+            if (!export_completeness_path.empty()) {
+                if (!comp_walk_ran) {
+                    std::cerr << "Error: no verified completeness walk to export\n";
+                    return 2;
+                }
+                const comp::CompletenessCertificate cert =
+                    comp::build_completeness_certificate(comp_req, comp_walk, comp_policy);
+                const std::string data = comp::completeness_to_json(cert);
+                std::string temporary = export_completeness_path + ".tmp.XXXXXX";
+                std::vector<char> name(temporary.begin(), temporary.end());
+                name.push_back('\0');
+                int fd = ::mkstemp(name.data());
+                if (fd < 0) {
+                    std::cerr << "Error: cannot create temporary completeness certificate\n";
+                    return 2;
+                }
+                temporary = name.data();
+                size_t offset = 0;
+                while (offset < data.size()) {
+                    const ssize_t written = ::write(fd, data.data() + offset, data.size() - offset);
+                    if (written < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (written == 0) break;
+                    offset += static_cast<size_t>(written);
+                }
+                const bool closed = ::close(fd) == 0;
+                std::ifstream input(temporary, std::ios::binary);
+                std::string saved((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                comp::CompletenessCertificate parsed;
+                bool valid = offset == data.size() && closed && input.good() &&
+                    comp::parse_completeness_json(saved, parsed).status == proof::VerificationStatus::VALID &&
+                    comp::verify_completeness(parsed).overall.status == proof::VerificationStatus::VALID;
+                input.close();
+                bool published = false;
+                if (valid) {
+                    if (force_overwrite) {
+                        published = (::rename(temporary.c_str(), export_completeness_path.c_str()) == 0);
+                    } else {
+                        if (::link(temporary.c_str(), export_completeness_path.c_str()) == 0) {
+                            ::unlink(temporary.c_str());
+                            published = true;
+                        }
+                    }
+                }
+                if (!published) {
+                    ::unlink(temporary.c_str());
+                    std::cerr << "Error: failed to verify or publish completeness certificate\n";
+                    return 2;
+                }
+            }
+        }
         auto print_candidate_b = [&]() {
             if (!candidate_b_view) return;
             const auto& v = *candidate_b_view;
@@ -11468,13 +11722,23 @@ int main(int argc, char** argv) {
                       << ",unknown:" << v.pairs_unknown
                       << " reason=" << proof::nominal::to_string(v.reason) << "\n";
         };
+        auto print_completeness = [&]() {
+            if (!completeness_view) return;
+            namespace comp = proof::completeness;
+            const auto& cv = completeness_view->verdict;
+            std::cout << "Completeness : status=" << comp::to_string(cv.status)
+                      << " defects=" << cv.defects
+                      << " notes=" << cv.notes
+                      << " unknown=" << cv.unknown
+                      << " reason=" << comp::to_string(cv.reason) << "\n";
+        };
         if (json_output) {
             ResultRunInfo run_info;
             run_info.threads = threads;
             run_info.tt_mb = tt_mb;
             run_info.node_limit = max_nodes;
             run_info.time_limit_ms = max_time_ms;
-            std::cout << result_v1_json(res, candidate_b_view, sakui_mode, find_nominal, run_info) << "\n";
+            std::cout << result_v1_json(res, candidate_b_view, sakui_mode, find_nominal, run_info, completeness_view) << "\n";
             return 0;
         }
         if (res.verdict == Verdict::MATE) {
@@ -11484,6 +11748,7 @@ int main(int argc, char** argv) {
                       << "PV (JP) : " << format_pv_jp(res.pv) << "\n"
                       << "PV (USI): " << format_pv_usi(res.pv) << "\n";
             print_candidate_b();
+            print_completeness();
             if (res.verified && !res.mudaai_excluded_pv.empty()) {
                 std::cout << "NoMudaai: plies=" << res.mudaai_excluded_plies
                           << " claim=" << res.mudaai_claim
@@ -11544,9 +11809,11 @@ int main(int argc, char** argv) {
         } else if (res.verdict == Verdict::NO_MATE) {
             std::cout << "Verdict : NO_MATE\n";
             print_candidate_b();
+            print_completeness();
         } else {
             std::cout << "Verdict : UNKNOWN (reason=" << abort_reason_str(res.abort_reason) << ")\n";
             print_candidate_b();
+            print_completeness();
         }
         std::cout << "Stats   : nodes=" << res.stats.nodes
                   << " tt_hits=" << res.stats.tt_hits

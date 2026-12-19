@@ -14,10 +14,10 @@ else
 LLVM_PROFDATA ?= llvm-profdata
 endif
 TARGET   := kagero_tsume
-SRC      := src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp src/proof/nominal.cpp
+SRC      := src/kagero_tsume.cpp src/proof/extractor_mate.cpp src/proof/extractor_lb.cpp src/proof/extractor_nomate.cpp src/proof/mudaai_certifier.cpp src/proof/verifier.cpp src/proof/cert_json.cpp src/proof/nominal.cpp src/proof/completeness.cpp
 PROFDATA := kagero.profdata
 
-.PHONY: all pgo test test-self test-phase2 test-phase3 test-cli test-oracle bench clean
+.PHONY: all pgo test test-self test-phase2 test-phase3 test-phase4 test-cli test-oracle bench clean
 
 all: $(TARGET)
 
@@ -36,12 +36,14 @@ PHASE2      := a b c d e f
 PHASE2_BINS := $(addprefix build_test/test_phase2,$(PHASE2))
 PHASE3      := a b c
 PHASE3_BINS := $(addprefix build_test/test_phase3,$(PHASE3))
+PHASE4      := a
+PHASE4_BINS := $(addprefix build_test/test_phase4,$(PHASE4))
 TEST_CXXFLAGS ?= -O2 -std=c++20 -Wall -Wextra -Werror -pthread
 
 # `make test` runs all self-contained checks; external comparisons in phase2b/2f
 # are explicitly skipped only when KAGERO_ORACLE_BIN is unset or empty.
 # Use `make test-oracle` to require the external oracle and both comparisons.
-test: test-self test-phase2 test-phase3 test-cli test-ghi
+test: test-self test-phase2 test-phase3 test-phase4 test-cli test-ghi
 
 test-self: $(TARGET)
 	./$(TARGET) --self-test
@@ -61,7 +63,11 @@ build_test/test_phase3%: tests/test_phase3%.cpp tests/test_assert.hpp $(PROOF_OB
 	@mkdir -p build_test
 	$(CXX) $(TEST_CXXFLAGS) -MMD -MP -Isrc -Itests -o $@ $< $(PROOF_OBJ)
 
--include $(PROOF_OBJ:.o=.d) $(PHASE2_BINS:=.d) $(PHASE3_BINS:=.d)
+build_test/test_phase4%: tests/test_phase4%.cpp tests/test_assert.hpp $(PROOF_OBJ)
+	@mkdir -p build_test
+	$(CXX) $(TEST_CXXFLAGS) -MMD -MP -Isrc -Itests -o $@ $< $(PROOF_OBJ)
+
+-include $(PROOF_OBJ:.o=.d) $(PHASE2_BINS:=.d) $(PHASE3_BINS:=.d) $(PHASE4_BINS:=.d)
 
 test-phase2: $(PHASE2_BINS)
 	@set -e; for t in $(PHASE2_BINS); do echo "== $$t"; KAGERO_SKIP_ORACLE=1 ./$$t; done
@@ -71,6 +77,9 @@ test-oracle: build_test/test_phase2b build_test/test_phase2f
 
 test-phase3: $(PHASE3_BINS)
 	@set -e; for t in $(PHASE3_BINS); do echo "== $$t"; ./$$t; done
+
+test-phase4: $(PHASE4_BINS)
+	@set -e; for t in $(PHASE4_BINS); do echo "== $$t"; ./$$t; done
 
 test-cli: $(TARGET)
 	python3 tests/test_cli_args.py --bin ./$(TARGET) --skip-self-test

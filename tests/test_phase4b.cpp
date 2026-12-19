@@ -230,6 +230,7 @@ WalkRequest request(const char* sfen, const Pv& pv, Oracle o, ViewFn view = stub
     r.main_pv = pv;
     r.oracle = std::move(o);
     r.view_fn = std::move(view);
+    r.strict_history_parse = false;
     return r;
 }
 
@@ -504,6 +505,7 @@ void stub_logic_tests() {
         r.main_pv = {"2g2h+"};
         r.oracle = o;
         r.view_fn = stub_view;
+        r.strict_history_parse = false;
         const WalkResult w = walk(r);
         check(w.error.empty() && w.findings.size() == 3 &&
                   has_finding(w, FindingKind::promotion_equivalent, {}, "2g2h") &&

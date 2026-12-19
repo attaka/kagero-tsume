@@ -226,7 +226,7 @@ Zero-Trust 独立検証器であり、置換表（TT）および `DfPnSolver` �
 
 1. `proofs` の全エントリについて、SHA-256 一致・`parse_certificate_json` 成功・再シリアライズによる正規形一致を確認する。また、いずれの `evaluations` からも参照されない孤立証明は `INVALID(EXTRA_OR_DUPLICATE_BRANCH)` とする。
 2. `evaluations` の全エントリについて、キーの SHA-256 一致と `(root_sfen, root_move)` の一意性を確認し、参照する証明書を `proofs` から復元した `NominalBundle` を `nominal::verify_bundle(bundle, sub_budget, scope)` で独立検証する（復元バイト総量が `max_verify_bytes` を超える場合は `UNKNOWN(VERIFY_MEMORY_LIMIT)`）。
-3. 検証済み評価マップのみをオラクルとして `completeness::walk` と `completeness::judge` を再実行し、`verdict`・`coverage_complete`・`two_kings`・`findings`・`unknown_branches` をゼロから再導出する。
+3. 検証済み評価マップのみをオラクルとして `completeness::walk` と `completeness::judge` を再実行し、`verdict`・`coverage_complete`・`two_kings`・`findings`・`unknown_branches` をゼロから再導出する。走査中に一度も参照されなかった `evaluations` エントリが存在する場合は `INVALID(EXTRA_OR_DUPLICATE_BRANCH)` とする。
 4. 証明書内の主張（`verdict`（`reason` を含む）, `coverage`, `coverage_complete`, `two_kings`, `findings`, `unknown_branches`（経路および理由））が再導出結果と完全一致すれば `VALID`、改ざん・欠落・不一致があれば `INVALID`、予算超過（`max_verify_nodes` / `max_verify_bytes` / 期限切れ / 外部停止）や未対応バージョン・規則のみなら `UNKNOWN` を返す。
 
 ### 8.3 CLI（`--verify-completeness`）

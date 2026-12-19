@@ -874,10 +874,14 @@ CompletenessVerification verify_completeness(const CompletenessCertificate& cert
     vreq.main_pv = cert.main_pv;
     vreq.budget.verify = make_sub_budget();
     vreq.budget.external_stop = budget.external_stop;
+    vreq.strict_history_parse = true;
 
-    vreq.oracle = [&verified_map](const std::string& sfen, const std::optional<std::string>& root_move) {
+    std::set<std::pair<std::string, std::optional<std::string>>> used_evals;
+
+    vreq.oracle = [&verified_map, &used_evals](const std::string& sfen, const std::optional<std::string>& root_move) {
         auto it = verified_map.find({sfen, root_move});
         if (it != verified_map.end()) {
+            used_evals.insert(it->first);
             return OracleAnswer{it->second.hydrated};
         }
         NominalBundle empty;
@@ -904,6 +908,11 @@ CompletenessVerification verify_completeness(const CompletenessCertificate& cert
     if (!derived_walk.error.empty() && !derived_walk.two_kings) {
         res.overall = VerificationResult::make_failure(VerificationFailureKind::MALFORMED_HEADER_OR_SFEN,
                                                        "completeness walk rejected input: " + derived_walk.error);
+        return res;
+    }
+    if (used_evals.size() != verified_map.size()) {
+        res.overall = VerificationResult::make_failure(VerificationFailureKind::EXTRA_OR_DUPLICATE_BRANCH,
+                                                       "unreferenced evaluation in evaluations");
         return res;
     }
     Verdict derived_verdict = judge(derived_walk.findings, derived_walk.unknown_branches,

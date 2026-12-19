@@ -113,6 +113,7 @@ struct WalkRequest {
     nominal::NominalBudget budget{};         // default oracle and verification
     Oracle oracle;                           // empty: make_nominal_oracle(ruleset, attacker, budget)
     ViewFn view_fn;                          // empty: verified_view
+    bool strict_history_parse = true;        // false only for synthetic stub tests with non-cert JSON
 };
 
 struct WalkResult {

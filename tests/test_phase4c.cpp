@@ -65,6 +65,12 @@ const Pv VALID_INTERPOSITION_PV = {"5c1c+", "P*1b", "1c1b"};
 const char* TWO_KINGS = "8k/9/7GP/9/9/9/9/9/K8 b - 1";
 const Pv TWO_KINGS_PV = {"1c1b+"};
 
+const char* MUDAAI3_COMP = "9/9/5nppp/5plkl/5l2P/5gB1R/6P1L/9/9 b - 1";
+const Pv MUDAAI3_COMP_PV = {"1f2f", "2d3e", "2f2e"};
+
+const char* SB_SURP = "9/9/9/9/5lppp/5l1k1/5p1s1/6PP1/6NN1 b - 1";
+const Pv SB_SURP_PV = {"2h2g", "2f1f", "S*1g"};
+
 WalkRequest real_req(const char* sfen, const Pv& pv, uint64_t max_nodes = 200000,
                      double max_time_ms = 5000.0, uint32_t max_value = 7) {
     WalkRequest req;
@@ -201,6 +207,30 @@ void roundtrip_tests() {
         roundtrip_real("RT_TWO_KINGS", TWO_KINGS, TWO_KINGS_PV, SurplusPolicy::defect, Status::Unknown,
                        false, 200000, true);
     check(dk.two_kings && dk.verdict.reason == UnknownReason::unsupported_ruleset, "RT_TWO_KINGS_fields");
+
+    // 10. MUDAAI3_COMP: 3-ply Complete with PairVerdict::YES mudaai interposition exclusion
+    const CompletenessCertificate m3 =
+        roundtrip_real("RT_MUDAAI3_COMP", MUDAAI3_COMP, MUDAAI3_COMP_PV, SurplusPolicy::defect,
+                       Status::Complete, true);
+    bool m3_has_yes_pairs = false;
+    for (const auto& [_, b] : m3.evaluations) {
+        for (const auto& rec : b.records) {
+            if (rec.verdict == PairVerdict::YES) m3_has_yes_pairs = true;
+        }
+    }
+    check(m3_has_yes_pairs && m3.findings.empty(), "RT_MUDAAI3_COMP_has_mudaai_yes");
+
+    // 11. SB_SURP: 3-ply side-branch canonical min-surplus (CompleteWithNotes under note, Incomplete under defect)
+    const CompletenessCertificate sb_note =
+        roundtrip_real("RT_SB_SURP_note", SB_SURP, SB_SURP_PV, SurplusPolicy::note,
+                       Status::CompleteWithNotes, true);
+    check(sb_note.findings.size() == 1 && sb_note.findings[0].kind == FindingKind::same_length_surplus &&
+              sb_note.verdict.notes == 1,
+          "RT_SB_SURP_note_finding");
+    const CompletenessCertificate sb_defect =
+        roundtrip_real("RT_SB_SURP_defect", SB_SURP, SB_SURP_PV, SurplusPolicy::defect,
+                       Status::Incomplete, true);
+    check(sb_defect.verdict.defects == 1, "RT_SB_SURP_defect_count");
 }
 
 void tamper_and_parser_tests() {
@@ -516,6 +546,39 @@ void tamper_and_parser_tests() {
         check(cv.overall.status == VerificationStatus::INVALID &&
                   cv.overall.failure_kind == VerificationFailureKind::EXTRA_OR_DUPLICATE_BRANCH,
               "Tamper_orphaned_proof_rejected", cv.overall.message);
+    }
+
+    // V24: Unreferenced valid evaluation (with its valid proofs) smuggled into evaluations -> INVALID
+    {
+        const WalkRequest r0_req = real_req(R0_COMP1, R0_COMP1_PV);
+        const CompletenessCertificate r0_cert =
+            build_completeness_certificate(r0_req, walk(r0_req), SurplusPolicy::defect);
+        CompletenessCertificate c = comp_cert;
+        KAGERO_TEST_REQUIRE(!r0_cert.evaluations.empty());
+        const auto& [eh, eb] = *r0_cert.evaluations.begin();
+        KAGERO_TEST_REQUIRE(c.evaluations.count(eh) == 0);
+        c.evaluations[eh] = eb;
+        auto copy_proof = [&](const std::string& h) {
+            if (!h.empty()) {
+                auto pit = r0_cert.proofs.find(h);
+                KAGERO_TEST_REQUIRE(pit != r0_cert.proofs.end());
+                c.proofs[h] = pit->second;
+            }
+        };
+        copy_proof(eb.strict_proof);
+        if (eb.ub_proof) copy_proof(*eb.ub_proof);
+        if (eb.lb_proof) copy_proof(*eb.lb_proof);
+        for (const auto& rec : eb.records) {
+            for (const auto& x : rec.proofs.base_ub) copy_proof(x.proof);
+            for (const auto& x : rec.proofs.pair_ub) copy_proof(x.proof);
+            if (rec.proofs.after_capture) copy_proof(*rec.proofs.after_capture);
+            if (rec.proofs.pair_lb) copy_proof(*rec.proofs.pair_lb);
+            if (rec.proofs.base_lb) copy_proof(*rec.proofs.base_lb);
+        }
+        const CompletenessVerification cv = verify_completeness(c);
+        check(cv.overall.status == VerificationStatus::INVALID &&
+                  cv.overall.failure_kind == VerificationFailureKind::EXTRA_OR_DUPLICATE_BRANCH,
+              "Tamper_unreferenced_evaluation_rejected", cv.overall.message);
     }
 }
 

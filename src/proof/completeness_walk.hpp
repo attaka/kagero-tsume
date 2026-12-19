@@ -54,7 +54,7 @@
 //      is checked against the active ancestor stack `on_stack_`; any ancestor revisit fails closed
 //      with `UnknownReason::nominal_gap`. Similarly, any defender reply `q·d` that immediately
 //      revisits `on_stack_` fails closed without trusting the empty-history oracle.
-//   2. Side-branch final move canonicalization (spec interpretation pending confirmation): at a
+//   2. Side-branch final move canonicalization (confirmed in docs/PHASE4_SPEC.md §2): at a
 //      side-branch attacker node (`!spine_idx`) with `D_nominal == 1`, `π_d`'s reference move is
 //      fixed to the immediate-mate check with the minimum attacker hand count (surplus), breaking
 //      ties by lexicographically smallest USI string, rather than whichever root move the solver

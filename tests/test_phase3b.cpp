@@ -675,6 +675,23 @@ void integration_009_tests() {
               view.evidence.size() == unknown.bundle.records.size(),
               "009_verified_unknown_pairs_preserved");
     }
+    // Performance & soundness regression: z047 root (183 interposition pairs, consecutive mudaai)
+    // must certify D_nominal = [9, 9] with independently verified bundle proofs.
+    {
+        NominalRequest r;
+        r.root_sfen = "9/9/3p2+P2/5l3/4+p1s2/2B1k4/2S3+R2/2p6/9 b RNb4g2s3n3l14p 1";
+        r.budget.max_value = 15;
+        r.budget.max_time_ms = 15000.0;
+        const auto res = NominalEvaluator::evaluate(r);
+        const auto bv = verify_bundle(res.bundle);
+        const auto view = nominal_view_from_bundle(r, res.bundle, bv);
+        check(bv.overall.status == VerificationStatus::VALID &&
+                  view.status == IntervalStatus::CERTIFIED &&
+                  view.nominal.lb == std::optional<uint32_t>(9) &&
+                  view.nominal.ub == std::optional<uint32_t>(9) &&
+                  view.pairs_yes >= 100,
+              "009_z047_root_certified_9_9", summary(res));
+    }
 }
 
 } // namespace

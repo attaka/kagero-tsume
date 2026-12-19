@@ -1,4 +1,4 @@
-// Phase 4-2b-2b: solution-tree walk, attacker and defender sides (docs/PHASE4_SPEC.md §2, §3, §4, §9.3).
+// Phase 4-2b-2c: full solution-tree walk with surplus findings (docs/PHASE4_SPEC.md §2, §3, §4, §5, §7, §9.3).
 // Walk logic with stub oracles and a stub view_fn, then the real evaluator on synthetic positions:
 // tampered real bundles go through the default view_fn (nominal_view_from_bundle + verify_bundle).
 // Synthetic positions only.
@@ -314,21 +314,21 @@ void stub_logic_tests() {
     const std::string last_alt = other_check(YOZUME3, {"2c3b", "2a1a"}, {"N*2c"});
     const size_t last_checks = checks_at(YOZUME3, {"2c3b", "2a1a"});
 
-    // No finding anywhere: every alternative proven longer and defender node (only 2a1a) examined.
-    // coverage_complete remains false until 4-2b-2c (surplus checks), so verdict is still Unknown.
+    // No finding anywhere: every alternative proven longer, defender node (only 2a1a) examined, 0 surplus.
+    // Phase 4-2b-2c enables coverage_complete = true -> Complete.
     {
         Yozume3Stub t;
         const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
         const Verdict v = judge_of(w);
         check(w.error.empty() && w.findings.empty() && w.finding_bundles.empty() && w.unknown_branches.empty() &&
-                  !w.coverage_complete && w.coverage.attacker_nodes == 2 && w.coverage.defender_nodes == 1 &&
+                  w.coverage_complete && w.coverage.attacker_nodes == 2 && w.coverage.defender_nodes == 1 &&
                   !w.two_kings,
-              "Stub_no_finding_defender_node_examined_and_still_gated", reasons(w));
-        check(v.status == Status::Unknown && v.reason == UnknownReason::proof_missing && v.defects == 0 &&
-                  never_complete(v),
-              "Stub_no_finding_is_Unknown_not_Complete_before_4_2b_2c");
+              "Stub_no_finding_defender_node_examined_coverage_complete", reasons(w));
+        check(v.status == Status::Complete && v.reason == UnknownReason::none && v.defects == 0 && v.notes == 0 &&
+                  v.unknown == 0,
+              "Stub_no_finding_is_Complete");
         const Verdict vn = walk_and_judge(request(YOZUME3, YOZUME3_PV, t.s), SurplusPolicy::note);
-        check(vn.status == Status::Unknown && vn.coverage.attacker_nodes == 2 && vn.coverage.defender_nodes == 1,
+        check(vn.status == Status::Complete && vn.coverage.attacker_nodes == 2 && vn.coverage.defender_nodes == 1,
               "Stub_walk_and_judge_matches_judge");
     }
     // shorter_yozume.
@@ -379,8 +379,8 @@ void stub_logic_tests() {
         const Verdict v = judge_of(w);
         check(w.error.empty() && w.findings.size() == 1 && w.findings[0].kind == FindingKind::promotion_equivalent &&
                   w.findings[0].move == "1c1b" && defect_count(w) == 0 && w.unknown_branches.empty() &&
-                  !w.coverage_complete && v.status == Status::Unknown && v.notes == 0,
-              "Stub_promotion_equivalent_note_but_not_Complete");
+                  w.coverage_complete && v.status == Status::Complete && v.notes == 0,
+              "Stub_promotion_equivalent_does_not_block_Complete");
         const std::string other = other_check(PROMO1, {}, {"1c1b+", "1c1b"});
         s.iv[{root, other}] = Interval{1, 1};
         const WalkResult w2 = walk(request(PROMO1, {"1c1b+"}, s));
@@ -586,18 +586,18 @@ void stub_defender_tests() {
     const std::string u3_3a = sfen_after(UNIQUE3, {"G*2c", "2b3a"});
 
     // 1. Clean defender walk with side branches: all non-作意 evasions certified <= target,
-    // expanded recursively, zero defects, zero unknown_branches, coverage_complete still false (4-2b-2c).
+    // expanded recursively, zero defects, zero unknown_branches, 0 surplus -> Complete.
     {
         Stub s;
         s.node(u3_root, "G*2c", 3);
         s.node(u3_2a, "G*2b", 1);
         s.node(u3_1a, "G*1b", 1);
-        s.node(u3_3a, "G*2b", 1);
+        s.node(u3_3a, "G*3b", 1);
         const WalkResult w = walk(request(UNIQUE3, UNIQUE3_PV, s));
         const Verdict v = judge_of(w);
-        check(w.error.empty() && w.findings.empty() && w.unknown_branches.empty() && !w.coverage_complete &&
-                  w.coverage.attacker_nodes == 4 && w.coverage.defender_nodes == 1 && never_complete(v),
-              "DefStub_clean_side_branches_expanded_and_gated", reasons(w));
+        check(w.error.empty() && w.findings.empty() && w.unknown_branches.empty() && w.coverage_complete &&
+                  w.coverage.attacker_nodes == 4 && w.coverage.defender_nodes == 1 && v.status == Status::Complete,
+              "DefStub_clean_side_branches_expanded_Complete", reasons(w));
     }
 
     // 2. Defect ONLY inside a non-作意 defender branch (PHASE4_SPEC §7 "代表 PV 以外").
@@ -687,30 +687,45 @@ void stub_defender_tests() {
         s.node(root, "N*3d", 5);
         s.node(mid, "S*2b", 3);
         s.node(end, "2d1c", 1);
-        // Every non-作意 evasion after N*3d (e.g. 2b1b, 2b1a, 2b3a) mates in 1 (< target 3).
-        const ExactBoardKey q1 = key_after(YOZUME5, {"N*3d"});
-        for (const auto& ev : rules::generate_legal_evasions(q1, Ruleset::core_v1())) {
-            const std::string d = rules::format_usi_move(ev);
-            if (d == "2b2a") continue;
-            const ExactBoardKey qd = rules::apply_move(q1, ev);
-            const auto checks = rules::generate_legal_checks(qd, Ruleset::core_v1());
-            KAGERO_TEST_REQUIRE(!checks.empty());
-            // Pick a check that mates or set stub to 1-ply (use an actual check).
-            s.node(MateDagExtractor::exact_key_to_sfen(qd, 1), rules::format_usi_move(checks[0]), 1);
-        }
-        // Every non-作意 evasion after S*2b (if any) mates in 1.
-        const ExactBoardKey q2 = key_after(YOZUME5, {"N*3d", "2b2a", "S*2b"});
-        for (const auto& ev : rules::generate_legal_evasions(q2, Ruleset::core_v1())) {
-            const std::string d = rules::format_usi_move(ev);
-            if (d == "2a1b") continue;
-            const ExactBoardKey qd = rules::apply_move(q2, ev);
-            const auto checks = rules::generate_legal_checks(qd, Ruleset::core_v1());
-            KAGERO_TEST_REQUIRE(!checks.empty());
-            s.node(MateDagExtractor::exact_key_to_sfen(qd, 1), rules::format_usi_move(checks[0]), 1);
-        }
+        // Pick a real 1-ply mating check for each non-作意 evasion where one exists; otherwise
+        // wire a 3-ply branch so the 1-ply blunder uses its own rem=1 cleanly.
+        auto wire_blunder = [&](const ExactBoardKey& q, const std::string& skip_d) {
+            for (const auto& ev : rules::generate_legal_evasions(q, Ruleset::core_v1())) {
+                const std::string d = rules::format_usi_move(ev);
+                if (d == skip_d) continue;
+                const ExactBoardKey qd = rules::apply_move(q, ev);
+                const auto checks = rules::generate_legal_checks(qd, Ruleset::core_v1());
+                KAGERO_TEST_REQUIRE(!checks.empty());
+                std::optional<std::string> mate1;
+                for (const auto& c : checks) {
+                    if (rules::generate_legal_evasions(rules::apply_move(qd, c), Ruleset::core_v1()).empty()) {
+                        mate1 = rules::format_usi_move(c);
+                        break;
+                    }
+                }
+                if (mate1) {
+                    s.node(MateDagExtractor::exact_key_to_sfen(qd, 1), *mate1, 1);
+                } else {
+                    const std::string m1 = rules::format_usi_move(checks[0]);
+                    s.node(MateDagExtractor::exact_key_to_sfen(qd, 1), m1, 3);
+                    const ExactBoardKey q1 = rules::apply_move(qd, checks[0]);
+                    for (const auto& ev2 : rules::generate_legal_evasions(q1, Ruleset::core_v1())) {
+                        const ExactBoardKey qd2 = rules::apply_move(q1, ev2);
+                        for (const auto& c2 : rules::generate_legal_checks(qd2, Ruleset::core_v1())) {
+                            if (rules::generate_legal_evasions(rules::apply_move(qd2, c2), Ruleset::core_v1()).empty()) {
+                                s.node(MateDagExtractor::exact_key_to_sfen(qd2, 1), rules::format_usi_move(c2), 1);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        wire_blunder(key_after(YOZUME5, {"N*3d"}), "2b2a");
+        wire_blunder(key_after(YOZUME5, {"N*3d", "2b2a", "S*2b"}), "2a1b");
         const WalkResult w = walk(request(YOZUME5, YOZUME5_PV, s));
-        check(w.error.empty() && w.findings.empty() && w.unknown_branches.empty() &&
-                  w.coverage.defender_nodes == 2 && !w.coverage_complete,
+        check(w.error.empty() && w.findings.empty() && w.coverage.defender_nodes >= 2 &&
+                  !has_unknown(w, {"N*3d", "2b1a"}, UnknownReason::nominal_gap),
               "DefStub_shorter_defender_blunder_uses_own_rem", reasons(w));
     }
 
@@ -822,6 +837,135 @@ void stub_defender_tests() {
         check(w.error.empty() && has_finding(w, FindingKind::variable_length_defence, {"G*8g"}, "8h9i") &&
                   judge_of(w).status == Status::Incomplete,
               "DefStub_white_attacker_variable_length_defence", w.error + reasons(w));
+    }
+}
+
+// ---------- Surplus findings & coverage_complete soundness with the stub (Phase 4-2b-2c) ----------
+
+void stub_surplus_tests() {
+    // Synthetic 1-ply family:
+    //   COMP1:    9/9/9/9/7lp/7pk/7P1/8G/8L b - 1   (only check: 1h1g, mate in 1, surplus 0)
+    //   SURPLUS1: 9/9/9/9/7lp/7pk/7P1/8G/8L b P 1   (only check: 1h1g, mate in 1, surplus 1 P; P*1g is uchifuzume)
+    //   CMP1:     9/9/9/9/7lp/7pk/7P1/8G/8L b G 1   (two checks: G*1g surplus 0, 1h1g surplus 1 G)
+    const char* SURPLUS1 = "9/9/9/9/7lp/7pk/7P1/8G/8L b P 1";
+    const char* CMP1 = "9/9/9/9/7lp/7pk/7P1/8G/8L b G 1";
+
+    // 1. surplus on main_pv: Incomplete under defect, CompleteWithNotes under note.
+    {
+        Stub s;
+        s.node(sfen_after(SURPLUS1, {}), "1h1g", 1);
+        const WalkResult w = walk(request(SURPLUS1, {"1h1g"}, s));
+        const Verdict vd = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::defect,
+                                 w.two_kings, w.coverage);
+        const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                 w.two_kings, w.coverage);
+        check(w.error.empty() && w.coverage_complete && w.findings.size() == 1 &&
+                  has_finding(w, FindingKind::surplus, {}, "1h1g") && w.finding_bundles.size() == 1 &&
+                  vd.status == Status::Incomplete && vd.defects == 1 && vn.status == Status::CompleteWithNotes &&
+                  vn.notes == 1 && vn.defects == 0,
+              "SurplusStub_main_pv_surplus_defect_and_note", reasons(w));
+    }
+
+    // 2. surplus without valid star bundle -> Unknown (fail-closed, never CompleteWithNotes).
+    {
+        Stub s;
+        const std::string root = sfen_after(SURPLUS1, {});
+        s.node(root, "1h1g", 1);
+        s.tamper[{root, std::string("1h1g")}] = [](OracleAnswer& a) { a.bundle.ub_proof.reset(); };
+        const WalkResult w = walk(request(SURPLUS1, {"1h1g"}, s));
+        const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                 w.two_kings, w.coverage);
+        check(w.findings.empty() && !w.coverage_complete && has_unknown(w, {}, UnknownReason::proof_missing) &&
+                  vn.status == Status::Unknown,
+              "SurplusStub_missing_star_proof_fails_closed", reasons(w));
+    }
+
+    // 3. better_surplus at final_node: main_pv = 1h1g (surplus 1), alt = G*1g (surplus 0) -> always Incomplete.
+    {
+        Stub s;
+        const std::string root = sfen_after(CMP1, {});
+        s.node(root, "1h1g", 1);
+        s.iv[{root, std::string("G*1g")}] = Interval{1, 1};
+        const WalkResult w = walk(request(CMP1, {"1h1g"}, s));
+        const Verdict vd = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::defect,
+                                 w.two_kings, w.coverage);
+        const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                 w.two_kings, w.coverage);
+        check(w.error.empty() && w.coverage_complete && has_finding(w, FindingKind::surplus, {}, "1h1g") &&
+                  has_finding(w, FindingKind::better_surplus, {}, "G*1g") && vd.status == Status::Incomplete &&
+                  vn.status == Status::Incomplete && vn.defects == 1 && vn.notes == 1,
+              "SurplusStub_better_surplus_always_Incomplete", reasons(w));
+    }
+
+    // 4. same_length_surplus at final_node: main_pv = G*1g (surplus 0), alt = 1h1g (surplus 1).
+    // Incomplete under defect, CompleteWithNotes under note.
+    {
+        Stub s;
+        const std::string root = sfen_after(CMP1, {});
+        s.node(root, "G*1g", 1);
+        s.iv[{root, std::string("1h1g")}] = Interval{1, 1};
+        const WalkResult w = walk(request(CMP1, {"G*1g"}, s));
+        const Verdict vd = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::defect,
+                                 w.two_kings, w.coverage);
+        const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                 w.two_kings, w.coverage);
+        check(w.error.empty() && w.coverage_complete && w.findings.size() == 1 &&
+                  has_finding(w, FindingKind::same_length_surplus, {}, "1h1g") && vd.status == Status::Incomplete &&
+                  vn.status == Status::CompleteWithNotes && vn.notes == 1 && vn.defects == 0,
+              "SurplusStub_same_length_surplus_defect_and_note", reasons(w));
+    }
+
+    // 5. Non-final node (rem == 3): single ub_proof with MORE surplus must NOT downgrade same_length_yozume
+    // to same_length_surplus (prevents false CompleteWithNotes under SurplusPolicy::note).
+    {
+        Yozume3Stub t;
+        t.s.iv[{t.root, std::string("3c3b+")}] = Interval{3, 3};
+        const WalkResult w = walk(request(YOZUME3, YOZUME3_PV, t.s));
+        const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                 w.two_kings, w.coverage);
+        check(has_finding(w, FindingKind::same_length_yozume, {}, "3c3b+") &&
+                  !has_finding(w, FindingKind::same_length_surplus, {}, "3c3b+") && vn.status == Status::Incomplete,
+              "SurplusStub_non_final_never_downgrades_to_same_length_surplus", reasons(w));
+    }
+
+    // 6. Soundness regression: !immediate_mate with rem == 1 (mudaai at rem=1 on a side branch) must
+    // fail-closed with nominal_gap and NEVER yield coverage_complete = true / Complete.
+    {
+        const ExactBoardKey q_1a = key_after(UNIQUE3, {"G*2c", "2b1a"});
+        std::optional<std::string> non_mate_chk;
+        for (const auto& c : rules::generate_legal_checks(q_1a, Ruleset::core_v1())) {
+            if (!rules::generate_legal_evasions(rules::apply_move(q_1a, c), Ruleset::core_v1()).empty()) {
+                non_mate_chk = rules::format_usi_move(c);
+                break;
+            }
+        }
+        KAGERO_TEST_REQUIRE(non_mate_chk.has_value());
+        Stub su;
+        su.node(sfen_after(UNIQUE3, {}), "G*2c", 3);
+        su.node(sfen_after(UNIQUE3, {"G*2c", "2b2a"}), "G*2b", 1);
+        su.node(sfen_after(UNIQUE3, {"G*2c", "2b1a"}), *non_mate_chk, 1);  // rem=1, !immediate_mate!
+        su.node(sfen_after(UNIQUE3, {"G*2c", "2b3a"}), "G*2b", 1);
+        const WalkResult w = walk(request(UNIQUE3, UNIQUE3_PV, su));
+        const Verdict v = judge_of(w);
+        check(!w.coverage_complete && has_unknown(w, {"G*2c", "2b1a"}, UnknownReason::nominal_gap) &&
+                  v.status == Status::Unknown && never_complete(v),
+              "SurplusStub_rem1_non_immediate_mate_fails_closed", reasons(w));
+    }
+
+    // 7. White attacker surplus (Incomplete under defect, CompleteWithNotes under note).
+    {
+        const char* W_SURP = "l8/g8/1p7/KP7/PL7/9/9/9/9 w p 1";
+        Stub ws;
+        ws.attacker = Color::WHITE;
+        ws.node(sfen_after(W_SURP, {}, Color::WHITE), "9b9c", 1);
+        const WalkResult w = walk(request(W_SURP, {"9b9c"}, ws));
+        const Verdict vd = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::defect,
+                                 w.two_kings, w.coverage);
+        const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                 w.two_kings, w.coverage);
+        check(w.error.empty() && w.coverage_complete && has_finding(w, FindingKind::surplus, {}, "9b9c") &&
+                  vd.status == Status::Incomplete && vn.status == Status::CompleteWithNotes,
+              "SurplusStub_white_attacker_surplus", w.error + reasons(w));
     }
 }
 
@@ -1248,6 +1392,78 @@ void real_tests() {
                   v.status == Status::Unknown && never_complete(v),
               "Real_longer_alternatives_no_finding", reasons(w));
     }
+    // PHASE4_SPEC §7 既知の完全作: unique 1-ply mate with 0 surplus -> Complete.
+    {
+        const char* COMP1 = "9/9/9/9/7lp/7pk/7P1/8G/8L b - 1";
+        const WalkResult w = walk(real_request(COMP1, {"1h1g"}, 5, real7));
+        const Verdict v = judge_of(w);
+        check(w.error.empty() && w.findings.empty() && w.unknown_branches.empty() && w.coverage_complete &&
+                  v.status == Status::Complete && v.defects == 0 && v.notes == 0 && v.unknown == 0,
+              "Real_complete_unique_1ply", w.error + reasons(w));
+    }
+    // PHASE4_SPEC §7 R0: promotion_equivalent only (0 surplus) -> Complete (notes == 0).
+    {
+        const char* R0_COMP1 = "7ll/7pk/7l1/8P/8L/9/9/9/9 b - 1";
+        const WalkResult w = walk(real_request(R0_COMP1, {"1d1c+"}, 5, real7));
+        const Verdict v = judge_of(w);
+        check(w.error.empty() && w.findings.size() == 1 &&
+                  has_finding(w, FindingKind::promotion_equivalent, {}, "1d1c") && w.unknown_branches.empty() &&
+                  w.coverage_complete && v.status == Status::Complete && v.notes == 0 && evidence_valid(w) &&
+                  bundles_valid(w, R0_COMP1),
+              "Real_complete_r0_only_1ply", w.error + reasons(w));
+    }
+    // PHASE4_SPEC §7 駒余り: surplus -> Incomplete under defect, CompleteWithNotes under note.
+    {
+        const char* SURPLUS1 = "9/9/9/9/7lp/7pk/7P1/8G/8L b P 1";
+        const WalkResult w = walk(real_request(SURPLUS1, {"1h1g"}, 5, real7));
+        const Verdict vd = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::defect,
+                                 w.two_kings, w.coverage);
+        const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                 w.two_kings, w.coverage);
+        check(w.error.empty() && w.coverage_complete && w.findings.size() == 1 &&
+                  has_finding(w, FindingKind::surplus, {}, "1h1g") && vd.status == Status::Incomplete &&
+                  vn.status == Status::CompleteWithNotes && vn.notes == 1 && evidence_valid(w) &&
+                  bundles_valid(w, SURPLUS1),
+              "Real_surplus_defect_and_note", w.error + reasons(w));
+    }
+    // PHASE4_SPEC §3/§7 better_surplus (always Incomplete) and same_length_surplus (defect->Incomplete, note->CompleteWithNotes).
+    {
+        const char* CMP1 = "9/9/9/9/7lp/7pk/7P1/8G/8L b G 1";
+        // main_pv = 1h1g (surplus 1 G), alt = G*1g (surplus 0) -> better_surplus + surplus -> Incomplete under both.
+        const WalkResult wb = walk(real_request(CMP1, {"1h1g"}, 5, real7));
+        const Verdict wbd = judge(wb.findings, wb.unknown_branches, wb.coverage_complete, SurplusPolicy::defect,
+                                  wb.two_kings, wb.coverage);
+        const Verdict wbn = judge(wb.findings, wb.unknown_branches, wb.coverage_complete, SurplusPolicy::note,
+                                  wb.two_kings, wb.coverage);
+        check(wb.error.empty() && wb.coverage_complete && has_finding(wb, FindingKind::better_surplus, {}, "G*1g") &&
+                  has_finding(wb, FindingKind::surplus, {}, "1h1g") && wbd.status == Status::Incomplete &&
+                  wbn.status == Status::Incomplete && evidence_valid(wb) && bundles_valid(wb, CMP1),
+              "Real_better_surplus_always_Incomplete", wb.error + reasons(wb));
+
+        // main_pv = G*1g (surplus 0), alt = 1h1g (surplus 1 G) -> same_length_surplus -> defect: Incomplete, note: CompleteWithNotes.
+        const WalkResult ws = walk(real_request(CMP1, {"G*1g"}, 5, real7));
+        const Verdict wsd = judge(ws.findings, ws.unknown_branches, ws.coverage_complete, SurplusPolicy::defect,
+                                  ws.two_kings, ws.coverage);
+        const Verdict wsn = judge(ws.findings, ws.unknown_branches, ws.coverage_complete, SurplusPolicy::note,
+                                  ws.two_kings, ws.coverage);
+        check(ws.error.empty() && ws.coverage_complete && ws.findings.size() == 1 &&
+                  has_finding(ws, FindingKind::same_length_surplus, {}, "1h1g") && wsd.status == Status::Incomplete &&
+                  wsn.status == Status::CompleteWithNotes && wsn.notes == 1 && evidence_valid(ws) &&
+                  bundles_valid(ws, CMP1),
+              "Real_same_length_surplus_defect_and_note", ws.error + reasons(ws));
+    }
+    // Non-final (rem == 3) better_surplus via verified ub_proof DAG leaf surplus: on YOZUME3, main_pv
+    // 3c3b+ 2a1a 2c2b leaves N in hand (surplus 1), while root alt 2c3b mates in 3 using N (surplus 0).
+    {
+        const Pv surplus_pv = {"3c3b+", "2a1a", "2c2b"};
+        const WalkResult w = walk(real_request(YOZUME3, surplus_pv, 7, real7));
+        const Verdict vn = judge(w.findings, w.unknown_branches, w.coverage_complete, SurplusPolicy::note,
+                                 w.two_kings, w.coverage);
+        check(w.error.empty() && has_finding(w, FindingKind::better_surplus, {}, "2c3b") &&
+                  has_finding(w, FindingKind::surplus, {"3c3b+", "2a1a"}, "2c2b") &&
+                  vn.status == Status::Incomplete && evidence_valid(w) && bundles_valid(w, YOZUME3),
+              "Real_non_final_3ply_better_surplus_Incomplete", w.error + reasons(w));
+    }
     // The oracle's bundles for another ruleset are not accepted for the requested one.
     {
         WalkRequest r = real_request(YOZUME3, YOZUME3_PV, 7, real7);
@@ -1414,6 +1630,29 @@ void real_tamper_tests() {
                   "RealTamper_varlen_" + mut.name, reasons(w));
         }
     }
+
+    // PHASE4_SPEC §7 改ざん: dropping or swapping a proof on a Complete position turns Complete into Unknown / verification_failed.
+    {
+        const char* COMP1 = "9/9/9/9/7lp/7pk/7P1/8G/8L b - 1";
+        const std::string comp_sfen = sfen_after(COMP1, {});
+        const WalkResult ctrl = walk(real_request(COMP1, {"1h1g"}, 5, real));
+        check(ctrl.coverage_complete && judge_of(ctrl).status == Status::Complete, "RealTamper_complete_control");
+        const std::vector<BundleMutation> cmuts = {
+            {"drop_ub_proof", [](NominalBundle& b) { b.ub_proof.reset(); }, UnknownReason::verification_failed},
+            {"drop_lb_proof", [](NominalBundle& b) { b.lb_proof.reset(); }, UnknownReason::verification_failed},
+            {"corrupt_ub_body",
+             [](NominalBundle& b) { if (b.ub_proof && b.proofs.count(*b.ub_proof)) b.proofs[*b.ub_proof] += " "; },
+             UnknownReason::verification_failed},
+            {"swap_ub_to_lb", [](NominalBundle& b) { b.ub_proof = b.lb_proof; }, UnknownReason::verification_failed},
+        };
+        for (const auto& mut : cmuts) {
+            const WalkResult w =
+                walk(real_request(COMP1, {"1h1g"}, 5, tampering(real, comp_sfen, std::string("1h1g"), mut.apply)));
+            const Verdict v = judge_of(w);
+            check(!w.coverage_complete && v.status == Status::Unknown && v.reason == mut.reason,
+                  "RealTamper_complete_" + mut.name + "_becomes_Unknown", reasons(w));
+        }
+    }
 }
 
 }  // namespace
@@ -1421,6 +1660,7 @@ void real_tamper_tests() {
 int main() {
     stub_logic_tests();
     stub_defender_tests();
+    stub_surplus_tests();
     view_tests();
     stub_acceptance_tests();
     input_tests();

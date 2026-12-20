@@ -2048,6 +2048,7 @@ struct SolveResult {
     int mudaai_cut_plies = 0;
     std::vector<SakuiCandidate> sakui_candidates;
     bool sakui_truncated = false;
+    std::string sakui_source = "none";
     SolveStats stats;
 
     // Stage 2C: Independent proof certificate generation & ProofStore status
@@ -2355,6 +2356,33 @@ public:
                     if (cfg.find_shortest) res.shortest_proven = true;
                     res.strict_claim = res.shortest_proven ? "strict_mate_exact" : "strict_mate_upper_bound";
                     res.mudaai_claim = "operational_mudaai_length";
+                    if (cfg.sakui_mode && !res.pv.empty()) {
+                        size_t cap = std::max<size_t>(1, std::min<size_t>(256, cfg.sakui_max_pvs));
+                        MoveList checks;
+                        pos.generate_checks(checks);
+                        std::vector<SakuiCandidate> m1;
+                        m1.push_back({res.pv, res.verified_max_plies, res.surplus_count});
+                        Move pv0 = res.pv.front();
+                        for (Move m : checks) {
+                            if (m == pv0) continue;
+                            pos.do_move(m);
+                            bool mated = !pos.has_any_evasion(WHITE);
+                            int sur_r = hand_total(pos.hand[BLACK]);
+                            pos.undo_move(m);
+                            if (mated) {
+                                m1.push_back({{m}, 1, sur_r});
+                            }
+                        }
+                        std::stable_sort(m1.begin(), m1.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
+                            return a.surplus_count < b.surplus_count;
+                        });
+                        if (m1.size() > cap) {
+                            m1.resize(cap);
+                            res.sakui_truncated = true;
+                        }
+                        res.sakui_candidates = std::move(m1);
+                        res.sakui_source = "mate1";
+                    }
                 } else {
                     res.verdict = Verdict::UNKNOWN;
                     res.abort_reason = (abort_reason_ != AbortReason::NONE)
@@ -2471,7 +2499,31 @@ public:
                     res.mudaai_excluded_surplus = res.surplus;
                     res.mudaai_method = "same_as_strict";
                     if (cfg.sakui_mode && !res.pv.empty()) {
-                        res.sakui_candidates.push_back({res.pv, res.verified_max_plies, res.surplus_count});
+                        size_t cap = std::max<size_t>(1, std::min<size_t>(256, cfg.sakui_max_pvs));
+                        MoveList checks;
+                        pos.generate_checks(checks);
+                        std::vector<SakuiCandidate> m1;
+                        m1.push_back({res.pv, res.verified_max_plies, res.surplus_count});
+                        Move pv0 = res.pv.front();
+                        for (Move m : checks) {
+                            if (m == pv0) continue;
+                            pos.do_move(m);
+                            bool mated = !pos.has_any_evasion(WHITE);
+                            int sur_r = hand_total(pos.hand[BLACK]);
+                            pos.undo_move(m);
+                            if (mated) {
+                                m1.push_back({{m}, 1, sur_r});
+                            }
+                        }
+                        std::stable_sort(m1.begin(), m1.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
+                            return a.surplus_count < b.surplus_count;
+                        });
+                        if (m1.size() > cap) {
+                            m1.resize(cap);
+                            res.sakui_truncated = true;
+                        }
+                        res.sakui_candidates = std::move(m1);
+                        res.sakui_source = "mate1";
                     }
                 } else {
                     auto mf = filter_and_truncate_pv(pos, res.pv);
@@ -2522,6 +2574,7 @@ public:
                         if (cfg.sakui_mode) {
                             res.sakui_candidates = std::move(nom.sakui_candidates);
                             res.sakui_truncated = nom.sakui_truncated;
+                            if (!res.sakui_candidates.empty()) res.sakui_source = "nominal";
                         }
                         if (!nom.found && res.mudaai_excluded_pv.size() >= 3 &&
                             NominalExclusionSolver::minimize_nominal_pv(pos, res.mudaai_excluded_pv, this)) {
@@ -2543,10 +2596,12 @@ public:
                         if (btt_ && bdom_) {
                             res.sakui_candidates = enumerate_sakui_from_bounded_tt(
                                 pos, res.verified_max_plies, cfg.sakui_max_pvs, res.sakui_truncated);
+                            if (!res.sakui_candidates.empty()) res.sakui_source = "bounded";
                         }
                         if (res.sakui_candidates.empty() && !res.mudaai_excluded_pv.empty()) {
                             res.sakui_candidates.push_back({
                                 res.mudaai_excluded_pv, res.mudaai_excluded_plies, res.mudaai_excluded_surplus_count});
+                            res.sakui_source = "fallback";
                         }
                     }
                 }
@@ -5920,22 +5975,32 @@ private:
             if (plies_left <= 0) return {};
             MoveList checks;
             pos.generate_checks(checks);
-            Move best_m1 = Move::none();
-            int best_m1_r = 999;
+            // WP-5-1A: Enumerate all immediate mate-in-1 checks at the final OR ply,
+            // preserving move order within equal surplus_count so top-1 matches prior best_m1.
+            std::vector<SakuiCandidate> m1_cands;
             for (Move m : checks) {
                 pos.do_move(m);
                 bool mated = !pos.has_any_evasion(WHITE);
                 int sur_r = hand_total(pos.hand[BLACK]);
                 pos.undo_move(m);
-                if (mated && sur_r < best_m1_r) {
-                    best_m1 = m;
-                    best_m1_r = sur_r;
-                    if (best_m1_r == 0) break;
+                if (mated) {
+                    m1_cands.push_back({{m}, 1, sur_r});
                 }
             }
-            if (!best_m1.is_none()) {
-                BoundedSakuiNode r{true, 1, best_m1_r, {{{best_m1}, 1, best_m1_r}}};
-                memo[mkey] = r;
+            if (!m1_cands.empty()) {
+                std::stable_sort(m1_cands.begin(), m1_cands.end(),
+                                 [](const SakuiCandidate& a, const SakuiCandidate& b) {
+                                     return a.surplus_count < b.surplus_count;
+                                 });
+                bool local_trunc = false;
+                if (m1_cands.size() > max_cands) {
+                    m1_cands.resize(max_cands);
+                    local_trunc = true;
+                    truncated = true;
+                }
+                int min_r = m1_cands.front().surplus_count;
+                BoundedSakuiNode r{true, 1, min_r, std::move(m1_cands)};
+                if (!local_trunc && memo.size() < 65536) memo[mkey] = r;
                 return r;
             }
             if (plies_left == 1) return {};
@@ -8186,22 +8251,46 @@ private:
                 }
             }
 
+            // WP-5-1A: Enumerate all immediate mate-in-1 checks at the final OR ply.
+            std::vector<SakuiCandidate> m1_cands;
             for (Move m : checks) {
                 pos.do_move(m);
-                if (!pos.has_any_evasion(WHITE)) {
-                    int sur_r = hand_total(pos.hand[BLACK]);
-                    pos.undo_move(m);
+                bool mated = !pos.has_any_evasion(WHITE);
+                int sur_r = hand_total(pos.hand[BLACK]);
+                pos.undo_move(m);
+                if (mated) {
                     if (max_surplus_ >= 0 && static_cast<int>(path.size()) >= target_len_ && sur_r > max_surplus_) {
                         continue;
                     }
-                    path.pop_back();
-                    SakuiEnumRes res;
-                    res.mated = true;
-                    res.plies = 1;
-                    res.min_surplus = sur_r;
-                    res.cands.push_back({{m}, 1, sur_r});
-                    memo[mkey] = res;
-                    return res;
+                    m1_cands.push_back({{m}, 1, sur_r});
+                }
+            }
+            if (!m1_cands.empty()) {
+                std::stable_sort(m1_cands.begin(), m1_cands.end(),
+                                 [](const SakuiCandidate& a, const SakuiCandidate& b) {
+                                     return a.surplus_count < b.surplus_count;
+                                 });
+                bool local_trunc = false;
+                if (m1_cands.size() > max_cands) {
+                    m1_cands.resize(max_cands);
+                    local_trunc = true;
+                    truncated = true;
+                }
+                path.pop_back();
+                SakuiEnumRes res;
+                res.mated = true;
+                res.plies = 1;
+                res.min_surplus = m1_cands.front().surplus_count;
+                res.cands = std::move(m1_cands);
+                if (!local_trunc && memo.size() < 65536) memo[mkey] = res;
+                return res;
+            }
+
+            for (Move m : checks) {
+                pos.do_move(m);
+                if (!pos.has_any_evasion(WHITE)) {
+                    pos.undo_move(m);
+                    continue;
                 }
                 uint64_t ck = nominal_key(pos);
                 if (path_contains(path, ck)) {
@@ -10143,6 +10232,106 @@ inline int run_self_test(bool verbose_stats = false) {
                       << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
             if (ok) extra_passed++;
         }
+        // T56/T57: WP-5-1A final-ply multiple mate-in-1 enumeration across mate1/nominal/bounded paths,
+        // non-mate check exclusion, Strict PV invariance, and sakui_max_pvs truncation.
+        {
+            extra_total++;
+            bool ok = true;
+            std::string detail;
+            auto verify_cand_mates = [](const Position& root, const std::vector<SakuiCandidate>& cands) -> bool {
+                for (const auto& c : cands) {
+                    if (c.pv.empty()) return false;
+                    Position p = root;
+                    for (size_t i = 0; i < c.pv.size(); ++i) {
+                        MoveList legal;
+                        if (p.side == BLACK) p.generate_checks(legal);
+                        else p.generate_evasions(legal);
+                        bool found = false;
+                        for (Move lm : legal) if (lm == c.pv[i]) { found = true; break; }
+                        if (!found) return false;
+                        p.do_move(c.pv[i]);
+                    }
+                    if (p.side != WHITE || p.has_any_evasion(WHITE)) return false;
+                }
+                return true;
+            };
+            // Case 1: 1-ply root with 2 mate-in-1 moves (G*5b, R*5b) + non-mate checks
+            {
+                Position p1;
+                p1.parse_sfen("3lkl3/9/4G4/9/9/9/9/9/9 b RG 1");
+                DfPnSolver sv(1u << 14);
+                DfPnSolver::Config c;
+                c.max_nodes = 100000; c.find_shortest = true; c.verify_proof = true;
+                c.sakui_mode = true; c.sakui_max_pvs = 16;
+                auto r = sv.solve(p1, c);
+                if (!(r.verdict == Verdict::MATE && r.verified && r.verified_max_plies == 1 &&
+                      r.sakui_source == "mate1" && !r.sakui_truncated &&
+                      r.sakui_candidates.size() >= 2 && verify_cand_mates(p1, r.sakui_candidates))) {
+                    ok = false; detail += " [mate1_fail]";
+                }
+            }
+            // Case 2: 3-ply with 2 final-ply mate-in-1 moves (5c5b, 3d5b+) and 1 non-mate check (3d5b)
+            // Tested on both nominal path and bounded fallback path + Strict PV invariance vs sakui_mode=false
+            {
+                Position p3;
+                p3.parse_sfen("3lkl3/3g5/4G4/6B2/9/9/9/9/9 b G 1");
+                DfPnSolver sv_ref(1u << 14), sv_nom(1u << 14), sv_bnd(1u << 14);
+                DfPnSolver::Config c_ref;
+                c_ref.max_nodes = 200000; c_ref.find_shortest = true; c_ref.verify_proof = true;
+                c_ref.find_nominal = true; c_ref.sakui_mode = false;
+                auto r_ref = sv_ref.solve(p3, c_ref);
+
+                DfPnSolver::Config c_nom = c_ref;
+                c_nom.sakui_mode = true; c_nom.sakui_max_pvs = 16;
+                auto r_nom = sv_nom.solve(p3, c_nom);
+
+                DfPnSolver::Config c_bnd = c_nom;
+                c_bnd.nominal_max_nodes = 1;  // force nominal budget exhaustion -> bounded path
+                auto r_bnd = sv_bnd.solve(p3, c_bnd);
+
+                if (!(r_nom.verdict == Verdict::MATE && r_nom.verified && r_nom.shortest_proven &&
+                      r_nom.pv == r_ref.pv && r_nom.sakui_source == "nominal" &&
+                      !r_nom.sakui_truncated && r_nom.sakui_candidates.size() == 2 &&
+                      verify_cand_mates(p3, r_nom.sakui_candidates))) {
+                    ok = false; detail += " [nom_fail cnt=" + std::to_string(r_nom.sakui_candidates.size()) +
+                                          " src=" + r_nom.sakui_source + "]";
+                }
+                if (!(r_bnd.verdict == Verdict::MATE && r_bnd.verified && r_bnd.shortest_proven &&
+                      r_bnd.pv == r_ref.pv && r_bnd.sakui_source == "bounded" &&
+                      !r_bnd.sakui_truncated && r_bnd.sakui_candidates.size() == 2 &&
+                      verify_cand_mates(p3, r_bnd.sakui_candidates))) {
+                    ok = false; detail += " [bnd_fail cnt=" + std::to_string(r_bnd.sakui_candidates.size()) +
+                                          " src=" + r_bnd.sakui_source + "]";
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T56_sakui_final_m1_paths"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        {
+            extra_total++;
+            bool ok = true;
+            std::string detail;
+            Position p3;
+            p3.parse_sfen("3lkl3/3g5/4G4/6B2/9/9/9/9/9 b G 1");
+            for (bool force_bounded : {false, true}) {
+                DfPnSolver sv(1u << 14);
+                DfPnSolver::Config c;
+                c.max_nodes = 200000; c.find_shortest = true; c.verify_proof = true;
+                c.find_nominal = true; c.sakui_mode = true; c.sakui_max_pvs = 1;
+                if (force_bounded) c.nominal_max_nodes = 1;
+                auto r = sv.solve(p3, c);
+                if (!(r.verdict == Verdict::MATE && r.verified &&
+                      r.sakui_candidates.size() == 1 && r.sakui_truncated)) {
+                    ok = false; detail += force_bounded ? " [bnd_cap_fail]" : " [nom_cap_fail]";
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T57_sakui_final_m1_cap"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
     }
 
     const int total_cases = static_cast<int>(suite.size()) + extra_total;
@@ -10923,6 +11112,7 @@ inline std::string result_v1_json(
     os << ",\"sakui\":{\"status\":" << quote(sakui_ok ? "OPERATIONAL" : "UNKNOWN")
        << ",\"count\":" << (sakui_ok ? res.sakui_candidates.size() : 0)
        << ",\"truncated\":" << (sakui_ok && res.sakui_truncated ? "true" : "false")
+       << ",\"source\":" << quote(sakui_ok ? res.sakui_source : "none")
        << ",\"reason\":" << quote(sakui_ok ? "none" : (sakui_mode && mate_verified
             ? "nominal_budget_exhausted" : "out_of_scope")) << "}";
     os << ",\"evidence\":[";
@@ -11771,7 +11961,8 @@ int main(int argc, char** argv) {
                           << " truncated=" << (res.sakui_truncated ? "YES" : "NO")
                           << " top1_plies=" << top1.plies
                           << " top1_surplus=" << (top1.surplus_count > 0 ? "YES" : "NO")
-                          << " top1_surplus_r=" << top1.surplus_count << "\n";
+                          << " top1_surplus_r=" << top1.surplus_count
+                          << " source=" << res.sakui_source << "\n";
                 for (size_t i = 0; i < res.sakui_candidates.size(); ++i) {
                     const auto& c = res.sakui_candidates[i];
                     std::cout << "  [Sakui #" << (i + 1) << "] plies=" << c.plies

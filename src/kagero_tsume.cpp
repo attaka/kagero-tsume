@@ -4206,6 +4206,10 @@ private:
         std::vector<PathNode>& lpath = cx.path;
         SolveStats& lst = cx.st;
         bool& labort = cx.abort;
+        // Root callers pass INF_PN - 1 as "unbounded"; treat it as INF_PN so a clamped (saturated
+        // but unproven) pn/dn of INF_PN - 1 does not trip the threshold exit at the root.
+        if (th_pn >= INF_PN - 1) th_pn = INF_PN;
+        if (th_dn >= INF_PN - 1) th_dn = INF_PN;
         if constexpr (PAR) {
             if (labort || cx.stop_flag->load(std::memory_order_relaxed)) {
                 labort = true;
@@ -4481,6 +4485,12 @@ private:
                 cur_dn = (rem_unproven > 0 && min1 >= INF_PN) ? 1u : min1;
                 cur_pn = sat_add(sc.sum, defer_pen);
             }
+            // A sum that saturates at INF_PN is still a finite, unproven number: INF_PN is reserved for
+            // a real (dis)proof (the other number is 0). Without this clamp a root whose pn/dn sum
+            // overflows (seen with 4 threads sharing the TT) exits the loop as "unsolved, no abort
+            // reason" and callers report UNKNOWN/reason=none although the budget is not spent.
+            if (cur_pn >= INF_PN && cur_dn != 0) cur_pn = INF_PN - 1;
+            if (cur_dn >= INF_PN && cur_pn != 0) cur_dn = INF_PN - 1;
 
             best_move = moves[best_idx];
 
@@ -5247,6 +5257,8 @@ private:
         const int tid = cx.tid;
         SolveStats& lst = cx.st;
         bool& labort = cx.abort;
+        if (th_pn >= INF_PN - 1) th_pn = INF_PN;  // see mid_impl: INF_PN - 1 means "unbounded"
+        if (th_dn >= INF_PN - 1) th_dn = INF_PN;
         if (labort || (PAR && cx.stop_flag->load(std::memory_order_relaxed))) {
             labort = true;
             return {1, 1, Move::none(), HAND_EMPTY};
@@ -5488,6 +5500,12 @@ private:
                 cur_dn = (rem_unproven > 0 && min1 >= INF_PN) ? 1u : min1;
                 cur_pn = sat_add(sc.sum, defer_pen);
             }
+            // A sum that saturates at INF_PN is still a finite, unproven number: INF_PN is reserved for
+            // a real (dis)proof (the other number is 0). Without this clamp a root whose pn/dn sum
+            // overflows (seen with 4 threads sharing the TT) exits the loop as "unsolved, no abort
+            // reason" and callers report UNKNOWN/reason=none although the budget is not spent.
+            if (cur_pn >= INF_PN && cur_dn != 0) cur_pn = INF_PN - 1;
+            if (cur_dn >= INF_PN && cur_pn != 0) cur_dn = INF_PN - 1;
 
             best_move = moves[best_idx];
 

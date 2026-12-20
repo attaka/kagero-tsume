@@ -8,7 +8,10 @@
 #include "proof/verifier.hpp"
 
 #include "test_assert.hpp"
+#include <atomic>
+#include <chrono>
 #include <functional>
+#include <thread>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -1900,6 +1903,45 @@ void final_mudaai_tests() {
     }
 }
 
+void whole_walk_deadline_tests() {
+    const char* DROP_MUDAAI = "8k/6S2/4R4/6NN1/9/9/9/9/9 b - 1";
+    // 1. external_stop set before walk: 0 oracle calls, Unknown / budget_exhausted.
+    {
+        std::atomic<bool> stop{true};
+        size_t calls = 0;
+        WalkRequest req = real_request(DROP_MUDAAI, {"5c1c+"}, 7, [&](const std::string&, const std::optional<std::string>&) {
+            ++calls;
+            return OracleAnswer{};
+        });
+        req.budget.external_stop = &stop;
+        const WalkResult w = walk(req);
+        const Verdict v = judge_of(w);
+        check(calls == 0 && !w.coverage_complete && v.status == Status::Unknown &&
+                  v.reason == UnknownReason::budget_exhausted,
+              "WholeWalkDeadline_external_stop_zero_calls", reasons(w));
+    }
+
+    // 2. Whole-walk max_time_ms cuts off subsequent oracle queries once elapsed.
+    {
+        nominal::NominalBudget b;
+        b.max_value = 7;
+        const Oracle real = make_nominal_oracle(Ruleset::core_v1(), Color::BLACK, b);
+        size_t calls = 0;
+        WalkRequest req = real_request(DROP_MUDAAI, {"5c1c+"}, 7, [&](const std::string& sfen, const std::optional<std::string>& m) {
+            ++calls;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return real(sfen, m);
+        });
+        req.budget.max_time_ms = 25.0;
+        const WalkResult w = walk(req);
+        const Verdict v = judge_of(w);
+        // DROP_MUDAAI has 7 legal checks (1 main + 6 alternatives); whole-walk 25ms must stop well before all 7.
+        check(calls >= 1 && calls < 4 && !w.coverage_complete && v.status == Status::Unknown &&
+                  v.reason == UnknownReason::budget_exhausted,
+              "WholeWalkDeadline_cuts_off_across_queries", "calls=" + std::to_string(calls) + " " + reasons(w));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1912,6 +1954,7 @@ int main() {
     real_tests();
     real_tamper_tests();
     final_mudaai_tests();
+    whole_walk_deadline_tests();
     std::cout << "Summary: PASS=" << g_pass << " FAIL=" << g_fail << "\n";
     kagero_test::print_summary("test_phase4b", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

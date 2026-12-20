@@ -72,7 +72,7 @@ const char* SB_SURP = "9/9/9/9/5lppp/5l1k1/5p1s1/6PP1/6NN1 b - 1";
 const Pv SB_SURP_PV = {"2h2g", "2f1f", "S*1g"};
 
 WalkRequest real_req(const char* sfen, const Pv& pv, uint64_t max_nodes = 200000,
-                     double max_time_ms = 5000.0, uint32_t max_value = 7) {
+                     double max_time_ms = 30000.0, uint32_t max_value = 7) {
     WalkRequest req;
     req.root_sfen = sfen;
     req.main_pv = pv;
@@ -98,7 +98,7 @@ CompletenessCertificate roundtrip_real(const std::string& label, const char* sfe
                                        bool expected_cov_complete,
                                        uint64_t max_nodes = 200000,
                                        bool allow_two_kings_err = false) {
-    const WalkRequest req = real_req(sfen, pv, max_nodes, 5000.0);
+    const WalkRequest req = real_req(sfen, pv, max_nodes, 30000.0);
     const WalkResult wr = walk(req);
     check(allow_two_kings_err ? wr.two_kings : wr.error.empty(), label + "_walk_ok", wr.error);
 

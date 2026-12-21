@@ -2004,7 +2004,72 @@ struct SakuiCandidate {
     std::vector<Move> pv;
     int plies = 0;
     int surplus_count = 0;
+    uint8_t enum_tier = 0; // 0: primary/1A/1B, 1: 1C same-to alternative
 };
+
+// WP-5-1C Fix C: Secure all deduplicated Phase 1 candidates first, fill only remaining
+// slots up to `cap` with deduplicated Phase 2 candidates, mark `truncated = true` if any
+// candidate is omitted by `cap`, and rank the finalized adopted set afterwards.
+inline std::vector<SakuiCandidate> merge_sakui_phase1_phase2(
+    std::vector<SakuiCandidate>& phase1,
+    std::vector<SakuiCandidate>& phase2,
+    bool phase2_ok,
+    size_t cap,
+    bool& truncated) {
+    auto rank_cmp = [](const SakuiCandidate& a, const SakuiCandidate& b) {
+        if (a.surplus_count != b.surplus_count) return a.surplus_count < b.surplus_count;
+        if (a.enum_tier != b.enum_tier) return a.enum_tier < b.enum_tier;
+        return a.plies < b.plies;
+    };
+
+    std::vector<SakuiCandidate> uniq;
+    uniq.reserve(std::min(cap, phase1.size() + phase2.size()));
+    for (auto& c : phase1) {
+        bool dup = false;
+        for (const auto& u : uniq) {
+            if (u.pv == c.pv) { dup = true; break; }
+        }
+        if (!dup) uniq.push_back(std::move(c));
+    }
+    if (uniq.size() > cap) {
+        std::stable_sort(uniq.begin(), uniq.end(), rank_cmp);
+        uniq.resize(cap);
+        truncated = true;
+    }
+
+    if (!phase2_ok || phase2.empty()) {
+        truncated = true;
+    } else {
+        std::vector<SakuiCandidate> p2_only;
+        p2_only.reserve(phase2.size());
+        for (auto& c : phase2) {
+            bool dup = false;
+            for (const auto& u : uniq) {
+                if (u.pv == c.pv) { dup = true; break; }
+            }
+            if (!dup) {
+                for (const auto& u : p2_only) {
+                    if (u.pv == c.pv) { dup = true; break; }
+                }
+            }
+            if (!dup) p2_only.push_back(std::move(c));
+        }
+        if (!p2_only.empty()) {
+            std::stable_sort(p2_only.begin(), p2_only.end(), rank_cmp);
+            const size_t rem = (uniq.size() < cap) ? (cap - uniq.size()) : 0;
+            const size_t take = std::min(rem, p2_only.size());
+            for (size_t i = 0; i < take; ++i) {
+                uniq.push_back(std::move(p2_only[i]));
+            }
+            if (p2_only.size() > take) {
+                truncated = true;
+            }
+        }
+    }
+
+    std::stable_sort(uniq.begin(), uniq.end(), rank_cmp);
+    return uniq;
+}
 
 enum class AbortReason : uint8_t {
     NONE = 0,
@@ -2416,6 +2481,7 @@ public:
         }
         stats_.search_ms = elapsed_ms(t_search);
 
+        bool proof_cert_extracted = false;
         if (root.pn == 0) {
             if (cfg.verify_proof) {
                 auto t_ver = std::chrono::steady_clock::now();
@@ -2602,6 +2668,13 @@ public:
                     }
                     if (cfg.sakui_mode && res.sakui_candidates.empty()) {
                         if (btt_ && bdom_) {
+                            // WP-5-1C v4: Extract proof certificate before bounded sakui probes write to btt_/bproof_
+                            // so --sakui-mode ON/OFF produces identical proof certificates.
+                            if (cfg.generate_proof_cert || cfg.generate_shortest_proof) {
+                                if (abort_reason_ != AbortReason::NONE) res.abort_reason = abort_reason_;
+                                extract_and_verify_proof_cert(pos, cfg, res);
+                                proof_cert_extracted = true;
+                            }
                             uint64_t bnd_probe_nodes = 0;
                             res.sakui_candidates = enumerate_sakui_from_bounded_tt(
                                 pos, res.verified_max_plies, cfg.sakui_max_pvs, res.sakui_truncated, &bnd_probe_nodes);
@@ -2630,7 +2703,7 @@ public:
             }
         }
 
-        if (cfg.generate_proof_cert || cfg.generate_shortest_proof) {
+        if (!proof_cert_extracted && (cfg.generate_proof_cert || cfg.generate_shortest_proof)) {
             extract_and_verify_proof_cert(pos, cfg, res);
         }
 
@@ -5969,15 +6042,25 @@ private:
         bool ok = false;
         int plies = 0;
         int min_surplus = 999;
+        bool budget_exhausted = false;
         std::vector<SakuiCandidate> cands;
     };
 
     enum class PartnerProbeStatus { PROVED, DISPROVED, ABORTED };
 
-    // WP-5-1B: Independently verify a promotion/non-promotion partner position within
+    // WP-5-1C: Strict 3-way classification of df-pn probe outcomes.
+    // Undecided returns (pn != 0 && dn != 0) MUST be treated as ABORTED, never DISPROVED.
+    static inline PartnerProbeStatus classify_probe_outcome(bool aborted, uint32_t pn, uint32_t dn) {
+        if (aborted) return PartnerProbeStatus::ABORTED;
+        if (pn == 0) return PartnerProbeStatus::PROVED;
+        if (dn == 0) return PartnerProbeStatus::DISPROVED;
+        return PartnerProbeStatus::ABORTED;
+    }
+
+    // WP-5-1B/1C: Independently verify an alternative OR-node position within
     // `plies_left` using a local stats counter and tight node budget so main search stats
-    // and abort state are never mutated. Never reuses the partner's proof.
-    // Explicitly distinguishes PROVED, DISPROVED (不詰確定), and ABORTED (予算切れ).
+    // and abort state are never mutated. Never reuses another move's proof.
+    // Explicitly distinguishes PROVED (pn==0), DISPROVED (dn==0), and ABORTED (budget/undecided).
     PartnerProbeStatus probe_bounded_partner(Position& pos, int plies_left, uint64_t per_probe_cap,
                                              uint64_t& probe_budget, uint64_t& probe_nodes_used) {
         BoundedOutcome cco;
@@ -6006,19 +6089,23 @@ private:
         max_nodes_ = saved_max_nodes;
         aborted_ = saved_aborted;
         abort_reason_ = saved_abort_reason;
-        if (was_aborted) return PartnerProbeStatus::ABORTED;
-        return (bo.pn == 0) ? PartnerProbeStatus::PROVED : PartnerProbeStatus::DISPROVED;
+        return classify_probe_outcome(was_aborted, bo.pn, bo.dn);
     }
 
     BoundedSakuiNode enumerate_sakui_bounded_rec(Position& pos, int plies_left, size_t max_cands,
                                                  bool& truncated, size_t& budget,
                                                  uint64_t& probe_budget,
+                                                 uint64_t& same_to_probe_budget,
                                                  uint64_t& probe_nodes_used,
-                                                 std::unordered_map<uint64_t, BoundedSakuiNode>& memo) {
+                                                 std::unordered_map<uint64_t, BoundedSakuiNode>& memo,
+                                                 size_t* same_to_rec_budget = nullptr,
+                                                 bool enable_1c = true) {
         if (plies_left < 0) return {};
         if (budget == 0) {
             truncated = true;
-            return {};
+            BoundedSakuiNode exhausted;
+            exhausted.budget_exhausted = true;
+            return exhausted;
         }
         --budget;
         uint64_t mkey = bounded_key(pos) ^ (static_cast<uint64_t>(plies_left) * 0x94D049BB133111EBULL);
@@ -6053,7 +6140,7 @@ private:
                     truncated = true;
                 }
                 int min_r = m1_cands.front().surplus_count;
-                BoundedSakuiNode r{true, 1, min_r, std::move(m1_cands)};
+                BoundedSakuiNode r{true, 1, min_r, false, std::move(m1_cands)};
                 if (!local_trunc && memo.size() < 65536) memo[mkey] = r;
                 return r;
             }
@@ -6074,8 +6161,13 @@ private:
                     if (checks[i] == hinted) { std::swap(checks[0], checks[i]); break; }
                 }
             }
+            bool any_budget_exhausted = false;
             for (Move m : checks) {
-                if (budget == 0) break;
+                if (budget == 0) {
+                    any_budget_exhausted = true;
+                    truncated = true;
+                    break;
+                }
                 pos.do_move(m);
                 BoundedOutcome cco;
                 bool proved = (m == hinted) ||
@@ -6084,111 +6176,151 @@ private:
                               tt_.probe_proven(pos.board_hash, pos.hand[BLACK]).found;
                 if (!proved) { pos.undo_move(m); continue; }
                 bool sub_trunc = false;
-                auto sub = enumerate_sakui_bounded_rec(pos, plies_left - 1, max_cands, sub_trunc, budget, probe_budget, probe_nodes_used, memo);
+                auto sub = enumerate_sakui_bounded_rec(
+                    pos, plies_left - 1, max_cands, sub_trunc, budget, probe_budget,
+                    same_to_probe_budget, probe_nodes_used, memo, same_to_rec_budget, enable_1c);
                 pos.undo_move(m);
+                if (sub.budget_exhausted) {
+                    any_budget_exhausted = true;
+                    truncated = true;
+                }
                 if (sub.ok && sub.plies + 1 <= plies_left) {
-                    bool local_trunc = sub_trunc;
-                    if (sub_trunc) truncated = true;
+                    bool local_trunc = sub_trunc || any_budget_exhausted;
+                    if (local_trunc) truncated = true;
                     BoundedSakuiNode r;
                     r.ok = true;
                     r.plies = sub.plies + 1;
                     r.min_surplus = sub.min_surplus;
+                    r.budget_exhausted = any_budget_exhausted;
                     r.cands.reserve(sub.cands.size());
                     for (const auto& sc : sub.cands) {
                         SakuiCandidate nc;
                         nc.plies = sc.plies + 1;
                         nc.surplus_count = sc.surplus_count;
+                        nc.enum_tier = sc.enum_tier;
                         nc.pv.reserve(sc.pv.size() + 1);
                         nc.pv.push_back(m);
                         nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
                         r.cands.push_back(std::move(nc));
                     }
-                    // WP-5-1B: Independently verify promotion/non-promotion partner move at the same ply count.
+                    // Priority order: (1) primary m (done), (2) WP-5-1B promo partner, (3) WP-5-1C same-to checks.
+                    struct AltSpec { Move mv; bool is_promo; };
+                    std::vector<AltSpec> alts;
+                    Move promo_partner = Move::none();
                     if (!m.is_drop()) {
-                        Move partner = Move::none();
                         for (Move cm : checks) {
-                            if (m.is_promo_partner(cm)) { partner = cm; break; }
-                        }
-                        if (!partner.is_none()) {
-                            if (budget == 0) {
-                                // Enumeration budget exhausted before partner check: mark truncated and forbid memo caching.
-                                local_trunc = true;
-                                truncated = true;
-                            } else {
-                                pos.do_move(partner);
-                                if (pos.has_any_evasion(WHITE)) {
-                                    PartnerProbeStatus pst = probe_bounded_partner(
-                                        pos, sub.plies, 20000, probe_budget, probe_nodes_used);
-                                    if (pst == PartnerProbeStatus::ABORTED) {
-                                        local_trunc = true;
-                                        truncated = true;
-                                    } else if (pst == PartnerProbeStatus::PROVED) {
-                                        bool p_trunc = false;
-                                        auto sub_p = enumerate_sakui_bounded_rec(
-                                            pos, sub.plies, max_cands, p_trunc, budget, probe_budget, probe_nodes_used, memo);
-                                        if (p_trunc || !sub_p.ok) {
-                                            // Budget exhausted or incomplete reconstruction of proven partner subtree.
-                                            local_trunc = true;
-                                            truncated = true;
-                                        }
-                                        if (sub_p.ok && sub_p.plies == sub.plies) {
-                                            if (sub_p.min_surplus < r.min_surplus) r.min_surplus = sub_p.min_surplus;
-                                            r.cands.reserve(r.cands.size() + sub_p.cands.size());
-                                            for (const auto& sc : sub_p.cands) {
-                                                SakuiCandidate nc;
-                                                nc.plies = sc.plies + 1;
-                                                nc.surplus_count = sc.surplus_count;
-                                                nc.pv.reserve(sc.pv.size() + 1);
-                                                nc.pv.push_back(partner);
-                                                nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
-                                                r.cands.push_back(std::move(nc));
-                                            }
-                                            std::stable_sort(r.cands.begin(), r.cands.end(),
-                                                             [](const SakuiCandidate& a, const SakuiCandidate& b) {
-                                                                 return a.surplus_count < b.surplus_count;
-                                                             });
-                                            if (r.cands.size() > max_cands) {
-                                                r.cands.resize(max_cands);
-                                                local_trunc = true;
-                                                truncated = true;
-                                            }
-                                        }
-                                        // Note: sub_p.ok && sub_p.plies != sub.plies => 同手数不成立 (not truncated).
-                                    }
-                                    // Note: pst == DISPROVED => 不詰確定 within sub.plies (not truncated).
-                                }
-                                pos.undo_move(partner);
+                            if (m.is_promo_partner(cm)) {
+                                promo_partner = cm;
+                                alts.push_back({cm, true});
+                                break;
                             }
                         }
+                    }
+                    if (enable_1c) {
+                        for (Move cm : checks) {
+                            if (cm == m || cm == promo_partner) continue;
+                            if (cm.to() == m.to()) alts.push_back({cm, false});
+                        }
+                    }
+                    for (const AltSpec& as : alts) {
+                        if (!as.is_promo && r.cands.size() >= max_cands &&
+                            r.cands.back().surplus_count == 0 && r.cands.back().enum_tier == 0) {
+                            local_trunc = true;
+                            truncated = true;
+                            continue;
+                        }
+                        size_t& active_rec_budget = (!as.is_promo && same_to_rec_budget) ? *same_to_rec_budget : budget;
+                        if (active_rec_budget == 0) {
+                            local_trunc = true;
+                            truncated = true;
+                            continue;
+                        }
+                        pos.do_move(as.mv);
+                        if (pos.has_any_evasion(WHITE)) {
+                            uint64_t& active_budget = as.is_promo ? probe_budget : same_to_probe_budget;
+                            const uint64_t per_cap = as.is_promo ? 20000ULL : 4000ULL;
+                            PartnerProbeStatus pst = probe_bounded_partner(
+                                pos, sub.plies, per_cap, active_budget, probe_nodes_used);
+                            if (pst == PartnerProbeStatus::ABORTED) {
+                                local_trunc = true;
+                                truncated = true;
+                            } else if (pst == PartnerProbeStatus::PROVED) {
+                                bool p_trunc = false;
+                                auto sub_p = enumerate_sakui_bounded_rec(
+                                    pos, sub.plies, max_cands, p_trunc, active_rec_budget, probe_budget,
+                                    same_to_probe_budget, probe_nodes_used, memo, same_to_rec_budget, enable_1c);
+                                if (p_trunc || !sub_p.ok || sub_p.budget_exhausted) {
+                                    local_trunc = true;
+                                    truncated = true;
+                                }
+                                if (sub_p.ok && sub_p.plies == sub.plies) {
+                                    if (sub_p.min_surplus < r.min_surplus) r.min_surplus = sub_p.min_surplus;
+                                    r.cands.reserve(r.cands.size() + sub_p.cands.size());
+                                    for (const auto& sc : sub_p.cands) {
+                                        SakuiCandidate nc;
+                                        nc.plies = sc.plies + 1;
+                                        nc.surplus_count = sc.surplus_count;
+                                        nc.enum_tier = as.is_promo ? sc.enum_tier : static_cast<uint8_t>(1);
+                                        nc.pv.reserve(sc.pv.size() + 1);
+                                        nc.pv.push_back(as.mv);
+                                        nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
+                                        r.cands.push_back(std::move(nc));
+                                    }
+                                    std::stable_sort(r.cands.begin(), r.cands.end(),
+                                                     [](const SakuiCandidate& a, const SakuiCandidate& b) {
+                                                         if (a.surplus_count != b.surplus_count) return a.surplus_count < b.surplus_count;
+                                                         return a.enum_tier < b.enum_tier;
+                                                     });
+                                    if (r.cands.size() > max_cands) {
+                                        r.cands.resize(max_cands);
+                                        local_trunc = true;
+                                        truncated = true;
+                                    }
+                                }
+                            }
+                        }
+                        pos.undo_move(as.mv);
                     }
                     if (!local_trunc && memo.size() < 65536) memo[mkey] = r;
                     return r;
                 }
             }
-            return {};
+            BoundedSakuiNode fail;
+            fail.budget_exhausted = any_budget_exhausted;
+            return fail;
         } else {
             MoveList evasions;
             pos.generate_evasions(evasions);
             if (evasions.empty()) {
                 int sur_r = hand_total(pos.hand[BLACK]);
-                BoundedSakuiNode r{true, 0, sur_r, {{{}, 0, sur_r}}};
+                BoundedSakuiNode r{true, 0, sur_r, false, {{{}, 0, sur_r}}};
                 memo[mkey] = r;
                 return r;
             }
             if (plies_left <= 0) return {};
-            struct DefBr { Move d; int plies; int min_surplus; bool trunc; std::vector<SakuiCandidate> cands; };
+            struct DefBr { Move d; int plies; int min_surplus; bool trunc; bool budget_exhausted; std::vector<SakuiCandidate> cands; };
             std::vector<DefBr> brs;
             brs.reserve(evasions.size());
             int max_pl = -1;
             for (Move m : evasions) {
                 pos.do_move(m);
                 bool child_trunc = false;
-                auto sub = enumerate_sakui_bounded_rec(pos, plies_left - 1, max_cands, child_trunc, budget, probe_budget, probe_nodes_used, memo);
+                auto sub = enumerate_sakui_bounded_rec(
+                    pos, plies_left - 1, max_cands, child_trunc, budget, probe_budget,
+                    same_to_probe_budget, probe_nodes_used, memo, same_to_rec_budget, enable_1c);
                 pos.undo_move(m);
-                if (!sub.ok || sub.plies + 1 > plies_left) return {};
+                if (!sub.ok || sub.plies + 1 > plies_left) {
+                    if (sub.budget_exhausted || budget == 0) {
+                        truncated = true;
+                        BoundedSakuiNode fail;
+                        fail.budget_exhausted = true;
+                        return fail;
+                    }
+                    return {};
+                }
                 int cand_pl = sub.plies + 1;
                 if (cand_pl > max_pl) max_pl = cand_pl;
-                brs.push_back({m, cand_pl, sub.min_surplus, child_trunc, std::move(sub.cands)});
+                brs.push_back({m, cand_pl, sub.min_surplus, child_trunc, sub.budget_exhausted, std::move(sub.cands)});
             }
             std::vector<DefBr> tied;
             for (auto& b : brs) if (b.plies == max_pl) tied.push_back(std::move(b));
@@ -6202,10 +6334,12 @@ private:
             r.min_surplus = tied.front().min_surplus;
             bool local_trunc = false;
             bool cap_hit = false;
+            bool tied_budget_exhausted = false;
             for (const auto& b : tied) {
-                if (b.trunc) { local_trunc = true; truncated = true; }
+                if (b.trunc || b.budget_exhausted) { local_trunc = true; truncated = true; }
+                if (b.budget_exhausted) tied_budget_exhausted = true;
                 for (const auto& sc : b.cands) {
-                    if (r.cands.size() >= max_cands) {
+                    if (!enable_1c && r.cands.size() >= max_cands) {
                         cap_hit = true;
                         local_trunc = true;
                         truncated = true;
@@ -6214,6 +6348,7 @@ private:
                     SakuiCandidate nc;
                     nc.plies = sc.plies + 1;
                     nc.surplus_count = sc.surplus_count;
+                    nc.enum_tier = sc.enum_tier;
                     nc.pv.reserve(sc.pv.size() + 1);
                     nc.pv.push_back(b.d);
                     nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
@@ -6221,9 +6356,16 @@ private:
                 }
                 if (cap_hit) break;
             }
+            r.budget_exhausted = tied_budget_exhausted;
             std::stable_sort(r.cands.begin(), r.cands.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
-                return a.surplus_count < b.surplus_count;
+                if (a.surplus_count != b.surplus_count) return a.surplus_count < b.surplus_count;
+                return a.enum_tier < b.enum_tier;
             });
+            if (r.cands.size() > max_cands) {
+                r.cands.resize(max_cands);
+                local_trunc = true;
+                truncated = true;
+            }
             if (!local_trunc && memo.size() < 65536) memo[mkey] = r;
             return r;
         }
@@ -6238,26 +6380,44 @@ private:
             return {};
         }
         size_t cap = std::max<size_t>(1, std::min<size_t>(256, max_cands));
-        size_t budget = 50000;
-        uint64_t probe_budget = 100000;
         uint64_t probe_nodes_used = 0;
-        std::unordered_map<uint64_t, BoundedSakuiNode> memo;
         truncated = false;
-        auto r = enumerate_sakui_bounded_rec(pos, max_plies, cap, truncated, budget, probe_budget, probe_nodes_used, memo);
-        if (out_probe_nodes) *out_probe_nodes = probe_nodes_used;
-        if (!r.ok || r.cands.empty()) return {};
-        std::vector<SakuiCandidate> uniq;
-        for (auto& c : r.cands) {
-            bool dup = false;
-            for (const auto& u : uniq) if (u.pv == c.pv) { dup = true; break; }
-            if (!dup) uniq.push_back(std::move(c));
+
+        // Phase 1: Secure existing primary / WP-5-1A / WP-5-1B candidates with 1C disabled
+        // so WP-5-1C can never starve or evict baseline candidates.
+        size_t budget1 = 50000;
+        uint64_t probe_budget1 = 100000;
+        uint64_t zero_same_to_probe = 0;
+        size_t zero_same_to_rec = 0;
+        std::unordered_map<uint64_t, BoundedSakuiNode> memo1;
+        bool trunc1 = false;
+        Position p1 = pos;
+        auto r1 = enumerate_sakui_bounded_rec(
+            p1, max_plies, cap, trunc1, budget1, probe_budget1,
+            zero_same_to_probe, probe_nodes_used, memo1, &zero_same_to_rec, /*enable_1c=*/false);
+        if (!r1.ok || r1.cands.empty()) {
+            if (out_probe_nodes) *out_probe_nodes = probe_nodes_used;
+            truncated = trunc1 || r1.budget_exhausted || (budget1 == 0);
+            return {};
         }
-        std::stable_sort(uniq.begin(), uniq.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
-            if (a.surplus_count != b.surplus_count) return a.surplus_count < b.surplus_count;
-            return a.plies < b.plies;
-        });
-        if (uniq.size() > cap) { uniq.resize(cap); truncated = true; }
-        return uniq;
+
+        // Phase 2: Run WP-5-1C same-to alternative enumeration with independent budgets.
+        // Even if Phase 2 hits its budget or aborts, all Phase 1 candidates are preserved.
+        size_t budget2 = 50000;
+        uint64_t probe_budget2 = 100000;
+        uint64_t same_to_probe_budget2 = 100000;
+        size_t same_to_rec_budget2 = 50000;
+        std::unordered_map<uint64_t, BoundedSakuiNode> memo2;
+        bool trunc2 = false;
+        Position p2 = pos;
+        auto r2 = enumerate_sakui_bounded_rec(
+            p2, max_plies, cap, trunc2, budget2, probe_budget2,
+            same_to_probe_budget2, probe_nodes_used, memo2, &same_to_rec_budget2, /*enable_1c=*/true);
+        if (out_probe_nodes) *out_probe_nodes = probe_nodes_used;
+
+        const bool phase2_ok = r2.ok && !r2.cands.empty();
+        truncated = trunc1 || (phase2_ok ? (trunc2 || r2.budget_exhausted) : true);
+        return merge_sakui_phase1_phase2(r1.cands, r2.cands, phase2_ok, cap, truncated);
     }
 
     // ------------------------------------------------------------------------
@@ -6682,7 +6842,7 @@ private:
                 s1.max_nodes_ = std::min<uint64_t>({200000, std::max<uint64_t>(20000, max_nodes / 10), max_nodes});
                 s1.max_ms_ = std::min(max_ms * 0.15, 600.0);
                 r0 = try_depth(start_depth, best_ev);
-                s1.aborted_ = false;
+                s1.clear_abort();
                 s1.max_nodes_ = max_nodes;
                 s1.max_ms_ = max_ms;
             } else if (max_depth >= ASCEND_MIN_DEPTH) {
@@ -6694,7 +6854,7 @@ private:
                 s1.max_nodes_ = std::min<uint64_t>({200000, std::max<uint64_t>(20000, max_nodes / 10), max_nodes});
                 s1.max_ms_ = std::min(max_ms * 0.15, 600.0);
                 r0 = try_depth(start_depth, best_ev);
-                s1.aborted_ = false;
+                s1.clear_abort();
                 s1.max_nodes_ = max_nodes;
                 s1.max_ms_ = max_ms;
                 if (r0 < 0) {
@@ -6719,7 +6879,7 @@ private:
                             break;
                         }
                     }
-                    s1.aborted_ = false;
+                    s1.clear_abort();
                     s1.max_nodes_ = max_nodes;
                     s1.max_ms_ = max_ms;
                     if (!have_best) {
@@ -6803,36 +6963,56 @@ private:
             auto build_sakui_cands = [&](NominalExclusionSolver& src, int target_len, Result& out_res) {
                 if (!sakui_mode) return;
                 size_t cap = std::max<size_t>(1, std::min<size_t>(256, sakui_max_pvs));
-                double used_ms = std::chrono::duration<double, std::milli>(
+                // Phase 1: Secure existing primary / WP-5-1A / WP-5-1B candidates with 1C disabled.
+                double used_ms1 = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - src.t0_).count();
-                src.aborted_ = false;
+                src.clear_abort();
+                src.enable_1c_ = false;
                 src.max_nodes_ = src.nodes_ + 200000;
-                src.max_ms_ = used_ms + 500.0;
-                Position ep = root;
-                std::vector<uint64_t> epath;
-                epath.reserve(static_cast<size_t>(target_len + 4));
-                std::unordered_map<uint64_t, SakuiEnumRes> memo;
-                bool trunc = false;
-                auto er = src.enumerate_sakui_or(ep, target_len, epath, cap, trunc, memo);
-                if (er.mated && !er.cands.empty()) {
-                    std::vector<SakuiCandidate> uniq;
-                    uniq.reserve(er.cands.size());
-                    for (auto& c : er.cands) {
-                        bool dup = false;
-                        for (const auto& u : uniq) {
-                            if (u.pv == c.pv) { dup = true; break; }
-                        }
-                        if (!dup) uniq.push_back(std::move(c));
-                    }
-                    std::stable_sort(uniq.begin(), uniq.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
-                        if (a.surplus_count != b.surplus_count) return a.surplus_count < b.surplus_count;
-                        return a.plies < b.plies;
-                    });
-                    if (src.aborted_) trunc = true;
-                    if (uniq.size() > cap) { uniq.resize(cap); trunc = true; }
-                    out_res.sakui_candidates = std::move(uniq);
-                    out_res.sakui_truncated = trunc;
+                src.max_ms_ = used_ms1 + 500.0;
+                src.same_to_probe_budget_ = 0;
+                src.sakui_1c_abs_max_nodes_ = 0;
+                src.sakui_1c_ceiling_active_ = false;
+                Position ep1 = root;
+                std::vector<uint64_t> epath1;
+                epath1.reserve(static_cast<size_t>(target_len + 4));
+                std::unordered_map<uint64_t, SakuiEnumRes> memo1;
+                bool trunc1 = false;
+                auto er1 = src.enumerate_sakui_or(ep1, target_len, epath1, cap, trunc1, memo1);
+                const bool aborted1 = src.aborted_;
+                if (!er1.mated || er1.cands.empty()) {
+                    if (aborted1 || trunc1) out_res.sakui_truncated = true;
+                    out_res.sakui_probe_nodes = src.sakui_probe_nodes_;
+                    src.enable_1c_ = true;
+                    return;
                 }
+
+                // Phase 2: Enrich with WP-5-1C under an independent remaining budget.
+                // Phase 1 candidates are preserved even if Phase 2 aborts.
+                double used_ms2 = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - src.t0_).count();
+                src.clear_abort();
+                src.enable_1c_ = true;
+                src.max_nodes_ = src.nodes_ + 200000;
+                src.max_ms_ = used_ms2 + 500.0;
+                src.same_to_probe_budget_ = 100000;
+                src.sakui_1c_abs_max_nodes_ = (src.max_nodes_ > NominalExclusionSolver::SAKUI_PROMO_RESERVE)
+                                                  ? (src.max_nodes_ - NominalExclusionSolver::SAKUI_PROMO_RESERVE)
+                                                  : 0ULL;
+                src.sakui_1c_ceiling_active_ = true;
+                Position ep2 = root;
+                std::vector<uint64_t> epath2;
+                epath2.reserve(static_cast<size_t>(target_len + 4));
+                std::unordered_map<uint64_t, SakuiEnumRes> memo2;
+                bool trunc2 = false;
+                auto er2 = src.enumerate_sakui_or(ep2, target_len, epath2, cap, trunc2, memo2);
+                src.sakui_1c_ceiling_active_ = false;
+                const bool aborted2 = src.aborted_;
+
+                const bool phase2_ok = er2.mated && !er2.cands.empty();
+                bool trunc = trunc1 || aborted1 || (phase2_ok ? (trunc2 || aborted2) : true);
+                out_res.sakui_candidates = merge_sakui_phase1_phase2(er1.cands, er2.cands, phase2_ok, cap, trunc);
+                out_res.sakui_truncated = trunc;
                 out_res.sakui_probe_nodes = src.sakui_probe_nodes_;
             };
 
@@ -6895,6 +7075,7 @@ private:
             const uint64_t saved_max_nodes = max_nodes_;
             const double saved_max_ms = max_ms_;
             const bool saved_aborted = aborted_;
+            const NomAbortReason saved_abort_reason = abort_reason_;
             auto t_start = std::chrono::steady_clock::now();
             bool changed = false;
             int restarts = 0;
@@ -6920,7 +7101,7 @@ private:
                     int d = rem - 2;
                     double elapsed_s = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - t0_).count();
-                    aborted_ = false;
+                    clear_abort();
                     max_nodes_ = nodes_ + step_nodes;
                     max_ms_ = elapsed_s + std::min(step_ms, rem_total);
                     Position cpos = cur;
@@ -6933,7 +7114,7 @@ private:
                 if (updated_ntt) {
                     double elapsed_s = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - t0_).count();
-                    aborted_ = false;
+                    clear_abort();
                     max_nodes_ = nodes_ + 200000;
                     max_ms_ = elapsed_s + 500.0;
                     Position ep = root;
@@ -6955,6 +7136,7 @@ private:
             max_nodes_ = saved_max_nodes;
             max_ms_ = saved_max_ms;
             aborted_ = saved_aborted;
+            abort_reason_ = saved_abort_reason;
             return changed;
         }
 
@@ -7077,6 +7259,8 @@ private:
 
         uint64_t max_nodes_;
         uint64_t sakui_probe_nodes_ = 0;
+        uint64_t sakui_promo_probe_nodes_ = 0;
+        uint64_t sakui_1c_probe_nodes_ = 0;
         double max_ms_;
         const DfPnSolver* hint_solver_ = nullptr;
         int max_surplus_ = -1; // -1: unrestricted (Phase 1), >= 0: require terminal surplus_count <= max_surplus_
@@ -7084,9 +7268,58 @@ private:
         int target_len_ = 0;
         std::chrono::steady_clock::time_point t0_;
         uint64_t nodes_ = 0;
+        static constexpr uint64_t SAKUI_PROMO_RESERVE = 60000ULL;
+        enum class NomAbortReason : uint8_t {
+            NONE = 0,
+            NODE_LIMIT,
+            TIME_LIMIT,
+            EXTERNAL_STOP,
+            OTHER
+        };
+        uint64_t same_to_probe_budget_ = 100000;
+        uint64_t sakui_1c_abs_max_nodes_ = 0;
+        bool sakui_1c_ceiling_active_ = false;
+        bool enable_1c_ = true;
         uint64_t rep_events_ = 0;
         uint64_t undecided_events_ = 0;
         bool aborted_ = false;
+        NomAbortReason abort_reason_ = NomAbortReason::NONE;
+
+        void clear_abort() {
+            aborted_ = false;
+            abort_reason_ = NomAbortReason::NONE;
+        }
+
+        void set_abort(NomAbortReason reason) {
+            if (!aborted_) {
+                aborted_ = true;
+                abort_reason_ = reason;
+            } else if (abort_reason_ == NomAbortReason::NONE || abort_reason_ == NomAbortReason::NODE_LIMIT) {
+                if (reason != NomAbortReason::NONE) abort_reason_ = reason;
+            }
+        }
+
+        NomAbortReason check_global_stop_now() {
+            if (hint_solver_) {
+                if (hint_solver_->external_stop_ &&
+                    hint_solver_->external_stop_->load(std::memory_order_relaxed)) {
+                    set_abort(NomAbortReason::EXTERNAL_STOP);
+                    return NomAbortReason::EXTERNAL_STOP;
+                }
+                if (hint_solver_->has_deadline_ &&
+                    std::chrono::steady_clock::now() >= hint_solver_->deadline_) {
+                    set_abort(NomAbortReason::TIME_LIMIT);
+                    return NomAbortReason::TIME_LIMIT;
+                }
+            }
+            auto dt = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0_).count();
+            if (dt >= max_ms_) {
+                set_abort(NomAbortReason::TIME_LIMIT);
+                return NomAbortReason::TIME_LIMIT;
+            }
+            return NomAbortReason::NONE;
+        }
         struct alignas(64) FailCluster {
             uint64_t key[4] = {0, 0, 0, 0};
             int16_t plies[4] = {0, 0, 0, 0};
@@ -7340,7 +7573,7 @@ private:
         int strip_futile_at(Position& pos, uint64_t key0, Move d, int thr, std::vector<uint64_t>& path) {
             NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
             int r = fo->check_strip_futile_dfpn(pos, key0, d, thr, path);
-            if (fo->aborted_) { aborted_ = true; return -1; }
+            if (fo->aborted_) { set_abort(fo->abort_reason_ != NomAbortReason::NONE ? fo->abort_reason_ : NomAbortReason::OTHER); return -1; }
             return (r > 0) ? 1 : 0;
         }
 
@@ -7366,7 +7599,7 @@ private:
 
             MoveList checks;
             pos.generate_checks(checks);
-            if (checks.overflowed) { aborted_ = true; return {1, 1, 0, Move::none(), true}; }  // per-child arrays are MoveList::CAP-sized
+            if (checks.overflowed) { set_abort(NomAbortReason::OTHER); return {1, 1, 0, Move::none(), true}; }  // per-child arrays are MoveList::CAP-sized
             if (checks.empty()) {
                 ntt_store(key0, 10000, INF_PN, 0, Move::none(), ST_DISPROVEN);
                 return {INF_PN, 0, 10000, Move::none(), false};
@@ -7798,7 +8031,7 @@ private:
 
             MoveList evasions;
             pos.generate_evasions(evasions);
-            if (evasions.overflowed) { aborted_ = true; return {1, 1, 0, Move::none(), true}; }  // per-child arrays are MoveList::CAP-sized
+            if (evasions.overflowed) { set_abort(NomAbortReason::OTHER); return {1, 1, 0, Move::none(), true}; }  // per-child arrays are MoveList::CAP-sized
             if (evasions.empty()) {
                 int sur_r = hand_total(pos.hand[BLACK]);
                 if (max_surplus_ >= 0 && static_cast<int>(path.size()) >= target_len_ && sur_r > max_surplus_) {
@@ -7968,7 +8201,7 @@ private:
                 }
                 if (futility_oracle_ != nullptr) {
                     bool fut = futility_oracle_->check_futile_dfpn(pos, key0, d, l0, path);
-                    if (futility_oracle_->aborted_) { aborted_ = true; path.pop_back(); return {1, 1, upl, Move::none(), true}; }
+                    if (futility_oracle_->aborted_) { set_abort(futility_oracle_->abort_reason_ != NomAbortReason::NONE ? futility_oracle_->abort_reason_ : NomAbortReason::OTHER); path.pop_back(); return {1, 1, upl, Move::none(), true}; }
                     if (fut) continue;
                 } else {
                     auto it = futile_cache_.find(FutileKey{key0, d.v});
@@ -8304,7 +8537,7 @@ private:
             for (Move d : inters) {
                 NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
                 if (fo->check_futile_dfpn(pos, key0, d, l0, path)) continue;
-                if (fo->aborted_) { aborted_ = true; path.pop_back(); return {}; }
+                if (fo->aborted_) { set_abort(fo->abort_reason_ != NomAbortReason::NONE ? fo->abort_reason_ : NomAbortReason::OTHER); path.pop_back(); return {}; }
                 pos.do_move(d);
                 uint64_t dk = nominal_key(pos);
                 if (path_contains(path, dk)) { pos.undo_move(d); path.pop_back(); return {}; }
@@ -8355,6 +8588,7 @@ private:
 
         struct SakuiEnumRes {
             bool mated = false;
+            bool path_dep = false;
             int plies = 0;
             int min_surplus = 999;
             std::vector<SakuiCandidate> cands;
@@ -8364,6 +8598,20 @@ private:
                                         size_t max_cands, bool& truncated,
                                         std::unordered_map<uint64_t, SakuiEnumRes>& memo) {
             if (check_abort()) { truncated = true; return {}; }
+            struct CeilingGuard {
+                bool& active;
+                bool entered;
+                ~CeilingGuard() { if (entered) active = false; }
+            };
+            bool entered_ceiling = false;
+            if (enable_1c_ && !sakui_1c_ceiling_active_) {
+                sakui_1c_abs_max_nodes_ = (max_nodes_ > SAKUI_PROMO_RESERVE)
+                                              ? (max_nodes_ - SAKUI_PROMO_RESERVE)
+                                              : 0ULL;
+                sakui_1c_ceiling_active_ = true;
+                entered_ceiling = true;
+            }
+            CeilingGuard ceiling_guard{sakui_1c_ceiling_active_, entered_ceiling};
             if (plies_left <= 0) return {};
             uint64_t key0 = nominal_key(pos);
             uint64_t mkey = key0 ^ (static_cast<uint64_t>(plies_left) * 0x9e3779b97f4a7c15ULL);
@@ -8419,6 +8667,8 @@ private:
                 return res;
             }
 
+            bool local_path_dep = false;
+            bool prior_sub_trunc = false;
             for (Move m : checks) {
                 pos.do_move(m);
                 if (!pos.has_any_evasion(WHITE)) {
@@ -8427,6 +8677,7 @@ private:
                 }
                 uint64_t ck = nominal_key(pos);
                 if (path_contains(path, ck)) {
+                    local_path_dep = true;
                     pos.undo_move(m);
                     continue;
                 }
@@ -8441,10 +8692,12 @@ private:
                 bool sub_trunc = false;
                 SakuiEnumRes sub = enumerate_sakui_and(pos, plies_left - 1, path, max_cands, sub_trunc, memo);
                 pos.undo_move(m);
-                if (aborted_) { path.pop_back(); return {}; }
+                if (aborted_) { truncated = true; path.pop_back(); return {}; }
+                if (sub.path_dep) local_path_dep = true;
+                if (!sub.mated && sub_trunc) prior_sub_trunc = true;
                 if (sub.mated) {
-                    bool local_trunc = sub_trunc;
-                    if (sub_trunc) truncated = true;
+                    bool local_trunc = sub_trunc || prior_sub_trunc;
+                    if (local_trunc) truncated = true;
                     SakuiEnumRes res;
                     res.mated = true;
                     res.plies = sub.plies + 1;
@@ -8454,97 +8707,207 @@ private:
                         SakuiCandidate nc;
                         nc.plies = sc.plies + 1;
                         nc.surplus_count = sc.surplus_count;
+                        nc.enum_tier = sc.enum_tier;
                         nc.pv.reserve(sc.pv.size() + 1);
                         nc.pv.push_back(m);
                         nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
                         res.cands.push_back(std::move(nc));
                     }
-                    // WP-5-1B: Independently verify promotion/non-promotion partner move at the same ply count.
+                    // Priority order: (1) primary m (done), (2) WP-5-1B promo partner, (3) WP-5-1C same-to checks.
+                    struct AltSpec { Move mv; bool is_promo; };
+                    std::vector<AltSpec> alts;
+                    Move promo_partner = Move::none();
                     if (!m.is_drop()) {
-                        Move partner = Move::none();
                         for (Move cm : checks) {
-                            if (m.is_promo_partner(cm)) { partner = cm; break; }
-                        }
-                        if (!partner.is_none()) {
-                            if (aborted_) {
-                                local_trunc = true;
-                                truncated = true;
-                            } else {
-                                pos.do_move(partner);
-                                if (pos.has_any_evasion(WHITE)) {
-                                    uint64_t pk = nominal_key(pos);
-                                    if (!path_contains(path, pk)) {
-                                        NominalOutcome pco;
-                                        PartnerProbeStatus pst = PartnerProbeStatus::DISPROVED;
-                                        if (nproof_probe(pk, static_cast<uint16_t>(sub.plies), pco)) {
-                                            pst = PartnerProbeStatus::PROVED;
-                                        } else {
-                                            const uint64_t saved_max_nodes = max_nodes_;
-                                            const bool saved_aborted = aborted_;
-                                            if (nodes_ < saved_max_nodes) {
-                                                const uint64_t before_nodes = nodes_;
-                                                max_nodes_ = std::min(saved_max_nodes, nodes_ + 20000);
-                                                NominalOutcome pno = mid_nominal_and(pos, INF_PN - 1, INF_PN - 1, sub.plies, path);
-                                                sakui_probe_nodes_ += (nodes_ - before_nodes);
-                                                const bool hit_local_cap = aborted_ && nodes_ >= max_nodes_ && nodes_ < saved_max_nodes;
-                                                if (aborted_) pst = PartnerProbeStatus::ABORTED;
-                                                else if (pno.pn == 0) pst = PartnerProbeStatus::PROVED;
-                                                else pst = PartnerProbeStatus::DISPROVED;
-                                                max_nodes_ = saved_max_nodes;
-                                                if (hit_local_cap) aborted_ = saved_aborted;
-                                            } else {
-                                                pst = PartnerProbeStatus::ABORTED;
-                                            }
-                                        }
-                                        if (pst == PartnerProbeStatus::ABORTED) {
-                                            local_trunc = true;
-                                            truncated = true;
-                                        } else if (pst == PartnerProbeStatus::PROVED) {
-                                            bool p_trunc = false;
-                                            SakuiEnumRes sub_p = enumerate_sakui_and(pos, sub.plies, path, max_cands, p_trunc, memo);
-                                            if (aborted_ || p_trunc || !sub_p.mated) {
-                                                // Global abort/deadline, truncation, or incomplete reconstruction of proven partner.
-                                                local_trunc = true;
-                                                truncated = true;
-                                            }
-                                            if (!aborted_ && sub_p.mated && sub_p.plies == sub.plies) {
-                                                if (sub_p.min_surplus < res.min_surplus) res.min_surplus = sub_p.min_surplus;
-                                                res.cands.reserve(res.cands.size() + sub_p.cands.size());
-                                                for (const auto& sc : sub_p.cands) {
-                                                    SakuiCandidate nc;
-                                                    nc.plies = sc.plies + 1;
-                                                    nc.surplus_count = sc.surplus_count;
-                                                    nc.pv.reserve(sc.pv.size() + 1);
-                                                    nc.pv.push_back(partner);
-                                                    nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
-                                                    res.cands.push_back(std::move(nc));
-                                                }
-                                                std::stable_sort(res.cands.begin(), res.cands.end(),
-                                                                 [](const SakuiCandidate& a, const SakuiCandidate& b) {
-                                                                     return a.surplus_count < b.surplus_count;
-                                                                 });
-                                                if (res.cands.size() > max_cands) {
-                                                    res.cands.resize(max_cands);
-                                                    local_trunc = true;
-                                                    truncated = true;
-                                                }
-                                            }
-                                            // Note: !aborted_ && sub_p.mated && sub_p.plies != sub.plies => 同手数不成立 (not truncated).
-                                        }
-                                        // Note: pst == DISPROVED => 不詰確定 within sub.plies (not truncated).
-                                    }
-                                }
-                                pos.undo_move(partner);
+                            if (m.is_promo_partner(cm)) {
+                                promo_partner = cm;
+                                alts.push_back({cm, true});
+                                break;
                             }
                         }
                     }
+                    if (enable_1c_) {
+                        for (Move cm : checks) {
+                            if (cm == m || cm == promo_partner) continue;
+                            if (cm.to() == m.to()) alts.push_back({cm, false});
+                        }
+                    }
+                    for (const AltSpec& as : alts) {
+                        if (!as.is_promo && res.cands.size() >= max_cands &&
+                            res.cands.back().surplus_count == 0 && res.cands.back().enum_tier == 0) {
+                            local_trunc = true;
+                            truncated = true;
+                            continue;
+                        }
+                        if (aborted_) {
+                            local_trunc = true;
+                            truncated = true;
+                            break;
+                        }
+                        pos.do_move(as.mv);
+                        if (pos.has_any_evasion(WHITE)) {
+                            uint64_t pk = nominal_key(pos);
+                            if (path_contains(path, pk)) {
+                                // WP-5-1C v4 Fix 3: Path-dependent skip cannot be cached in memo as complete,
+                                // kept distinct from budget truncation.
+                                local_path_dep = true;
+                            } else {
+                                NominalOutcome pco;
+                                PartnerProbeStatus pst = PartnerProbeStatus::ABORTED;
+                                if (nproof_probe(pk, static_cast<uint16_t>(sub.plies), pco)) {
+                                    pst = PartnerProbeStatus::PROVED;
+                                } else {
+                                    const uint64_t saved_max_nodes = max_nodes_;
+                                    const bool saved_aborted = aborted_;
+                                    const NomAbortReason saved_abort_reason = abort_reason_;
+                                    uint64_t allowed = 0;
+                                    if (as.is_promo) {
+                                        if (nodes_ < saved_max_nodes) {
+                                            allowed = std::min<uint64_t>(20000ULL, saved_max_nodes - nodes_);
+                                        }
+                                    } else {
+                                        // WP-5-1C v4 Fix 1: Apply Phase-2 absolute 1C ceiling once (never re-subtract reserve).
+                                        const uint64_t eff_1c_cap = std::min(saved_max_nodes, sakui_1c_abs_max_nodes_);
+                                        if (same_to_probe_budget_ > 0 && nodes_ < eff_1c_cap) {
+                                            allowed = std::min<uint64_t>({4000ULL, same_to_probe_budget_, eff_1c_cap - nodes_});
+                                        }
+                                    }
+                                    if (allowed > 0) {
+                                        const uint64_t before_nodes = nodes_;
+                                        max_nodes_ = nodes_ + allowed;
+                                        NominalOutcome pno = mid_nominal_and(pos, INF_PN - 1, INF_PN - 1, sub.plies, path);
+                                        const uint64_t used = nodes_ - before_nodes;
+                                        sakui_probe_nodes_ += used;
+                                        if (!as.is_promo) {
+                                            sakui_1c_probe_nodes_ += used;
+                                            if (used >= same_to_probe_budget_) same_to_probe_budget_ = 0;
+                                            else same_to_probe_budget_ -= used;
+                                        } else {
+                                            sakui_promo_probe_nodes_ += used;
+                                        }
+                                        // WP-5-1C v4 Fix 2: Recover from local cap ONLY if abort was strictly NODE_LIMIT
+                                        // and an unmasked global stop check confirms no time/external stop fired.
+                                        const bool hit_local_cap = aborted_ &&
+                                                                   abort_reason_ == NomAbortReason::NODE_LIMIT &&
+                                                                   nodes_ >= max_nodes_ &&
+                                                                   nodes_ < saved_max_nodes;
+                                        pst = classify_probe_outcome(aborted_, pno.pn, pno.dn);
+                                        max_nodes_ = saved_max_nodes;
+                                        if (hit_local_cap) {
+                                            NomAbortReason gstop = check_global_stop_now();
+                                            if (gstop == NomAbortReason::NONE) {
+                                                aborted_ = saved_aborted;
+                                                abort_reason_ = saved_abort_reason;
+                                            } else {
+                                                abort_reason_ = gstop;
+                                            }
+                                        }
+                                    } else {
+                                        pst = PartnerProbeStatus::ABORTED;
+                                    }
+                                }
+                                if (pst == PartnerProbeStatus::ABORTED) {
+                                    local_trunc = true;
+                                    truncated = true;
+                                } else if (pst == PartnerProbeStatus::PROVED) {
+                                    const uint64_t saved_max_nodes2 = max_nodes_;
+                                    const bool saved_aborted2 = aborted_;
+                                    const NomAbortReason saved_abort_reason2 = abort_reason_;
+                                    bool can_rec = true;
+                                    if (!as.is_promo) {
+                                        // WP-5-1C v4 Fix 1: Respect parent cap and Phase-2 absolute ceiling without re-subtracting reserve.
+                                        const uint64_t eff_1c_cap = std::min(saved_max_nodes2, sakui_1c_abs_max_nodes_);
+                                        if (same_to_probe_budget_ == 0 || nodes_ >= eff_1c_cap) {
+                                            can_rec = false;
+                                        } else {
+                                            uint64_t rec_allowed = std::min<uint64_t>(
+                                                same_to_probe_budget_, eff_1c_cap - nodes_);
+                                            max_nodes_ = nodes_ + rec_allowed;
+                                        }
+                                    }
+                                    if (!can_rec) {
+                                        local_trunc = true;
+                                        truncated = true;
+                                    } else {
+                                        // WP-5-1C Fix D: Subtract nodes already accounted by nested inner probes/recursions
+                                        // so each explored node is counted once and promo vs 1C budget attribution stays exact.
+                                        const uint64_t before_rec_nodes = nodes_;
+                                        const uint64_t before_rec_probe = sakui_probe_nodes_;
+                                        bool p_trunc = false;
+                                        SakuiEnumRes sub_p = enumerate_sakui_and(pos, sub.plies, path, max_cands, p_trunc, memo);
+                                        const uint64_t total_rec_nodes = nodes_ - before_rec_nodes;
+                                        const uint64_t inner_probe_nodes = sakui_probe_nodes_ - before_rec_probe;
+                                        const uint64_t net_rec_nodes = (total_rec_nodes > inner_probe_nodes)
+                                                                           ? (total_rec_nodes - inner_probe_nodes)
+                                                                           : 0ULL;
+                                        if (!as.is_promo) {
+                                            sakui_probe_nodes_ += net_rec_nodes;
+                                            sakui_1c_probe_nodes_ += net_rec_nodes;
+                                            if (net_rec_nodes >= same_to_probe_budget_) same_to_probe_budget_ = 0;
+                                            else same_to_probe_budget_ -= net_rec_nodes;
+                                        }
+                                        const bool rec_aborted = aborted_;
+                                        const bool hit_local_rec_cap = !as.is_promo &&
+                                                                       aborted_ &&
+                                                                       abort_reason_ == NomAbortReason::NODE_LIMIT &&
+                                                                       nodes_ >= max_nodes_ &&
+                                                                       nodes_ < saved_max_nodes2;
+                                        max_nodes_ = saved_max_nodes2;
+                                        if (hit_local_rec_cap) {
+                                            NomAbortReason gstop = check_global_stop_now();
+                                            if (gstop == NomAbortReason::NONE) {
+                                                aborted_ = saved_aborted2;
+                                                abort_reason_ = saved_abort_reason2;
+                                            } else {
+                                                abort_reason_ = gstop;
+                                            }
+                                        }
+                                        if (sub_p.path_dep) local_path_dep = true;
+                                        if (rec_aborted || p_trunc || (!sub_p.mated && !sub_p.path_dep)) {
+                                            local_trunc = true;
+                                            truncated = true;
+                                        }
+                                        if (!rec_aborted && sub_p.mated && sub_p.plies == sub.plies) {
+                                            if (sub_p.min_surplus < res.min_surplus) res.min_surplus = sub_p.min_surplus;
+                                            res.cands.reserve(res.cands.size() + sub_p.cands.size());
+                                            for (const auto& sc : sub_p.cands) {
+                                                SakuiCandidate nc;
+                                                nc.plies = sc.plies + 1;
+                                                nc.surplus_count = sc.surplus_count;
+                                                nc.enum_tier = as.is_promo ? sc.enum_tier : static_cast<uint8_t>(1);
+                                                nc.pv.reserve(sc.pv.size() + 1);
+                                                nc.pv.push_back(as.mv);
+                                                nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
+                                                res.cands.push_back(std::move(nc));
+                                            }
+                                            std::stable_sort(res.cands.begin(), res.cands.end(),
+                                                             [](const SakuiCandidate& a, const SakuiCandidate& b) {
+                                                                 if (a.surplus_count != b.surplus_count) return a.surplus_count < b.surplus_count;
+                                                                 return a.enum_tier < b.enum_tier;
+                                                             });
+                                            if (res.cands.size() > max_cands) {
+                                                res.cands.resize(max_cands);
+                                                local_trunc = true;
+                                                truncated = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        pos.undo_move(as.mv);
+                    }
+                    res.path_dep = local_path_dep;
                     path.pop_back();
-                    if (!aborted_ && !local_trunc && memo.size() < 65536) memo[mkey] = res;
+                    if (!aborted_ && !local_trunc && !local_path_dep && memo.size() < 65536) memo[mkey] = res;
                     return res;
                 }
             }
+            if (aborted_) truncated = true;
             path.pop_back();
-            return {};
+            SakuiEnumRes empty_res;
+            empty_res.path_dep = local_path_dep;
+            return empty_res;
         }
 
         SakuiEnumRes enumerate_sakui_and(Position& pos, int plies_left, std::vector<uint64_t>& path,
@@ -8593,15 +8956,24 @@ private:
             std::vector<DefBranch> branches;
             branches.reserve(real.size() + inters.size());
             int max_plies = -1;
+            bool local_path_dep = false;
 
             for (Move d : real) {
                 pos.do_move(d);
                 uint64_t dk = nominal_key(pos);
-                if (path_contains(path, dk)) { pos.undo_move(d); path.pop_back(); return {}; }
+                if (path_contains(path, dk)) {
+                    pos.undo_move(d); path.pop_back();
+                    SakuiEnumRes r; r.path_dep = true; return r;
+                }
                 bool child_trunc = false;
                 SakuiEnumRes sub = enumerate_sakui_or(pos, plies_left - 1, path, max_cands, child_trunc, memo);
                 pos.undo_move(d);
-                if (aborted_ || !sub.mated) { if (aborted_) truncated = true; path.pop_back(); return {}; }
+                if (sub.path_dep) local_path_dep = true;
+                if (aborted_ || !sub.mated) {
+                    if (aborted_) truncated = true;
+                    path.pop_back();
+                    SakuiEnumRes r; r.path_dep = local_path_dep; return r;
+                }
                 int cand_plies = sub.plies + 1;
                 if (cand_plies > max_plies) max_plies = cand_plies;
                 branches.push_back({d, cand_plies, sub.min_surplus, child_trunc, std::move(sub.cands)});
@@ -8618,26 +8990,35 @@ private:
             for (Move d : inters) {
                 NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
                 bool is_fut = fo->check_futile_dfpn(pos, key0, d, l0, path);
-                if (fo->aborted_) { aborted_ = true; truncated = true; path.pop_back(); return {}; }
+                if (fo->aborted_) { set_abort(fo->abort_reason_ != NomAbortReason::NONE ? fo->abort_reason_ : NomAbortReason::OTHER); truncated = true; path.pop_back(); return {}; }
                 if (is_fut) {
                     // Same-length (== l0) interposition with strictly fewer surplus pieces (e.g. surplus=NO
                     // vs real's surplus=YES) can be a genuine 変同合駒 even though its length <= l0.
                     if (l0 < 2 || best_real_min_surplus <= 0) continue;
                     pos.do_move(d);
                     uint64_t dk = nominal_key(pos);
-                    if (!path_contains(path, dk)) {
+                    if (path_contains(path, dk)) {
+                        local_path_dep = true;
+                    } else {
                         NominalOutcome co;
                         bool ok_p = nproof_probe(dk, static_cast<uint16_t>(l0 - 1), co);
                         if (!ok_p) {
                             NominalOutcome no = mid_nominal_or(pos, INF_PN - 1, INF_PN - 1, l0 - 1, path);
                             ok_p = (!aborted_ && no.pn == 0);
+                            if (!aborted_ && no.pn != 0 && no.dn != 0) {
+                                // WP-5-1C v4 Fix 3: Undecided hendo check makes branch completeness unknown.
+                                truncated = true;
+                            }
                         }
                         if (ok_p) {
                             bool child_trunc = false;
                             SakuiEnumRes sub = enumerate_sakui_or(pos, l0 - 1, path, max_cands, child_trunc, memo);
+                            if (sub.path_dep) local_path_dep = true;
                             if (!aborted_ && sub.mated && sub.plies + 1 == l0 &&
                                 sub.min_surplus < best_real_min_surplus) {
                                 branches.push_back({d, l0, sub.min_surplus, child_trunc, std::move(sub.cands)});
+                            } else if (child_trunc) {
+                                truncated = true;
                             }
                         }
                     }
@@ -8647,13 +9028,17 @@ private:
                 }
                 pos.do_move(d);
                 uint64_t dk = nominal_key(pos);
-                if (path_contains(path, dk)) { pos.undo_move(d); path.pop_back(); return {}; }
+                if (path_contains(path, dk)) {
+                    pos.undo_move(d); path.pop_back();
+                    SakuiEnumRes r; r.path_dep = true; return r;
+                }
                 bool child_trunc = false;
                 SakuiEnumRes sub = enumerate_sakui_or(pos, plies_left - 1, path, max_cands, child_trunc, memo);
                 pos.undo_move(d);
                 if (aborted_) { truncated = true; path.pop_back(); return {}; }
+                if (sub.path_dep) local_path_dep = true;
                 if (!sub.mated) {
-                    if (l0 >= plies_left) { path.pop_back(); return {}; }
+                    if (l0 >= plies_left) { path.pop_back(); SakuiEnumRes r; r.path_dep = local_path_dep; return r; }
                     deferred.push_back(d);
                     continue;
                 }
@@ -8672,7 +9057,7 @@ private:
                     const int thr = (b.plies > v) ? v : v - 2;  // ties: see extract_dfpn_pv_and
                     if (thr > l0) {
                         int f = strip_futile_at(pos, key0, b.d, thr, path);
-                        if (f < 0) { path.pop_back(); return {}; }
+                        if (f < 0) { truncated = true; path.pop_back(); return {}; }
                         if (f > 0) continue;
                     }
                     v = b.plies;
@@ -8681,7 +9066,7 @@ private:
                 }
                 for (Move d : deferred) {
                     int f = (v > l0) ? strip_futile_at(pos, key0, d, v, path) : 0;
-                    if (f <= 0) { path.pop_back(); return {}; }
+                    if (f <= 0) { if (f < 0 || aborted_) truncated = true; path.pop_back(); return {}; }
                 }
             }
             path.pop_back();
@@ -8699,13 +9084,14 @@ private:
 
             SakuiEnumRes res;
             res.mated = true;
+            res.path_dep = local_path_dep;
             res.plies = max_plies;
             res.min_surplus = tied.front().min_surplus;
             bool cap_hit = false;
             for (const auto& b : tied) {
                 if (b.trunc) truncated = true;
                 for (const auto& sc : b.cands) {
-                    if (res.cands.size() >= max_cands) {
+                    if (!enable_1c_ && res.cands.size() >= max_cands) {
                         cap_hit = true;
                         truncated = true;
                         break;
@@ -8713,6 +9099,7 @@ private:
                     SakuiCandidate nc;
                     nc.plies = sc.plies + 1;
                     nc.surplus_count = sc.surplus_count;
+                    nc.enum_tier = sc.enum_tier;
                     nc.pv.reserve(sc.pv.size() + 1);
                     nc.pv.push_back(b.d);
                     nc.pv.insert(nc.pv.end(), sc.pv.begin(), sc.pv.end());
@@ -8721,8 +9108,13 @@ private:
                 if (cap_hit) break;
             }
             std::stable_sort(res.cands.begin(), res.cands.end(), [](const SakuiCandidate& a, const SakuiCandidate& b) {
-                return a.surplus_count < b.surplus_count;
+                if (a.surplus_count != b.surplus_count) return a.surplus_count < b.surplus_count;
+                return a.enum_tier < b.enum_tier;
             });
+            if (res.cands.size() > max_cands) {
+                res.cands.resize(max_cands);
+                truncated = true;
+            }
             return res;
         }
 
@@ -8864,26 +9256,27 @@ private:
             if (hint_solver_) {
                 if (hint_solver_->external_stop_ &&
                     hint_solver_->external_stop_->load(std::memory_order_relaxed)) {
-                    aborted_ = true;
+                    set_abort(NomAbortReason::EXTERNAL_STOP);
                     return true;
                 }
                 if (hint_solver_->has_deadline_ &&
                     std::chrono::steady_clock::now() >= hint_solver_->deadline_) {
-                    aborted_ = true;
+                    set_abort(NomAbortReason::TIME_LIMIT);
                     return true;
                 }
             }
-            if (++nodes_ >= max_nodes_) {
-                aborted_ = true;
-                return true;
-            }
+            ++nodes_;
             if ((nodes_ & 2047u) == 0u) {
                 auto dt = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0_).count();
                 if (dt >= max_ms_) {
-                    aborted_ = true;
+                    set_abort(NomAbortReason::TIME_LIMIT);
                     return true;
                 }
+            }
+            if (nodes_ >= max_nodes_) {
+                set_abort(NomAbortReason::NODE_LIMIT);
+                return true;
             }
             return false;
         }
@@ -8893,13 +9286,13 @@ private:
             uint64_t remaining = (nodes_ < max_nodes_) ? (max_nodes_ - nodes_) : 0;
             uint64_t budget = std::min<uint64_t>(50000ULL, remaining);
             if (budget == 0) {
-                aborted_ = true;
+                set_abort(NomAbortReason::NODE_LIMIT);
                 return -1;
             }
             uint64_t used = 0;
             int r = is_mate_modulo_rec(pos, 0, modulo_memo_, used, budget);
             nodes_ += used;
-            if (nodes_ >= max_nodes_) aborted_ = true;
+            if (nodes_ >= max_nodes_) set_abort(NomAbortReason::NODE_LIMIT);
             return r;
         }
 
@@ -9176,7 +9569,7 @@ private:
                                  std::vector<uint64_t>& path) {
             NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
             int r = fo->check_strip_futile_excl(pos, key0, d, plies_left, thr, path);
-            if (fo->aborted_) { aborted_ = true; return -1; }
+            if (fo->aborted_) { set_abort(fo->abort_reason_ != NomAbortReason::NONE ? fo->abort_reason_ : NomAbortReason::OTHER); return -1; }
             return (r > 0) ? 1 : 0;
         }
 
@@ -9591,9 +9984,10 @@ public:
             bool trunc = false;
             size_t budget = 10000;
             uint64_t probe_budget = 0;
+            uint64_t same_to_budget = 100000;
             uint64_t probe_nodes = 0;
             std::unordered_map<uint64_t, BoundedSakuiNode> memo;
-            auto r = enumerate_sakui_bounded_rec(ep, 7, 32, trunc, budget, probe_budget, probe_nodes, memo);
+            auto r = enumerate_sakui_bounded_rec(ep, 7, 32, trunc, budget, probe_budget, same_to_budget, probe_nodes, memo);
             if (!(r.ok && !r.cands.empty() && r.cands.size() < 4 && trunc && memo.find(root_mkey) == memo.end())) {
                 detail += " [a2_probe_abort_fail]"; return false;
             }
@@ -9605,9 +9999,10 @@ public:
             bool trunc = false;
             size_t budget = b;
             uint64_t probe_budget = 100000;
+            uint64_t same_to_budget = 100000;
             uint64_t probe_nodes = 0;
             std::unordered_map<uint64_t, BoundedSakuiNode> memo;
-            auto r = enumerate_sakui_bounded_rec(ep, 7, 32, trunc, budget, probe_budget, probe_nodes, memo);
+            auto r = enumerate_sakui_bounded_rec(ep, 7, 32, trunc, budget, probe_budget, same_to_budget, probe_nodes, memo);
             if (r.ok && !r.cands.empty() && r.cands.size() < 4) {
                 if (!(trunc && memo.find(root_mkey) == memo.end())) {
                     detail += " [a1_budget_trunc_fail]"; return false;
@@ -9617,19 +10012,595 @@ public:
             }
         }
         if (!hit_a1) { detail += " [a1_not_reproduced]"; return false; }
-        // Full enumeration: succeeds with 4 cands, !trunc, probe_nodes > 0, main stats_.nodes untouched
+        // Full enumeration: succeeds with >=4 cands, !trunc, probe_nodes > 0, main stats_.nodes untouched
         {
             Position ep = p;
             bool trunc = false;
             size_t budget = 10000;
             uint64_t probe_budget = 100000;
+            uint64_t same_to_budget = 100000;
             uint64_t probe_nodes = 0;
             std::unordered_map<uint64_t, BoundedSakuiNode> memo;
-            auto r = enumerate_sakui_bounded_rec(ep, 7, 32, trunc, budget, probe_budget, probe_nodes, memo);
-            if (!(r.ok && r.cands.size() == 4 && !trunc && memo.find(root_mkey) != memo.end() &&
+            auto r = enumerate_sakui_bounded_rec(ep, 7, 32, trunc, budget, probe_budget, same_to_budget, probe_nodes, memo);
+            if (!(r.ok && r.cands.size() >= 4 && !trunc && memo.find(root_mkey) != memo.end() &&
                   stats_.nodes == nodes_before)) {
                 detail += " [a_full_fail]"; return false;
             }
+        }
+        return true;
+    }
+
+    // WP-5-1C: verify 1C budget exhaustion never starves 1B promo partner & forbids memo caching
+    bool test_wp5_1c_budget_protect(std::string& detail) {
+        Position p;
+        if (!p.parse_sfen("3lkl3/3gpp3/3GS4/9/9/9/9/9/9 b G 1")) { detail = " [sfen]"; return false; }
+        Config cfg;
+        cfg.max_nodes = 200000; cfg.find_shortest = true; cfg.verify_proof = true;
+        cfg.find_nominal = false; cfg.sakui_mode = false;
+        auto sr = solve(p, cfg);
+        if (!(sr.verdict == Verdict::MATE && sr.verified && sr.verified_max_plies == 7)) {
+            detail = " [solve_fail]"; return false;
+        }
+        Position ep = p;
+        bool trunc = false;
+        size_t budget = 10000;
+        uint64_t probe_budget = 100000;
+        uint64_t same_to_budget = 0; // 1C budget exhausted; 1B must still find both 5c6b+ and 5c6b
+        uint64_t probe_nodes = 0;
+        std::unordered_map<uint64_t, BoundedSakuiNode> memo;
+        auto r = enumerate_sakui_bounded_rec(ep, 7, 32, trunc, budget, probe_budget, same_to_budget, probe_nodes, memo);
+        bool has_promo = false, has_nonpromo = false;
+        for (const auto& c : r.cands) {
+            if (!c.pv.empty()) {
+                std::string u = c.pv[0].to_usi();
+                if (u == "5c6b+") has_promo = true;
+                if (u == "5c6b") has_nonpromo = true;
+            }
+        }
+        if (!(r.ok && has_promo && has_nonpromo)) {
+            detail = " [1b_starved]"; return false;
+        }
+        // Verify strict 3-way probe classification (Requirement 3)
+        if (classify_probe_outcome(false, 0, INF_PN) != PartnerProbeStatus::PROVED ||
+            classify_probe_outcome(false, INF_PN, 0) != PartnerProbeStatus::DISPROVED ||
+            classify_probe_outcome(false, 5, 7) != PartnerProbeStatus::ABORTED ||
+            classify_probe_outcome(true, 0, INF_PN) != PartnerProbeStatus::ABORTED) {
+            detail = " [classify_fail]"; return false;
+        }
+        return true;
+    }
+
+    // WP-5-1C Fix A/B counterexample test (bounded): budget exhaustion failing a child MUST
+    // propagate truncated=true & budget_exhausted=true, and 1C recursive budget exhaustion MUST
+    // preserve primary candidates without starving primary budget.
+    bool test_wp5_1c_bounded_fail_budget_trunc(std::string& detail) {
+        // Sub-case A1: budget exhaustion causing !r.ok in OR/AND recursion propagates truncated=true
+        {
+            Position p;
+            if (!p.parse_sfen("3lkl3/3gpp3/3GS4/9/9/9/9/9/9 b G 1")) { detail = " [sfen1]"; return false; }
+            Config cfg;
+            cfg.max_nodes = 200000; cfg.find_shortest = true; cfg.verify_proof = true;
+            cfg.find_nominal = false; cfg.sakui_mode = false;
+            auto sr = solve(p, cfg);
+            if (!(sr.verdict == Verdict::MATE && sr.verified && sr.verified_max_plies == 7)) {
+                detail = " [solve1]"; return false;
+            }
+            bool hit_fail_exhaust = false;
+            for (size_t b = 1; b <= 25; ++b) {
+                Position ep = p;
+                bool trunc = false;
+                size_t budget = b;
+                uint64_t pb = 100000, stb = 100000, pnodes = 0;
+                size_t strec = 10000;
+                std::unordered_map<uint64_t, BoundedSakuiNode> memo;
+                auto r = enumerate_sakui_bounded_rec(ep, 7, 32, trunc, budget, pb, stb, pnodes, memo, &strec, true);
+                if (!r.ok && budget == 0) {
+                    if (!(trunc && r.budget_exhausted)) {
+                        detail = " [fail_trunc_lost]"; return false;
+                    }
+                    hit_fail_exhaust = true;
+                    break;
+                }
+            }
+            if (!hit_fail_exhaust) { detail = " [a1_not_hit]"; return false; }
+        }
+        // Sub-case A2: 1C independent recursive budget=0 preserves primary candidates & marks truncated
+        {
+            Position p;
+            if (!p.parse_sfen("2l1k1l2/2pg1pp2/4S4/1B7/9/9/9/9/9 b - 1")) { detail = " [sfen2]"; return false; }
+            Config cfg;
+            cfg.max_nodes = 200000; cfg.find_shortest = true; cfg.verify_proof = true;
+            cfg.find_nominal = false; cfg.sakui_mode = false;
+            auto sr = solve(p, cfg);
+            if (!(sr.verdict == Verdict::MATE && sr.verified && sr.verified_max_plies == 3)) {
+                detail = " [solve2]"; return false;
+            }
+            Position ep = p;
+            bool trunc = false;
+            size_t budget = 10000;
+            uint64_t pb = 100000, stb = 100000, pnodes = 0;
+            size_t strec = 0; // 1C recursive budget exhausted
+            std::unordered_map<uint64_t, BoundedSakuiNode> memo;
+            auto r = enumerate_sakui_bounded_rec(ep, 3, 32, trunc, budget, pb, stb, pnodes, memo, &strec, true);
+            bool has_primary = false;
+            for (const auto& c : r.cands) {
+                if (!c.pv.empty() && c.pv[0].to_usi() == "5c6b+") has_primary = true;
+            }
+            if (!(r.ok && has_primary && trunc && budget > 0)) {
+                detail = " [a2_primary_lost]"; return false;
+            }
+        }
+        return true;
+    }
+
+    // WP-5-1C Fix A/B counterexample test (nominal): post-PROVED 1C recursive enumeration respects
+    // independent 1C budget without aborting primary, and OR-node abort propagates truncated=true.
+    bool test_wp5_1c_nominal_rec_budget_prot(std::string& detail) {
+        Position p;
+        if (!p.parse_sfen("2l1k1l2/2pg1pp2/4S4/1B7/9/9/9/9/9 b - 1")) { detail = " [sfen]"; return false; }
+        NominalExclusionSolver s1(200000, 5000.0, this, -1, nullptr, 3);
+        std::vector<uint64_t> path;
+        path.reserve(8);
+        auto no = s1.mid_nominal_or(p, INF_PN - 1, INF_PN - 1, 3, path);
+        if (s1.aborted_ || no.pn != 0) { detail = " [prove_fail]"; return false; }
+        // Warm up so 1C alternatives (8d6b+, 8d6b) are PROVED in nproof_
+        {
+            Position ep = p;
+            std::vector<uint64_t> epath;
+            std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> memo;
+            bool trunc = false;
+            s1.aborted_ = false;
+            s1.enable_1c_ = true;
+            s1.same_to_probe_budget_ = 100000;
+            s1.max_nodes_ = s1.nodes_ + 200000;
+            auto er = s1.enumerate_sakui_or(ep, 3, epath, 32, trunc, memo);
+            if (!(er.mated && er.cands.size() >= 3 && !trunc)) {
+                detail = " [warmup_fail]"; return false;
+            }
+        }
+        // Sub-case N1: 1C alternatives are PROVED in nproof_, but same_to_probe_budget_ == 0 blocks
+        // post-PROVED recursive enumerate_sakui_and -> primary preserved, trunc=true, !aborted_
+        {
+            Position ep = p;
+            std::vector<uint64_t> epath;
+            std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> memo;
+            bool trunc = false;
+            s1.aborted_ = false;
+            s1.enable_1c_ = true;
+            s1.same_to_probe_budget_ = 0;
+            s1.max_nodes_ = s1.nodes_ + 200000;
+            const uint64_t root_mkey = s1.nominal_key(p) ^ (static_cast<uint64_t>(3) * 0x9e3779b97f4a7c15ULL);
+            auto er = s1.enumerate_sakui_or(ep, 3, epath, 32, trunc, memo);
+            bool has_primary = false;
+            for (const auto& c : er.cands) {
+                if (!c.pv.empty() && c.pv[0].to_usi() == "5c6b+") has_primary = true;
+            }
+            if (!(er.mated && has_primary && trunc && !s1.aborted_ && memo.find(root_mkey) == memo.end())) {
+                detail = " [n1_rec_prot_fail]"; return false;
+            }
+        }
+        // Sub-case N2: OR-node abort returning !mated MUST propagate truncated=true
+        {
+            Position ep = p;
+            std::vector<uint64_t> epath;
+            std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> memo;
+            bool trunc = false;
+            s1.aborted_ = false;
+            s1.enable_1c_ = true;
+            s1.same_to_probe_budget_ = 100000;
+            s1.max_nodes_ = s1.nodes_; // immediate node-limit abort
+            auto er = s1.enumerate_sakui_or(ep, 3, epath, 32, trunc, memo);
+            if (!(!er.mated && trunc && s1.aborted_)) {
+                detail = " [n2_abort_trunc_fail]"; return false;
+            }
+        }
+        return true;
+    }
+
+    // WP-5-1C Fix C counterexample test: Phase 1 mixed-surplus protection on merge helper, bounded, and nominal
+    bool test_wp5_1c_phase1_surplus_protect(std::string& detail) {
+        // Sub-case C1: Direct merge_sakui_phase1_phase2 counterexample
+        // Phase 1: A(surplus=0), B(surplus=1); Phase 2: A(surplus=0), C(surplus=0)
+        {
+            Move mA = Move::make_drop(GOLD, static_cast<Square>(10));
+            Move mB = Move::make_drop(GOLD, static_cast<Square>(11));
+            Move mC = Move::make_drop(GOLD, static_cast<Square>(12));
+            std::vector<SakuiCandidate> p1 = {{{mA}, 1, 0, 0}, {{mB}, 1, 1, 0}};
+            std::vector<SakuiCandidate> p2 = {{{mA}, 1, 0, 0}, {{mC}, 1, 0, 1}};
+            bool trunc = false;
+            auto out2 = merge_sakui_phase1_phase2(p1, p2, true, 2, trunc);
+            if (!(out2.size() == 2 && trunc && out2[0].pv[0] == mA && out2[1].pv[0] == mB)) {
+                detail = " [c1_cap2_fail]"; return false;
+            }
+            std::vector<SakuiCandidate> p1b = {{{mA}, 1, 0, 0}, {{mB}, 1, 1, 0}};
+            std::vector<SakuiCandidate> p2b = {{{mA}, 1, 0, 0}, {{mC}, 1, 0, 1}};
+            bool trunc3 = false;
+            auto out3 = merge_sakui_phase1_phase2(p1b, p2b, true, 3, trunc3);
+            if (!(out3.size() == 3 && !trunc3 && out3[0].pv[0] == mA && out3[1].pv[0] == mC && out3[2].pv[0] == mB)) {
+                detail = " [c1_cap3_fail]"; return false;
+            }
+        }
+        // Real-board mixed-surplus position (3-ply): Phase 1 has 4 cands (1x surplus=1, 3x surplus=2),
+        // Phase 2 adds 2x surplus=1 1C alternatives (5c6b+ / 5c6b).
+        Position p;
+        if (!p.parse_sfen("3lkl3/3g1p3/3GSG3/9/9/9/9/9/9 b G 1")) { detail = " [sfen]"; return false; }
+        // Sub-case C2: Bounded path with cap == Phase 1 count (4)
+        {
+            Config cfg;
+            cfg.max_nodes = 200000;
+            cfg.num_threads = 1;
+            cfg.find_shortest = true;
+            auto sr = solve(p, cfg);
+            if (!(sr.verdict == Verdict::MATE && sr.pv.size() == 3)) { detail = " [c2_solve_fail]"; return false; }
+            size_t b1 = 50000, zrec = 0;
+            uint64_t pb1 = 100000, zprobe = 0, used1 = 0;
+            std::unordered_map<uint64_t, BoundedSakuiNode> memo1;
+            bool tr1 = false;
+            Position p1 = p;
+            auto r1 = enumerate_sakui_bounded_rec(p1, 3, 32, tr1, b1, pb1, zprobe, used1, memo1, &zrec, /*enable_1c=*/false);
+            if (!(r1.ok && r1.cands.size() == 4)) { detail = " [c2_p1_cnt]"; return false; }
+            bool has_s1 = false, has_s2 = false;
+            for (const auto& c : r1.cands) {
+                if (c.surplus_count == 1) has_s1 = true;
+                if (c.surplus_count == 2) has_s2 = true;
+            }
+            if (!(has_s1 && has_s2)) { detail = " [c2_not_mixed]"; return false; }
+            bool btrunc = false;
+            uint64_t bpnodes = 0;
+            Position pb = p;
+            auto bout = enumerate_sakui_from_bounded_tt(pb, 3, /*max_cands=*/4, btrunc, &bpnodes);
+            if (!(bout.size() == 4 && btrunc)) { detail = " [c2_bnd_trunc_fail]"; return false; }
+            for (const auto& c1 : r1.cands) {
+                bool found = false;
+                for (const auto& bo : bout) if (bo.pv == c1.pv) { found = true; break; }
+                if (!found) { detail = " [c2_bnd_evicted_p1]"; return false; }
+            }
+        }
+        // Sub-case C3: Nominal path with sakui_max_pvs == 4
+        {
+            Config cfg;
+            cfg.max_nodes = 200000;
+            cfg.num_threads = 1;
+            cfg.find_shortest = true;
+            cfg.sakui_mode = true;
+            cfg.sakui_max_pvs = 4;
+            auto nres = solve(p, cfg);
+            if (!(nres.verdict == Verdict::MATE && nres.sakui_source == "nominal" &&
+                  nres.sakui_candidates.size() == 4 && nres.sakui_truncated)) {
+                detail = " [c3_nom_trunc_fail]"; return false;
+            }
+            int cnt_s1 = 0, cnt_s2 = 0;
+            for (const auto& c : nres.sakui_candidates) {
+                if (c.enum_tier != 0) { detail = " [c3_nom_evicted_p1_for_1c]"; return false; }
+                if (c.surplus_count == 1) cnt_s1++;
+                if (c.surplus_count == 2) cnt_s2++;
+            }
+            if (!(cnt_s1 == 1 && cnt_s2 == 3)) { detail = " [c3_nom_surplus_mix_fail]"; return false; }
+        }
+        return true;
+    }
+
+    // WP-5-1C Fix D counterexample test: nested nominal probes never double-count probe_nodes
+    // or same_to_probe_budget_, and distinguish promo vs 1C budget attribution.
+    bool test_wp5_1c_nested_probe_accounting(std::string& detail) {
+        Position p;
+        if (!p.parse_sfen("3lkl3/3gpp3/3GS4/3G5/9/9/9/9/9 b G 1")) { detail = " [sfen]"; return false; }
+        NominalExclusionSolver s1(200000, 5000.0, this, -1, nullptr, 7);
+        std::vector<uint64_t> path;
+        path.reserve(16);
+        auto no = s1.mid_nominal_or(p, INF_PN - 1, INF_PN - 1, 7, path);
+        if (s1.aborted_ || no.pn != 0) { detail = " [nom_prove_fail]"; return false; }
+        Position ep = p;
+        std::vector<uint64_t> epath;
+        std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> memo;
+        bool trunc = false;
+        s1.aborted_ = false;
+        s1.enable_1c_ = true;
+        const uint64_t init_1c_budget = 100000;
+        s1.same_to_probe_budget_ = init_1c_budget;
+        s1.max_nodes_ = s1.nodes_ + 200000;
+        const uint64_t nodes_before = s1.nodes_;
+        auto er = s1.enumerate_sakui_or(ep, 7, epath, 32, trunc, memo);
+        const uint64_t total_enum_nodes = s1.nodes_ - nodes_before;
+        if (!(er.mated && er.cands.size() >= 5 && !trunc)) {
+            detail = " [nested_enum_fail]"; return false;
+        }
+        if (!(s1.sakui_probe_nodes_ > 0 && s1.sakui_promo_probe_nodes_ > 0 && s1.sakui_1c_probe_nodes_ > 0)) {
+            detail = " [nested_both_tiers_not_hit]"; return false;
+        }
+        if (s1.sakui_probe_nodes_ > total_enum_nodes) {
+            detail = " [double_count_probe_gt_total]"; return false;
+        }
+        if (s1.sakui_probe_nodes_ != s1.sakui_promo_probe_nodes_ + s1.sakui_1c_probe_nodes_) {
+            detail = " [partition_mismatch]"; return false;
+        }
+        if ((init_1c_budget - s1.same_to_probe_budget_) != s1.sakui_1c_probe_nodes_) {
+            detail = " [budget_attribution_mismatch]"; return false;
+        }
+        // Verify main search stats_.nodes is unaffected by sakui_mode
+        DfPnSolver sv_off(1u << 14), sv_on(1u << 14);
+        Config cfg_off;
+        cfg_off.max_nodes = 200000;
+        cfg_off.num_threads = 1;
+        cfg_off.find_shortest = true;
+        cfg_off.sakui_mode = false;
+        Config cfg_on = cfg_off;
+        cfg_on.sakui_mode = true;
+        cfg_on.sakui_max_pvs = 32;
+        auto r_off = sv_off.solve(p, cfg_off);
+        auto r_on  = sv_on.solve(p, cfg_on);
+        if (!(r_off.verdict == Verdict::MATE && r_on.verdict == Verdict::MATE &&
+              r_off.stats.nodes == r_on.stats.nodes)) {
+            detail = " [main_nodes_changed]"; return false;
+        }
+        return true;
+    }
+
+    // WP-5-1C v4 Fix 1 counterexample test: nested 1C with same_to_probe_budget_ <= 60000
+    // must not be over-restricted by double reserve deduction, must not double-count, and must not overrun.
+    bool test_wp5_1c_v4_nested_reserve(std::string& detail) {
+        // Case A: Synthetic 5-ply mate with nested 1C at ply 1 and ply 3 (Auditor B counterexample):
+        // init_1c_budget=50000 (<= 60000 PROMO_RESERVE) must yield all 21 candidates with trunc=NO,
+        // matching init_1c_budget=100000, with exact probe accounting.
+        Position p5;
+        if (!p5.parse_sfen("1l2k1l2/1ppppgp2/6S2/2B1NN3/9/9/9/9/9 b - 1")) { detail = " [sfen5]"; return false; }
+        auto run_5ply = [&](uint64_t init_b, size_t& out_cnt, bool& out_trunc, std::string& err) -> bool {
+            NominalExclusionSolver s(200000, 5000.0, this, -1, nullptr, 5);
+            std::vector<uint64_t> path;
+            auto no = s.mid_nominal_or(p5, INF_PN - 1, INF_PN - 1, 5, path);
+            if (s.aborted_ || no.pn != 0) { err = " [nom5_prove_fail]"; return false; }
+            Position ep = p5;
+            std::vector<uint64_t> epath;
+            std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> memo;
+            bool trunc = false;
+            s.clear_abort();
+            s.enable_1c_ = true;
+            s.sakui_probe_nodes_ = 0;
+            s.sakui_promo_probe_nodes_ = 0;
+            s.sakui_1c_probe_nodes_ = 0;
+            s.same_to_probe_budget_ = init_b;
+            s.max_nodes_ = s.nodes_ + 200000;
+            const uint64_t nb = s.nodes_;
+            auto er = s.enumerate_sakui_or(ep, 5, epath, 32, trunc, memo);
+            const uint64_t total = s.nodes_ - nb;
+            out_cnt = er.cands.size();
+            out_trunc = trunc;
+            if (!er.mated) { err = " [nom5_not_mated]"; return false; }
+            if (s.sakui_probe_nodes_ > total ||
+                s.sakui_probe_nodes_ != s.sakui_promo_probe_nodes_ + s.sakui_1c_probe_nodes_ ||
+                (init_b - s.same_to_probe_budget_) != s.sakui_1c_probe_nodes_) {
+                err = " [nom5_accounting]"; return false;
+            }
+            return true;
+        };
+        size_t cnt100 = 0, cnt50 = 0;
+        bool tr100 = true, tr50 = true;
+        if (!run_5ply(100000, cnt100, tr100, detail)) return false;
+        if (!run_5ply(50000,  cnt50,  tr50,  detail)) return false;
+        if (!(cnt100 == 21 && !tr100 && cnt50 == 21 && !tr50)) {
+            detail = " [double_rsv_c100=" + std::to_string(cnt100) + "_c50=" + std::to_string(cnt50) +
+                     "_tr50=" + std::to_string(tr50 ? 1 : 0) + "]";
+            return false;
+        }
+
+        // Case B: Tight 1C budget = 20 -> must not overrun budget and must propagate truncation.
+        Position p7;
+        if (!p7.parse_sfen("3lkl3/3gpp3/3GS4/3G5/9/9/9/9/9 b G 1")) { detail = " [sfen7]"; return false; }
+        NominalExclusionSolver s2(200000, 5000.0, this, -1, nullptr, 7);
+        std::vector<uint64_t> path2;
+        auto no2 = s2.mid_nominal_or(p7, INF_PN - 1, INF_PN - 1, 7, path2);
+        if (s2.aborted_ || no2.pn != 0) { detail = " [nom_prove2_fail]"; return false; }
+        Position ep2 = p7;
+        std::vector<uint64_t> epath2;
+        std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> memo2;
+        bool trunc2 = false;
+        s2.clear_abort();
+        s2.enable_1c_ = true;
+        const uint64_t tight_b = 20;
+        s2.same_to_probe_budget_ = tight_b;
+        s2.max_nodes_ = s2.nodes_ + 200000;
+        auto er2 = s2.enumerate_sakui_or(ep2, 7, epath2, 32, trunc2, memo2);
+        if (!(er2.mated && !er2.cands.empty() && s2.sakui_1c_probe_nodes_ <= tight_b &&
+              s2.same_to_probe_budget_ == 0 && trunc2)) {
+            detail = " [tight_budget_overrun_1c=" + std::to_string(s2.sakui_1c_probe_nodes_) + "]";
+            return false;
+        }
+        return true;
+    }
+
+    // WP-5-1C v4 Fix 2 counterexample test: local node cap recovery must NOT clear TIME_LIMIT, deadline, or EXTERNAL_STOP,
+    // including when the local probe cap aligns with a 2048-node boundary along the actual enumerate_sakui_or probe path.
+    bool test_wp5_1c_v4_abort_reason(std::string& detail) {
+        Position p;
+        if (!p.parse_sfen("3lkl3/3gpp3/3GS4/3G5/9/9/9/9/9 b G 1")) { detail = " [sfen]"; return false; }
+
+        // Case A: max_ms_ = 0.0 (already expired) combined with 2048-aligned local 1C probe cap (5 nodes -> hits 4096)
+        NominalExclusionSolver s1(200000, 5000.0, this, -1, nullptr, 7);
+        std::vector<uint64_t> path1;
+        auto no1 = s1.mid_nominal_or(p, INF_PN - 1, INF_PN - 1, 7, path1);
+        if (s1.aborted_ || no1.pn != 0) { detail = " [nom_prove1_fail]"; return false; }
+        const uint64_t aligned_k = ((s1.nodes_ / 2048u) + 2u) * 2048u;
+        s1.nodes_ = aligned_k - 5u;
+        Position ep1 = p;
+        std::vector<uint64_t> epath1;
+        std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> memo1;
+        bool trunc1 = false;
+        s1.clear_abort();
+        s1.enable_1c_ = true;
+        s1.same_to_probe_budget_ = 5;
+        s1.max_nodes_ = s1.nodes_ + 200000;
+        s1.max_ms_ = 0.0;  // already expired!
+        s1.enumerate_sakui_or(ep1, 7, epath1, 32, trunc1, memo1);
+        if (!(s1.aborted_ && s1.abort_reason_ == NominalExclusionSolver::NomAbortReason::TIME_LIMIT && trunc1)) {
+            detail = " [time_limit_2048_lost_aborted=" + std::to_string(s1.aborted_ ? 1 : 0) +
+                     "_reason=" + std::to_string(static_cast<int>(s1.abort_reason_)) + "]";
+            return false;
+        }
+
+        // Case B: external_stop_ set -> must abort with EXTERNAL_STOP and never clear
+        NominalExclusionSolver s2(200000, 5000.0, this, -1, nullptr, 7);
+        std::vector<uint64_t> path2;
+        auto no2 = s2.mid_nominal_or(p, INF_PN - 1, INF_PN - 1, 7, path2);
+        if (s2.aborted_ || no2.pn != 0) { detail = " [nom_prove2_fail]"; return false; }
+        std::atomic<bool> stop_flag{true};
+        std::atomic<bool>* saved_ext = external_stop_;
+        external_stop_ = &stop_flag;
+        Position ep2 = p;
+        std::vector<uint64_t> epath2;
+        std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> memo2;
+        bool trunc2 = false;
+        s2.clear_abort();
+        s2.enable_1c_ = true;
+        s2.same_to_probe_budget_ = 50000;
+        s2.max_nodes_ = s2.nodes_ + 200000;
+        s2.enumerate_sakui_or(ep2, 7, epath2, 32, trunc2, memo2);
+        external_stop_ = saved_ext;
+        if (!(s2.aborted_ && s2.abort_reason_ == NominalExclusionSolver::NomAbortReason::EXTERNAL_STOP && trunc2)) {
+            detail = " [ext_stop_lost]"; return false;
+        }
+
+        // Case C: host deadline_ expired -> must abort with TIME_LIMIT and never clear
+        NominalExclusionSolver s3(200000, 5000.0, this, -1, nullptr, 7);
+        std::vector<uint64_t> path3;
+        auto no3 = s3.mid_nominal_or(p, INF_PN - 1, INF_PN - 1, 7, path3);
+        if (s3.aborted_ || no3.pn != 0) { detail = " [nom_prove3_fail]"; return false; }
+        const bool saved_has_dl = has_deadline_;
+        const auto saved_dl = deadline_;
+        has_deadline_ = true;
+        deadline_ = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        Position ep3 = p;
+        std::vector<uint64_t> epath3;
+        std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> memo3;
+        bool trunc3 = false;
+        s3.clear_abort();
+        s3.enable_1c_ = true;
+        s3.same_to_probe_budget_ = 5;
+        s3.max_nodes_ = s3.nodes_ + 200000;
+        s3.enumerate_sakui_or(ep3, 7, epath3, 32, trunc3, memo3);
+        has_deadline_ = saved_has_dl;
+        deadline_ = saved_dl;
+        if (!(s3.aborted_ && s3.abort_reason_ == NominalExclusionSolver::NomAbortReason::TIME_LIMIT && trunc3)) {
+            detail = " [deadline_lost]"; return false;
+        }
+        return true;
+    }
+
+    // WP-5-1C v4 Fix 3 counterexample test: path_contains skip marks path_dep=true (distinct from budget truncated)
+    // and MUST NOT pollute shared memo, so a subsequent clean-path call matches a fresh memo exactly.
+    bool test_wp5_1c_v4_path_memo_soundness(std::string& detail) {
+        Position p;
+        if (!p.parse_sfen("2l1k1l2/2pg1pp2/4S4/1B7/9/9/9/9/9 b - 1")) { detail = " [sfen]"; return false; }
+        NominalExclusionSolver s1(200000, 5000.0, this, -1, nullptr, 3);
+        std::vector<uint64_t> path;
+        auto no = s1.mid_nominal_or(p, INF_PN - 1, INF_PN - 1, 3, path);
+        if (s1.aborted_ || no.pn != 0) { detail = " [nom_prove_fail]"; return false; }
+
+        MoveList checks;
+        p.generate_checks(checks);
+        uint64_t pk_8d6bp = 0;
+        for (Move cm : checks) {
+            if (cm.to_usi() == "8d6b+") {
+                Position tmp = p;
+                tmp.do_move(cm);
+                pk_8d6bp = s1.nominal_key(tmp);
+                break;
+            }
+        }
+        if (pk_8d6bp == 0) { detail = " [alt_move_not_found]"; return false; }
+
+        const uint64_t root_mkey = s1.nominal_key(p) ^ (static_cast<uint64_t>(3) * 0x9e3779b97f4a7c15ULL);
+        std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> shared_memo;
+
+        // Path 1: ancestor path contains pk(8d6b+) -> path_dep=true, trunc=NO (no budget hit), NOT cached in shared_memo!
+        Position ep1 = p;
+        std::vector<uint64_t> path1 = {pk_8d6bp};
+        bool trunc1 = false;
+        s1.clear_abort();
+        s1.enable_1c_ = true;
+        s1.same_to_probe_budget_ = 100000;
+        s1.max_nodes_ = s1.nodes_ + 200000;
+        auto er1 = s1.enumerate_sakui_or(ep1, 3, path1, 32, trunc1, shared_memo);
+        if (!(er1.mated && er1.cands.size() == 7 && er1.path_dep && !trunc1 &&
+              shared_memo.find(root_mkey) == shared_memo.end())) {
+            detail = " [path1_bad_cnt=" + std::to_string(er1.cands.size()) +
+                     "_pdep=" + std::to_string(er1.path_dep ? 1 : 0) +
+                     "_tr=" + std::to_string(trunc1 ? 1 : 0) +
+                     "_cached=" + std::to_string(shared_memo.find(root_mkey) != shared_memo.end() ? 1 : 0) + "]";
+            return false;
+        }
+
+        // Path 2: clean ancestor path on the SAME shared_memo -> must find all 12 cands, trunc=NO, and cache cleanly!
+        Position ep2 = p;
+        std::vector<uint64_t> path2;
+        bool trunc2 = false;
+        s1.clear_abort();
+        s1.same_to_probe_budget_ = 100000;
+        s1.max_nodes_ = s1.nodes_ + 200000;
+        auto er2 = s1.enumerate_sakui_or(ep2, 3, path2, 32, trunc2, shared_memo);
+
+        // Path 3: clean ancestor path with a fresh memo -> must match Path 2 identically!
+        Position ep3 = p;
+        std::vector<uint64_t> path3;
+        std::unordered_map<uint64_t, NominalExclusionSolver::SakuiEnumRes> clean_memo;
+        bool trunc3 = false;
+        s1.clear_abort();
+        s1.same_to_probe_budget_ = 100000;
+        s1.max_nodes_ = s1.nodes_ + 200000;
+        auto er3 = s1.enumerate_sakui_or(ep3, 3, path3, 32, trunc3, clean_memo);
+
+        auto to_usi_set = [](const std::vector<SakuiCandidate>& cs) {
+            std::vector<std::string> v;
+            v.reserve(cs.size());
+            for (const auto& c : cs) {
+                std::string s;
+                for (size_t i = 0; i < c.pv.size(); ++i) {
+                    if (i) s += ' ';
+                    s += c.pv[i].to_usi();
+                }
+                v.push_back(std::move(s));
+            }
+            std::sort(v.begin(), v.end());
+            return v;
+        };
+        if (!(er2.mated && !er2.path_dep && !trunc2 && er2.cands.size() == 12 &&
+              er3.mated && !er3.path_dep && !trunc3 && er3.cands.size() == 12 &&
+              to_usi_set(er2.cands) == to_usi_set(er3.cands) &&
+              shared_memo.find(root_mkey) != shared_memo.end())) {
+            detail = " [path2_vs_clean_mismatch_p2=" + std::to_string(er2.cands.size()) +
+                     "_p3=" + std::to_string(er3.cands.size()) + "]";
+            return false;
+        }
+        return true;
+    }
+
+    // WP-5-1C v4 Check 4 regression test: --sakui-mode ON/OFF produces identical mate proof certificates
+    // even when bounded sakui enumeration probes btt_/bproof_.
+    bool test_wp5_1c_v4_proof_cert_isolation(std::string& detail) {
+        Position p;
+        if (!p.parse_sfen("3lkl3/3gpp3/3GS4/3G5/9/9/9/9/9 b G 1")) { detail = " [sfen]"; return false; }
+        DfPnSolver sv_off(1u << 14), sv_on(1u << 14);
+        Config cfg_off;
+        cfg_off.max_nodes = 200000;
+        cfg_off.num_threads = 1;
+        cfg_off.find_shortest = true;
+        cfg_off.find_nominal = true;
+        cfg_off.nominal_max_nodes = 1;  // force nominal budget exhaustion -> bounded sakui path (probe_bounded_partner)
+        cfg_off.generate_proof_cert = true;
+        cfg_off.sakui_mode = false;
+        Config cfg_on = cfg_off;
+        cfg_on.sakui_mode = true;
+        cfg_on.sakui_max_pvs = 32;
+        auto r_off = sv_off.solve(p, cfg_off);
+        auto r_on  = sv_on.solve(p, cfg_on);
+        if (!(r_off.verdict == Verdict::MATE && r_on.verdict == Verdict::MATE &&
+              r_off.proof_status == proof::VerificationStatus::VALID &&
+              r_on.proof_status == proof::VerificationStatus::VALID &&
+              r_on.sakui_source == "bounded" &&
+              r_off.proof_dag_nodes == r_on.proof_dag_nodes &&
+              r_off.proof_dag_edges == r_on.proof_dag_edges &&
+              r_off.proof_cert_json == r_on.proof_cert_json)) {
+            detail = " [cert_mismatch_src=" + r_on.sakui_source + "]";
+            return false;
         }
         return true;
     }
@@ -10768,7 +11739,7 @@ inline int run_self_test(bool verbose_stats = false) {
                 }
                 if (!(r.verdict == Verdict::MATE && r.verified && r.verified_max_plies == 3 &&
                       !r.sakui_truncated && any_promo && !any_unpromo &&
-                      r.sakui_candidates.size() == 3)) {
+                      r.sakui_candidates.size() >= 3)) {
                     ok = false; detail += force_bounded ? " [bnd_reject_fail]" : " [nom_reject_fail]";
                 }
             }
@@ -10836,6 +11807,139 @@ inline int run_self_test(bool verbose_stats = false) {
             bool ok = sv.test_wp5_1b_nominal_abort_trunc(detail);
             std::cout << (ok ? "[PASS] " : "[FAIL] ")
                       << std::left << std::setw(26) << "T62_sakui_nom_abort_trunc"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T63: WP-5-1C same-destination intermediate OR-node alternatives (bounded & nominal)
+        {
+            extra_total++;
+            bool ok = true;
+            std::string detail;
+            Position p;
+            p.parse_sfen("2l1k1l2/2pg1pp2/4S4/1B7/9/9/9/9/9 b - 1");
+            for (int mode = 0; mode < 2; ++mode) {
+                DfPnSolver sv(1u << 14);
+                DfPnSolver::Config c;
+                c.max_nodes = 200000; c.find_shortest = true; c.verify_proof = true;
+                c.find_nominal = true; c.sakui_mode = true; c.sakui_max_pvs = 32;
+                if (mode == 1) c.nominal_max_nodes = 1;
+                auto r = sv.solve(p, c);
+                bool has_5c6bp = false, has_8d6bp = false, has_8d6b = false, has_5c6b = false;
+                for (const auto& sc : r.sakui_candidates) {
+                    if (sc.plies == 3 && !sc.pv.empty()) {
+                        std::string u0 = sc.pv[0].to_usi();
+                        if (u0 == "5c6b+") has_5c6bp = true;
+                        if (u0 == "8d6b+") has_8d6bp = true;
+                        if (u0 == "8d6b") has_8d6b = true;
+                        if (u0 == "5c6b") has_5c6b = true;
+                    }
+                }
+                if (!(r.verdict == Verdict::MATE && r.verified && r.verified_max_plies == 3 &&
+                      has_5c6bp && has_8d6bp && has_8d6b && !has_5c6b && !r.sakui_truncated)) {
+                    ok = false; detail += (mode == 0) ? " [nom_fail]" : " [bnd_fail]";
+                }
+            }
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T63_sakui_same_to_mid_or"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T64: WP-5-1C budget protection & strict 3-way probe outcome classification
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_wp5_1c_budget_protect(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T64_sakui_1c_budget_prot"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T65: WP-5-1C Fix A/B bounded budget exhaustion & independent 1C recursive budget
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_wp5_1c_bounded_fail_budget_trunc(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T65_sakui_bnd_fail_trunc"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T66: WP-5-1C Fix A/B nominal 1C post-PROVED recursion budget & abort truncation
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_wp5_1c_nominal_rec_budget_prot(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T66_sakui_nom_1c_rec_prot"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T67: WP-5-1C Fix C Phase 1 mixed-surplus protection (merge, bounded, nominal)
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_wp5_1c_phase1_surplus_protect(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T67_sakui_p1_surplus_prot"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T68: WP-5-1C Fix D nested nominal probe single-count & budget attribution
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_wp5_1c_nested_probe_accounting(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T68_sakui_nom_nested_probe"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T69: WP-5-1C v4 Fix 1 nested nominal reserve (no double deduction / no overrun)
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_wp5_1c_v4_nested_reserve(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T69_sakui_nom_nested_rsv"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T70: WP-5-1C v4 Fix 2 local cap recovery preserves TIME_LIMIT & EXTERNAL_STOP
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_wp5_1c_v4_abort_reason(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T70_sakui_nom_abort_rsn"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T71: WP-5-1C v4 Fix 3 path-dependent skip must not pollute nominal memo
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_wp5_1c_v4_path_memo_soundness(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T71_sakui_nom_path_memo"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T72: WP-5-1C v4 Check 4 proof certificate isolation from bounded sakui probes
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_wp5_1c_v4_proof_cert_isolation(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T72_sakui_cert_isolation"
                       << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
             if (ok) extra_passed++;
         }

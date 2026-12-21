@@ -84,6 +84,7 @@ test-phase4: $(PHASE4_BINS)
 test-cli: $(TARGET)
 	python3 tests/test_cli_args.py --bin ./$(TARGET) --skip-self-test
 	python3 tests/test_phase4_cli.py --bin ./$(TARGET)
+	python3 tests/test_unique_4t.py --bin ./$(TARGET)
 
 # GHI / hand-dominance counterexample cores (independent oracle + kagero), PHASE6_SPEC.md item 8.
 test-ghi: $(TARGET)

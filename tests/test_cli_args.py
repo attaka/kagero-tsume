@@ -20,6 +20,8 @@ VALID_1PLY_SFEN = "7lk/9/8G/9/9/9/9/9/9 b G 1"
 NO_MATE_SFEN = "9/9/9/9/9/9/9/8k/9 b G 1"
 # Synthetic 9-ply mate whose normal-mode PV is 21 plies (nominal search needs budget to shorten it).
 NOMINAL_GAP_SFEN = "9/7k1/9/9/9/5+S3/9/9/9 b 2R2GP 1"
+# Synthetic 9-ply mate whose strict PV already leaves no piece in hand.
+SAME_LINE_SFEN = "7nk/7g1/6PPP/9/9/9/9/9/9 b R2G 1"
 # GHI / hand-dominance counterexample cores (counterexamples/ghi_counterexamples.json)
 GHI_SFENS = ["9/9/9/7+R1/6gPP/6p1k/6lR1/6GBB/9 b - 1", "9/9/9/7+R1/6gPP/6p1k/6lR1/6GBB/9 b N 1"]
 # Public synthetic candidate-B example: D_strict=3, D_nominal=2, 14 certified YES pairs.
@@ -206,9 +208,17 @@ def main() -> int:
                 0,
                 "NoMudaai: plies=9 claim=operational_mudaai_length method=nominal_search",
             )
-        # same_as_strict needs the nominal search to finish within the default --nominal-ms (3000 ms);
-        # natively it takes ~2.5 s, so under ASan/TSan it always runs out of time. A larger budget
-        # does not help: it changes the selected PV (method=nominal_search), so skip instead.
+        # same_as_strict: the strict PV leaves no piece in hand, so the defender has nothing better.
+        # ~6k nominal nodes, so it does not depend on the time budget.
+        assert_case(
+            "nomudaai_same_as_strict",
+            run_cli(bin_path, ["--sfen", SAME_LINE_SFEN, "--shortest"], timeout=120),
+            0,
+            "NoMudaai: plies=9 claim=operational_mudaai_length method=same_as_strict",
+        )
+        # The search must also finish within the default --nominal-ms (3000 ms); natively it takes
+        # ~1.5-2.5 s, so under ASan/TSan it always runs out of time. The method is not asserted: the
+        # defender prefers a line leaving 2 pieces to the strict PV's 4, found only if time remains.
         if is_sanitized_binary(bin_path):
             print("[SKIP] nomudaai_completed_operational (sanitizer build: depends on the default time budget)")
         else:
@@ -216,7 +226,7 @@ def main() -> int:
                 "nomudaai_completed_operational",
                 run_cli(bin_path, ["--sfen", NOMINAL_GAP_SFEN, "--shortest"], timeout=120),
                 0,
-                "NoMudaai: plies=9 claim=operational_mudaai_length method=same_as_strict",
+                "NoMudaai: plies=9 claim=operational_mudaai_length method=",
             )
             passed += 1
         assert_case(
@@ -231,7 +241,7 @@ def main() -> int:
             0,
             "readyok",
         )
-        passed += 9
+        passed += 10
 
         # --- R2: --verify-cert standalone (TT uninitialized) ---
         assert_verify_json(

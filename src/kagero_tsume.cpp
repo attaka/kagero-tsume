@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <pthread.h>
 #if defined(__APPLE__)
@@ -3303,13 +3304,13 @@ public:
         uint64_t bloom_hi = 0;
     };
 
-    // `banned`: a position the proof must not pass through (same board, hand and side).
-    VerifyResult verify_from_tt(Position root_pos, const Position* banned = nullptr) const {
+    // `forbidden` (optional): a position the mate must not pass through (treated as a repetition).
+    VerifyResult verify_from_tt(Position root_pos, const Position* forbidden = nullptr) const {
         std::unordered_map<ExactVerifyKey, VerifyMemoEntry, ExactVerifyKeyHash> memo;
         std::unordered_map<ExactVerifyKey, int, ExactVerifyKeyHash> fail_memo;
         std::vector<ExactVerifyKey> active;
+        if (forbidden) active.push_back(make_verify_key(*forbidden));
         uint64_t root_blo = 0, root_bhi = 0;
-        if (banned) fail_memo[make_verify_key(*banned)] = std::numeric_limits<int>::max();
         return verify_rec(root_pos, 0, 200, memo, fail_memo, active, root_blo, root_bhi);
     }
 
@@ -3333,6 +3334,23 @@ public:
         if (root_pos.side != BLACK || root_pos.king_sq[WHITE] == SQ_NONE) return ures;
         std::vector<Move> checks;
         root_pos.generate_checks(checks);
+
+        // Proofs left by an earlier search on this solver may pass through this root position.
+        if (tt_.proof_store_count() > 0) tt_.clear();
+        const Position root_copy = root_pos;
+        struct UqScope {
+            DfPnSolver& s;
+            UqScope(DfPnSolver& sv, const Position& r) : s(sv) {
+                s.uq_proofs_.clear();
+                s.uq_proof_count_.store(0);
+                s.uq_root_hash_ = r.board_hash;
+                s.uq_root_hand_ = r.hand[BLACK];
+                s.uq_active_ = true;
+            }
+            ~UqScope() { s.uq_active_ = false; }
+            UqScope(const UqScope&) = delete;
+            UqScope& operator=(const UqScope&) = delete;
+        } uq_scope(*this, root_copy);
 
         tt_.new_search();
         external_stop_ = cfg.external_stop;
@@ -3408,11 +3426,7 @@ public:
                 ures.nodes += stats_.nodes;
 
                 if (ch.pn == 0) {
-                    // TT proofs reused with a larger hand can run back into the start position
-                    // without meeting the path check, so the proof tree is checked for it again.
-                    Position start = root_pos;
-                    start.undo_move(b.m);
-                    auto vr = verify_from_tt(root_pos, &start);
+                    auto vr = verify_from_tt(root_pos, &root_copy);
                     if (vr.ok) {
                         b.st = BranchState::WIN;
                         b.pv.push_back(b.m);
@@ -3742,8 +3756,8 @@ private:
         uint64_t board_hash;
         Hand black_hand;
         Color side;
-        // Root of check_uniqueness: a mate from the root says nothing about the root move under test,
-        // so only a true repetition (identical hand) may cut there, not hand dominance.
+        // Set on every node of a check_uniqueness search: only a true repetition (identical hand) cuts.
+        // Hand dominance ("a mate here is a mate there") breaks once the root position is off limits.
         bool exact_only = false;
 
         bool cuts(uint64_t bhash, Hand h, Color s) const {
@@ -3751,6 +3765,41 @@ private:
         }
     };
     std::vector<PathNode> path_;
+
+    // check_uniqueness asks "does this root move mate WITHOUT returning to the root position (same hand)?".
+    // A mate line may still cross the root board with a different hand, but such a proof is valid only for
+    // the exact hands it was found with: replayed with more in hand it could hit the root itself. These
+    // proofs ("root_dep") therefore bypass the hand-dominance TT and live here, keyed by exact position.
+    bool uq_active_ = false;
+    uint64_t uq_root_hash_ = 0;
+    Hand uq_root_hand_ = HAND_EMPTY;
+    std::map<std::pair<uint64_t, Hand>, Move> uq_proofs_;
+    std::atomic<size_t> uq_proof_count_{0};
+    mutable std::mutex uq_mtx_;
+
+    bool uq_root_board(uint64_t bhash) const { return uq_active_ && bhash == uq_root_hash_; }
+    bool uq_is_root(uint64_t bhash, Hand h) const { return uq_root_board(bhash) && h == uq_root_hand_; }
+    void uq_store(uint64_t bhash, Hand h, Move best) {
+        std::lock_guard<std::mutex> lk(uq_mtx_);
+        uq_proofs_[{bhash, h}] = best;
+        uq_proof_count_.store(uq_proofs_.size(), std::memory_order_release);
+    }
+    bool uq_probe(uint64_t bhash, Hand h, Move& best) const {
+        if (!uq_active_ || uq_proof_count_.load(std::memory_order_acquire) == 0) return false;
+        std::lock_guard<std::mutex> lk(uq_mtx_);
+        auto it = uq_proofs_.find({bhash, h});
+        if (it == uq_proofs_.end()) return false;
+        best = it->second;
+        return true;
+    }
+    TranspositionTable::LookupResult probe_proven_any(uint64_t bhash, Hand h) const {
+        auto lr = tt_.probe_proven(bhash, h);
+        Move best = Move::none();
+        if (!(lr.found && lr.status == ST_PROVEN) && uq_probe(bhash, h, best)) {
+            return {0, INF_PN, h, best, 0, true, ST_PROVEN};
+        }
+        return lr;
+    }
     static constexpr uint16_t BTT_INF_PLIES = 8191;
     struct BoundedTTEntry {
         std::atomic<uint64_t> board_hash{0};
@@ -4143,6 +4192,7 @@ private:
         Move winning_move = Move::none();
         bool path_dependent = false;
         bool depth_truncated = false;
+        bool root_dep = false;  // proof valid for this exact hand only (see uq_proofs_)
     };
 
     // `path_prefix` / `start_depth` let a caller search a non-root node (e.g. one root-move branch
@@ -4417,6 +4467,13 @@ private:
                 return {probe_self.pn, probe_self.dn, pos.hand[BLACK], probe_self.best_move, false};
             }
         }
+        if (uq_active_) {
+            Move best = Move::none();
+            if (uq_probe(pos.board_hash, pos.hand[BLACK], best)) {
+                lst.tt_hits++;
+                return {0, INF_PN, pos.hand[BLACK], best, false, false, true};
+            }
+        }
         for (const auto& anc : lpath) {
             if (anc.cuts(pos.board_hash, pos.hand[BLACK], pos.side)) {
                 lst.loop_cuts++;
@@ -4466,7 +4523,7 @@ private:
             else record_abort(AbortReason::MOVELIST_OVERFLOW);
             return {1, 1, HAND_EMPTY, Move::none(), true, false};
         }
-        lpath.push_back({pos.board_hash, pos.hand[BLACK], pos.side});
+        lpath.push_back({pos.board_hash, pos.hand[BLACK], pos.side, uq_active_});
 
         const size_t n = moves.inline_size();
         size_t awake = (!is_or && has_interpose_sq)
@@ -4482,6 +4539,7 @@ private:
         uint8_t c_path_dep[MoveList::CAP] = {};
         uint8_t c_trunc[MoveList::CAP] = {};
         uint8_t c_skipped[MoveList::CAP] = {};
+        uint8_t c_rdep[MoveList::CAP] = {};  // proven child whose proof is root_dep
         bool has_old_child = false;
         bool any_path_dep = false;
         bool any_trunc = false;
@@ -4527,6 +4585,7 @@ private:
                     c_pn[i] = init.first;
                     c_dn[i] = init.second;
                 }
+                if (c_pn[i] == 0) c_rdep[i] = uq_root_board(c_hash[i]) ? 1 : 0;
             }
         };
         for (size_t i = 0; i < awake; ++i) {
@@ -4557,6 +4616,8 @@ private:
                         }
                         if (!moves[j].is_drop() || moves[j].to() != sq) continue;
                         uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
+                        if (uq_is_root(j_hash, pos.hand[BLACK])) continue;
+                        c_rdep[j] = uq_root_board(j_hash) ? 1 : 0;
                         c_pn[j] = 0;
                         c_dn[j] = INF_PN;
                         c_ph[j] = HAND_EMPTY;
@@ -4604,6 +4665,7 @@ private:
                         c_pn[i] = 0;
                         c_dn[i] = INF_PN;
                         c_ph[i] = lr.dom_hand;
+                        c_rdep[i] = uq_root_board(c_hash[i]) ? 1 : 0;
                         lst.tt_hits++;
                     } else if (lr.status == ST_DISPROVEN) {
                         c_pn[i] = INF_PN;
@@ -4644,6 +4706,24 @@ private:
             best_move = moves[best_idx];
 
             if (cur_pn == 0) {
+                if (uq_active_) {
+                    bool rdep = false;
+                    if (is_or) {
+                        for (size_t i = 0; i < n && c_rdep[best_idx]; ++i) {
+                            if (c_pn[i] == 0 && !c_rdep[i]) best_idx = i;
+                        }
+                        best_move = moves[best_idx];
+                        rdep = c_rdep[best_idx] != 0;
+                    } else {
+                        for (size_t i = 0; i < n; ++i) rdep = rdep || c_rdep[i] != 0;
+                    }
+                    if (rdep) {
+                        lpath.pop_back();
+                        const Move bm = is_or ? best_move : Move::none();
+                        uq_store(pos.board_hash, pos.hand[BLACK], bm);
+                        return {0, INF_PN, pos.hand[BLACK], bm, false, false, true};
+                    }
+                }
                 Hand ph = HAND_EMPTY;
                 if (is_or) {
                     ph = backprop_proof_or(pos, moves[best_idx], c_ph[best_idx]);
@@ -4757,7 +4837,10 @@ private:
 
             c_pn[pick] = ch.pn;
             c_dn[pick] = ch.dn;
-            if (ch.pn == 0) c_ph[pick] = ch.dom_hand;
+            if (ch.pn == 0) {
+                c_ph[pick] = ch.dom_hand;
+                c_rdep[pick] = (ch.root_dep || uq_root_board(c_hash[pick])) ? 1 : 0;
+            }
             if (ch.dn == 0) c_dh[pick] = ch.dom_hand;
             c_path_dep[pick] = ch.path_dependent ? 1 : 0;
             c_trunc[pick] = ch.depth_truncated ? 1 : 0;
@@ -4797,6 +4880,8 @@ private:
                         }
                         if (moves[j].is_drop() && moves[j].to() == drop_sq) {
                             uint64_t j_hash = (j < awake) ? c_hash[j] : pos.child_board_hash(moves[j]);
+                            if (uq_is_root(j_hash, pos.hand[BLACK])) continue;
+                            c_rdep[j] = uq_root_board(j_hash) ? 1 : 0;
                             c_pn[j] = 0;
                             c_dn[j] = INF_PN;
                             c_ph[j] = skip_ph;
@@ -5109,7 +5194,7 @@ private:
             uint64_t best_blo = 0, best_bhi = 0;
             bool any_unstable = false;
 
-            auto lr = tt_.probe_proven(pos.board_hash, pos.hand[BLACK]);
+            auto lr = probe_proven_any(pos.board_hash, pos.hand[BLACK]);
             Move hinted = Move::none();
             if (lr.found && !lr.best_move.is_none()) {
                 for (Move m : checks) {
@@ -5163,7 +5248,7 @@ private:
                 }
                 uint64_t chash = pos.child_board_hash(m);
                 Hand chand = pos.child_black_hand(m);
-                auto clr = tt_.probe_proven(chash, chand);
+                auto clr = probe_proven_any(chash, chand);
                 bool try_m = (clr.found && clr.status == ST_PROVEN);
                 pos.do_move(m);
                 if (!try_m) try_m = !pos.has_any_evasion(WHITE);

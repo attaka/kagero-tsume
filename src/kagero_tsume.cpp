@@ -5209,19 +5209,11 @@ private:
                         if (ch_unstable) any_unstable = true;
                         if (ch.ok) {
                             int plies = ch.plies + 1;
-                            int min_possible_r = std::max(0, cur_hand_n - (plies + 1) / 2);
                             bloom_add(ch_blo, ch_bhi, ekey.hash_val);
                             std::vector<Move> cand_pv;
                             cand_pv.reserve(ch.pv.size() + 1);
                             cand_pv.push_back(m);
                             cand_pv.insert(cand_pv.end(), ch.pv.begin(), ch.pv.end());
-                            if (!any_unstable && ch.surplus_count <= min_possible_r) {
-                                active.pop_back();
-                                memo[ekey] = {plies, m, ch.surplus_count, ch_blo, ch_bhi, cand_pv};
-                                out_blo = ch_blo;
-                                out_bhi = ch_bhi;
-                                return {true, plies, std::move(cand_pv), ch.surplus_count};
-                            }
                             best_ok = true;
                             best_plies = plies;
                             best_surplus = ch.surplus_count;
@@ -5345,7 +5337,7 @@ private:
                 acc_blo |= ch_blo;
                 acc_bhi |= ch_bhi;
                 int cand_plies = ch.plies + 1;
-                if (cand_plies > worst_plies || (cand_plies == worst_plies && ch.surplus_count > worst_surplus)) {
+                if (better_defence(cand_plies, ch.surplus_count, worst_plies, worst_surplus)) {
                     worst_plies = cand_plies;
                     worst_surplus = ch.surplus_count;
                     worst_move = m;
@@ -6131,7 +6123,7 @@ private:
                 acc_blo |= ch_blo;
                 acc_bhi |= ch_bhi;
                 int cand = sub.plies + 1;
-                if (cand > worst || (cand == worst && sub.surplus_count > worst_surplus)) {
+                if (better_defence(cand, sub.surplus_count, worst, worst_surplus)) {
                     worst = cand;
                     worst_surplus = sub.surplus_count;
                     worst_pv.clear();
@@ -6722,6 +6714,12 @@ private:
         auto [p2, rem] = filter_pv(root, std::move(p1));
         auto [p3, cut2] = truncate_pv(root, p2);
         return {std::move(p3), rem, cut1 + cut2};
+    }
+
+    // RULING-08 defence of the representative line: the longest one, then the one that leaves the
+    // attacker the fewest pieces in hand.
+    static bool better_defence(int plies, int surplus, int best_plies, int best_surplus) {
+        return plies > best_plies || (plies == best_plies && surplus < best_surplus);
     }
 
     static int compute_pv_surplus_count(Position cur, const std::vector<Move>& pv) {
@@ -8631,8 +8629,7 @@ private:
                 pos.undo_move(d);
                 if (aborted_ || !sub.mated) { path.pop_back(); return {}; }
                 int cand_plies = sub.plies + 1;
-                if (!has_best || cand_plies > best.plies ||
-                    (cand_plies == best.plies && sub.surplus_count > best.surplus_count)) {
+                if (!has_best || better_defence(cand_plies, sub.surplus_count, best.plies, best.surplus_count)) {
                     has_best = true;
                     best.mated = true;
                     best.plies = cand_plies;
@@ -8650,7 +8647,30 @@ private:
             MoveList deferred;
             for (Move d : inters) {
                 NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
-                if (fo->check_futile_dfpn(pos, key0, d, l0, path)) continue;
+                if (fo->check_futile_dfpn(pos, key0, d, l0, path)) {
+                    // It does not lengthen the line, but one that ties l0 and leaves fewer pieces is still the
+                    // representative defence (same rule as enumerate_sakui_and).
+                    if (l0 < 2 || best.surplus_count == 0) continue;
+                    pos.do_move(d);
+                    uint64_t tk = nominal_key(pos);
+                    Eval sub;
+                    if (!path_contains(path, tk)) {
+                        NominalOutcome co;
+                        if (nproof_probe(tk, static_cast<uint16_t>(l0 - 1), co) ||
+                            mid_nominal_or(pos, INF_PN - 1, INF_PN - 1, l0 - 1, path).pn == 0) {
+                            sub = extract_dfpn_pv_or(pos, l0 - 1, path);
+                        }
+                    }
+                    pos.undo_move(d);
+                    if (aborted_) { path.pop_back(); return {}; }
+                    if (sub.mated && better_defence(sub.plies + 1, sub.surplus_count, best.plies, best.surplus_count)) {
+                        best.plies = sub.plies + 1;
+                        best.surplus_count = sub.surplus_count;
+                        best.pv.assign(1, d);
+                        best.pv.insert(best.pv.end(), sub.pv.begin(), sub.pv.end());
+                    }
+                    continue;
+                }
                 if (fo->aborted_) { set_abort(fo->abort_reason_ != NomAbortReason::NONE ? fo->abort_reason_ : NomAbortReason::OTHER); path.pop_back(); return {}; }
                 pos.do_move(d);
                 uint64_t dk = nominal_key(pos);
@@ -8680,7 +8700,7 @@ private:
                     if (f < 0) { path.pop_back(); return {}; }
                     if (f > 0) continue;
                 }
-                if (c.plies == v && (v == l0 || c.sub.surplus_count <= best.surplus_count)) continue;
+                if (has_best && !better_defence(c.plies, c.sub.surplus_count, best.plies, best.surplus_count)) continue;
                 v = c.plies;
                 has_best = true;
                 best.mated = true;
@@ -9998,8 +10018,7 @@ private:
                     return {};
                 }
                 int cand_plies = sub.plies + 1;
-                if (!has_best || cand_plies > best.plies ||
-                    (cand_plies == best.plies && sub.surplus_count > best.surplus_count)) {
+                if (!has_best || better_defence(cand_plies, sub.surplus_count, best.plies, best.surplus_count)) {
                     has_best = true;
                     best.mated = true;
                     best.plies = cand_plies;
@@ -10042,7 +10061,7 @@ private:
                     if (f < 0) { path.pop_back(); return {}; }
                     if (f > 0) continue;
                 }
-                if (has_best && c.plies == best.plies && c.surplus_count <= best.surplus_count) continue;
+                if (has_best && !better_defence(c.plies, c.surplus_count, best.plies, best.surplus_count)) continue;
                 v = c.plies;
                 has_best = true;
                 best = std::move(c);

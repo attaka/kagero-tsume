@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Regression: among equally long defences the representative line must take the one that leaves the
+attacker the fewest pieces in hand (RULING-08). It used to take the one that left the most, so the PV
+showed a surplus although a same-length defence without surplus existed, and --eval filed genuine
+same-length second solutions under "surplus".
+
+Synthetic positions. The strict lengths and surplus counts were confirmed by an independent full-width
+search over all checks and all replies.
+"""
+import argparse
+import re
+import subprocess
+import sys
+
+NORMAL = [[], ["--threads", "4"]]
+SHORTEST = [["--shortest"], ["--shortest", "--threads", "4"]]
+
+# (sfen, option sets, strict (plies, surplus_r), NoMudaai (plies, surplus_r))
+LINES = [
+    ("7k1/8l/6n1+P/4L4/9/9/9/9/9 b RS 1", NORMAL + SHORTEST, (3, 0), (3, 0)),
+    ("6R2/7lk/6G2/7s1/6Gp1/9/9/9/9 b S 1", NORMAL + SHORTEST, (5, 0), (5, 0)),
+    # The normal search finds 7 plies here, so --shortest takes the bounded-search line.
+    ("6k2/4B4/5p3/5+B3/9/9/9/9/9 b GN 1", SHORTEST, (5, 0), (5, 0)),
+    # The defence without surplus is an interposition exactly as long as the best king move or capture.
+    ("6k2/9/3+R4p/4R2+p1/9/9/9/9/9 b S 1", SHORTEST, (5, 0), (5, 0)),
+    # Several interpositions longer than any king move or capture tie with each other.
+    ("5lR2/9/8k/9/9/7NB/9/9/9 b S 1", SHORTEST, (7, 0), (7, 0)),
+    # A first check that leaves the fewest possible pieces must not stop the search for a shorter mate: this
+    # was 11 plies. Normal search, 1 thread only (the length found with 4 threads depends on timing).
+    ("9/9/5+Bs1k/8n/5+P3/6R2/9/9/9 b S 1", [[]], (7, 0), (5, 0)),
+]
+
+# (sfen, first move, finding): another first move of the same length, also without surplus.
+EVALS = [
+    ("9/6+P1k/6r2/9/8B/9/9/9/9 b RG 1", "▲１一飛打", "same_length_yozume"),
+    ("6kS1/5g3/4R2+R1/9/9/9/9/9/9 b B 1", "▲５一飛", "same_length_yozume"),
+]
+
+
+def run(binary, sfen, opts):
+    return subprocess.run([binary, "--sfen", sfen] + opts, capture_output=True, text=True, timeout=120)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default="./kagero_tsume")
+    args = ap.parse_args()
+    results = []
+    for sfen, modes, strict, nominal in LINES:
+        for opts in modes:
+            p = run(args.bin, sfen, opts)
+            s = re.search(r"verified=YES, plies=(\d+).* surplus_r=(\d+)", p.stdout)
+            n = re.search(r"NoMudaai: plies=(\d+) .* surplus_r=(\d+)", p.stdout)
+            got_s = s and tuple(map(int, s.groups()))
+            got_n = n and tuple(map(int, n.groups()))
+            ok = p.returncode == 0 and got_s == strict and got_n == nominal
+            results.append(ok)
+            print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts) or 'normal'}"
+                  f" strict={got_s} (want {strict}) nominal={got_n} (want {nominal})")
+    for sfen, move, kind in EVALS:
+        for opts in SHORTEST:
+            p = run(args.bin, sfen, opts + ["--eval"])
+            m = re.search(rf"\[(\w+)\] ply=1 move={move} .*alt_surplus_r=(\d+)", p.stdout)
+            ok = p.returncode == 0 and m is not None and m.groups() == (kind, "0")
+            results.append(ok)
+            print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts)} --eval {move}"
+                  f" got={m and m.groups()} (want {kind}, 0)")
+    fails = results.count(False)
+    print(f"Summary: PASS={len(results) - fails} FAIL={fails}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

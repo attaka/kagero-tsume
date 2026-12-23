@@ -11067,7 +11067,7 @@ inline int run_self_test(bool verbose_stats = false) {
             if (ok) extra_passed++;
         }
         // Regression: --sakui-mode enumerates same-length (変同) defender branches and ranks
-        // surplus=NO before surplus=YES, while preserving REQ-003 formal minimax on NoMudaai.
+        // surplus=NO before surplus=YES, and NoMudaai takes the same surplus=NO defence (RULING-08).
         const char* sfen_sakui_hendo = "7kl/6g2/6GP1/7RG/9/9/9/9/9 b S 1";
         for (int nthreads : {1, 4}) {
             extra_total++;
@@ -11090,7 +11090,7 @@ inline int run_self_test(bool verbose_stats = false) {
                     if (c.plies == 3 && c.surplus_count > 0) has_surp1 = true;
                 }
                 ok = (r_sh.verdict == Verdict::MATE && r_sh.verified && r_sh.shortest_proven &&
-                      r_sh.verified_max_plies == 3 && r_sh.mudaai_excluded_surplus &&
+                      r_sh.verified_max_plies == 3 && !r_sh.mudaai_excluded_surplus &&
                       r_sh.sakui_candidates.size() >= 2 &&
                       r_sh.sakui_candidates.front().plies == 3 &&
                       r_sh.sakui_candidates.front().surplus_count == 0 &&

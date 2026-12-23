@@ -7160,7 +7160,14 @@ private:
                 bool improved = s1.lower_line_surplus(root, target_len, {}, cur_sur, cand) &&
                                 verify_line_modulo(root, cand);
                 total_nodes += s1.nodes_ - before;
-                if (improved) pv = std::move(cand);
+                if (improved) {
+                    pv = std::move(cand);
+                    Position cur = root;  // the sakui enumeration must follow, and so list, this line
+                    for (Move m : pv) {
+                        if (cur.side == BLACK) s1.main_line_[nominal_key(cur)] = m;
+                        cur.do_move(m);
+                    }
+                }
                 return improved;
             };
             for (int target_r = 0; target_r < sur1; ++target_r) {
@@ -7469,6 +7476,7 @@ private:
         std::unordered_map<uint64_t, MateEntry> mate_memo_;
         std::unordered_map<FutileKey, FutileEntry, FutileKeyHash> futile_cache_;
         std::unordered_map<StateKey, bool, StateKeyHash> modulo_memo_;
+        std::unordered_map<uint64_t, Move> main_line_;  // attacker's moves on the line lower_line_surplus chose
         std::unordered_map<uint64_t, int> line_fail_;  // (position, n) -> r with no main line leaving <= r pieces
 
         // --- Bounded df-pn+ state for D_nominal search ---
@@ -7619,9 +7627,12 @@ private:
         // d.to() mates at once, or mates within `thr` plies once the captured piece is handed back to the
         // defender (i.e. without using it). Returns 1 = futile, 0 = not shown futile, -1 = the position
         // after d repeats the path or the search aborted (the caller must not probe d further).
-        int check_strip_futile_dfpn(Position& pos, uint64_t key0, Move d, int thr, std::vector<uint64_t>& path) {
+        // futile_cache_ also records interpositions that merely do not last longer than the real defences; with
+        // use_cache == false only the capture test itself counts.
+        int check_strip_futile_dfpn(Position& pos, uint64_t key0, Move d, int thr, std::vector<uint64_t>& path,
+                                    bool use_cache = true) {
             if (check_abort()) return -1;
-            {
+            if (use_cache) {
                 auto it = futile_cache_.find(FutileKey{key0, d.v});
                 if (it != futile_cache_.end() && it->second.bound <= thr &&
                     (it->second.any_path || path_is_subset(path, it->second.sorted_path))) {
@@ -8825,7 +8836,7 @@ private:
                 // Interpositions that last as long as the best real defence. The length search drops them, since
                 // they cannot change the length, but the defender may prefer one that leaves fewer pieces.
                 for (Move d : inters) {
-                    if (strip_futile_at(pos, key0, d, n, path) != 0) continue;
+                    if (check_strip_futile_dfpn(pos, key0, d, n, path, /*use_cache=*/false) != 0) continue;
                     if (!aborted_ && defence_len(pos, d, n, path) == n && try_defence(d)) return finish(true);
                     if (aborted_) return finish(false);
                 }
@@ -8910,7 +8921,9 @@ private:
             pos.generate_checks(checks);
             NominalOutcome no;
             Move pmove = Move::none();
-            if (nproof_probe(key0, static_cast<uint16_t>(plies_left), no) && !no.best_move.is_none()) {
+            if (auto it = main_line_.find(key0); it != main_line_.end()) {
+                pmove = it->second;
+            } else if (nproof_probe(key0, static_cast<uint16_t>(plies_left), no) && !no.best_move.is_none()) {
                 pmove = no.best_move;
             }
             if (!pmove.is_none()) {

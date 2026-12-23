@@ -81,11 +81,17 @@ test-phase3: $(PHASE3_BINS)
 test-phase4: $(PHASE4_BINS)
 	@set -e; for t in $(PHASE4_BINS); do echo "== $$t"; ./$$t; done
 
-test-cli: $(TARGET)
+# Brute-force reference for test_surplus_tiebreak.py; shares no code with the engine.
+build_test/surplus_oracle: tests/surplus_oracle.cpp
+	@mkdir -p build_test
+	$(CXX) $(TEST_CXXFLAGS) -o $@ $<
+
+test-cli: $(TARGET) build_test/surplus_oracle
 	python3 tests/test_cli_args.py --bin ./$(TARGET) --skip-self-test
 	python3 tests/test_phase4_cli.py --bin ./$(TARGET)
 	python3 tests/test_unique_4t.py --bin ./$(TARGET)
 	python3 tests/test_unique_root_dominance.py --bin ./$(TARGET)
+	python3 tests/test_surplus_tiebreak.py --bin ./$(TARGET)
 
 # GHI / hand-dominance counterexample cores (independent oracle + kagero), PHASE6_SPEC.md item 8.
 test-ghi: $(TARGET)

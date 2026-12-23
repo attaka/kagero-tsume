@@ -3303,11 +3303,13 @@ public:
         uint64_t bloom_hi = 0;
     };
 
-    VerifyResult verify_from_tt(Position root_pos) const {
+    // `banned`: a position the proof must not pass through (same board, hand and side).
+    VerifyResult verify_from_tt(Position root_pos, const Position* banned = nullptr) const {
         std::unordered_map<ExactVerifyKey, VerifyMemoEntry, ExactVerifyKeyHash> memo;
         std::unordered_map<ExactVerifyKey, int, ExactVerifyKeyHash> fail_memo;
         std::vector<ExactVerifyKey> active;
         uint64_t root_blo = 0, root_bhi = 0;
+        if (banned) fail_memo[make_verify_key(*banned)] = std::numeric_limits<int>::max();
         return verify_rec(root_pos, 0, 200, memo, fail_memo, active, root_blo, root_bhi);
     }
 
@@ -3406,7 +3408,11 @@ public:
                 ures.nodes += stats_.nodes;
 
                 if (ch.pn == 0) {
-                    auto vr = verify_from_tt(root_pos);
+                    // TT proofs reused with a larger hand can run back into the start position
+                    // without meeting the path check, so the proof tree is checked for it again.
+                    Position start = root_pos;
+                    start.undo_move(b.m);
+                    auto vr = verify_from_tt(root_pos, &start);
                     if (vr.ok) {
                         b.st = BranchState::WIN;
                         b.pv.push_back(b.m);

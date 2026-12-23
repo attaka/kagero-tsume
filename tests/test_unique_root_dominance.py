@@ -17,6 +17,12 @@ CASES = [
 ]
 
 
+# A first move whose only mate returns to the start position (identical hand) must not count. A TT
+# proof reused with a larger hand reached it unchecked; the move may be NO_WIN or unresolved.
+RETURN_SFEN = "6kS1/3np4/4g1+BSG/7+P+P/9/9/9/9/9 b G 1"
+RETURN_WINS = 12
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default="./kagero_tsume")
@@ -38,6 +44,20 @@ def main():
                 if not ok:
                     fails += 1
                     print(p.stdout + p.stderr)
+    for threads in (1, 4):
+        for opts in ([], OPT_OFF):
+            p = subprocess.run(
+                [args.bin, "--sfen", RETURN_SFEN, "--unique", "--threads", str(threads)] + opts,
+                capture_output=True, text=True, timeout=120,
+            )
+            m = re.search(r"check: (\d+) winning first move\(s\)", p.stdout)
+            ok = (p.returncode == 0 and m is not None and int(m.group(1)) == RETURN_WINS
+                  and "Uniqueness: NOT_UNIQUE\n" in p.stdout)
+            runs += 1
+            print(f"[{'PASS' if ok else 'FAIL'}] {RETURN_SFEN} {threads}T {' '.join(opts)}")
+            if not ok:
+                fails += 1
+                print(p.stdout + p.stderr)
     print(f"Summary: PASS={runs - fails} FAIL={fails}")
     return 1 if fails else 0
 

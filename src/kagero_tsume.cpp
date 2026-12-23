@@ -3388,7 +3388,7 @@ public:
                 aborted_ = false;
                 abort_reason_ = AbortReason::NONE;
                 path_.clear();
-                path_.push_back({root_pos.board_hash, root_pos.hand[BLACK], BLACK});
+                path_.push_back({root_pos.board_hash, root_pos.hand[BLACK], BLACK, true});
 
                 root_pos.do_move(b.m);
                 if (!root_pos.has_any_evasion(WHITE)) {
@@ -3736,6 +3736,13 @@ private:
         uint64_t board_hash;
         Hand black_hand;
         Color side;
+        // Root of check_uniqueness: a mate from the root says nothing about the root move under test,
+        // so only a true repetition (identical hand) may cut there, not hand dominance.
+        bool exact_only = false;
+
+        bool cuts(uint64_t bhash, Hand h, Color s) const {
+            return board_hash == bhash && side == s && (exact_only ? black_hand == h : hand_ge(black_hand, h));
+        }
     };
     std::vector<PathNode> path_;
     static constexpr uint16_t BTT_INF_PLIES = 8191;
@@ -4405,8 +4412,7 @@ private:
             }
         }
         for (const auto& anc : lpath) {
-            if (anc.board_hash == pos.board_hash && anc.side == pos.side &&
-                hand_ge(anc.black_hand, pos.hand[BLACK])) {
+            if (anc.cuts(pos.board_hash, pos.hand[BLACK], pos.side)) {
                 lst.loop_cuts++;
                 return {INF_PN, 0, safe_disproof_hand(pos), Move::none(), true};
             }
@@ -4490,8 +4496,7 @@ private:
             c_trunc[i] = 0;
             bool looped = false;
             for (const auto& anc : lpath) {
-                if (anc.board_hash == c_hash[i] && anc.side == child_side &&
-                    hand_ge(anc.black_hand, c_hand[i])) {
+                if (anc.cuts(c_hash[i], c_hand[i], child_side)) {
                     looped = true;
                     break;
                 }

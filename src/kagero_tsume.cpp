@@ -2556,6 +2556,20 @@ public:
                     if (!aborted_ && (best_plies <= 1 || best_plies - 2 <= lb)) {
                         res.shortest_proven = true;
                     }
+                    // After shortest_proven: a time limit or stop in here must not take that claim back.
+                    if (last_proven_target == 0 && res.surplus_count > 0 && !aborted_) {
+                        if (test_stop_at_surplus_compare_) test_stop_at_surplus_compare_->store(true);
+                        // The first line was already the shortest, so it still comes from verify_from_tt, which
+                        // only looks at checks proven by the search. Look for an equally short line that leaves
+                        // fewer pieces. The bounded tables hold no proof of this length, hence the overall cap.
+                        auto vr = verify_from_bounded_tt(pos, best_plies, /*deep_tiebreak_nodes=*/20000,
+                                                         /*allow_surplus_tiebreak=*/true, /*cap_whole_run=*/true);
+                        if (vr.ok && vr.plies == best_plies && vr.surplus_count < res.surplus_count) {
+                            res.pv = std::move(vr.pv);
+                            res.surplus_count = vr.surplus_count;
+                            res.surplus = (vr.surplus_count > 0);
+                        }
+                    }
                 }
                 if (res.pv.size() >= 3 && minimize_strict_pv(pos, res.pv)) {
                     res.verified_max_plies = static_cast<int>(res.pv.size());
@@ -3724,6 +3738,7 @@ private:
     bool has_deadline_ = false;
     std::chrono::steady_clock::time_point deadline_{};
     std::atomic<bool>* external_stop_ = nullptr;
+    std::atomic<bool>* test_stop_at_surplus_compare_ = nullptr; // self-test only: raised on entering that step
     bool staged_interpositions_ = true;
     bool opt_tca_ = true;
     bool opt_mate1_ = true;
@@ -5871,12 +5886,13 @@ private:
 
     VerifyResult verify_from_bounded_tt(Position pos, int max_plies,
                                         size_t deep_tiebreak_nodes = 1500,
-                                        bool allow_surplus_tiebreak = true) {
+                                        bool allow_surplus_tiebreak = true,
+                                        bool cap_whole_run = false) { // budget covers every node, not only tie-breaks
         std::unordered_map<BoundedVerifyKey, BoundedMemoEntry, BoundedVerifyKeyHash> memo;
         std::vector<ExactVerifyKey> active;
         uint64_t root_blo = 0, root_bhi = 0;
         return verify_bounded_rec(pos, max_plies, memo, active, root_blo, root_bhi,
-                                  deep_tiebreak_nodes, false, allow_surplus_tiebreak);
+                                  deep_tiebreak_nodes, cap_whole_run, allow_surplus_tiebreak);
     }
 
     VerifyResult verify_bounded_rec(Position& pos, int plies_left,
@@ -10749,6 +10765,30 @@ public:
         return true;
     }
 
+    // A stop that lands while an already shortest line is compared for leftover pieces keeps the claim and the line.
+    bool test_stop_keeps_shortest(std::string& detail) {
+        Position p;
+        if (!p.parse_sfen("9/8k/6+S2/9/9/9/9/9/9 b BSP 1")) { detail = " [sfen]"; return false; }
+        for (int threads : {1, 4}) {
+            std::atomic<bool> stop{false};
+            DfPnSolver sv(1u << 14);
+            sv.test_stop_at_surplus_compare_ = &stop;
+            Config cfg;
+            cfg.max_nodes = 200000;
+            cfg.num_threads = threads;
+            cfg.find_shortest = true;
+            cfg.external_stop = &stop;
+            auto r = sv.solve(p, cfg);
+            if (!stop.load()) { detail = " [not_reached]"; return false; }
+            if (!(r.verdict == Verdict::MATE && r.verified && r.shortest_proven &&
+                  r.verified_max_plies == 5 && r.pv.size() == 5)) {
+                detail = " [claim_lost_threads=" + std::to_string(threads) + "]";
+                return false;
+            }
+        }
+        return true;
+    }
+
     // WP-5-1B Fix B counterexample test: nominal partner probe abort & re-enumeration abort
     bool test_wp5_1b_nominal_abort_trunc(std::string& detail) {
         Position p;
@@ -12084,6 +12124,17 @@ inline int run_self_test(bool verbose_stats = false) {
             bool ok = sv.test_wp5_1c_v4_proof_cert_isolation(detail);
             std::cout << (ok ? "[PASS] " : "[FAIL] ")
                       << std::left << std::setw(26) << "T72_sakui_cert_isolation"
+                      << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
+            if (ok) extra_passed++;
+        }
+        // T73: a stop during the leftover-piece comparison keeps the proven shortest claim
+        {
+            extra_total++;
+            DfPnSolver sv(1u << 14);
+            std::string detail;
+            bool ok = sv.test_stop_keeps_shortest(detail);
+            std::cout << (ok ? "[PASS] " : "[FAIL] ")
+                      << std::left << std::setw(26) << "T73_stop_keeps_shortest"
                       << " " << std::setw(7) << (ok ? "PASS" : "FAIL") << detail << "\n";
             if (ok) extra_passed++;
         }

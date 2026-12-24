@@ -2543,7 +2543,14 @@ public:
                             break;
                         }
                     }
+                    // Claim the length before choosing the final line: a time limit or stop from here on must not
+                    // take back what is already proven.
+                    auto claim_shortest = [&] {
+                        if (!aborted_ && (best_plies <= 1 || best_plies - 2 <= lb)) res.shortest_proven = true;
+                    };
+                    claim_shortest();
                     if (last_proven_target > 0) {
+                        if (test_stop_at_final_line_) test_stop_at_final_line_->store(true);
                         auto vr = verify_from_bounded_tt(pos, last_proven_target);
                         if (vr.ok && vr.plies <= last_proven_target) {
                             res.pv = std::move(vr.pv);
@@ -2553,12 +2560,9 @@ public:
                             best_plies = vr.plies;
                         }
                     }
-                    if (!aborted_ && (best_plies <= 1 || best_plies - 2 <= lb)) {
-                        res.shortest_proven = true;
-                    }
-                    // After shortest_proven: a time limit or stop in here must not take that claim back.
+                    claim_shortest();  // the final line may have come out shorter
                     if (last_proven_target == 0 && res.surplus_count > 0 && !aborted_) {
-                        if (test_stop_at_surplus_compare_) test_stop_at_surplus_compare_->store(true);
+                        if (test_stop_at_final_line_) test_stop_at_final_line_->store(true);
                         // The first line was already the shortest, so it still comes from verify_from_tt, which
                         // only looks at checks proven by the search. Look for an equally short line that leaves
                         // fewer pieces. The bounded tables hold no proof of this length, hence the overall cap.
@@ -3743,7 +3747,7 @@ private:
     bool has_deadline_ = false;
     std::chrono::steady_clock::time_point deadline_{};
     std::atomic<bool>* external_stop_ = nullptr;
-    std::atomic<bool>* test_stop_at_surplus_compare_ = nullptr; // self-test only: raised on entering that step
+    std::atomic<bool>* test_stop_at_final_line_ = nullptr; // self-test only: raised when the final --shortest line is chosen
     bool staged_interpositions_ = true;
     bool opt_tca_ = true;
     bool opt_mate1_ = true;
@@ -10848,25 +10852,29 @@ public:
         return true;
     }
 
-    // A stop that lands while an already shortest line is compared for leftover pieces keeps the claim and the line.
+    // A stop that lands while the final --shortest line is chosen keeps the claim and the length.
     bool test_stop_keeps_shortest(std::string& detail) {
-        Position p;
-        if (!p.parse_sfen("9/8k/6+S2/9/9/9/9/9/9 b BSP 1")) { detail = " [sfen]"; return false; }
-        for (int threads : {1, 4}) {
-            std::atomic<bool> stop{false};
-            DfPnSolver sv(1u << 14);
-            sv.test_stop_at_surplus_compare_ = &stop;
-            Config cfg;
-            cfg.max_nodes = 200000;
-            cfg.num_threads = threads;
-            cfg.find_shortest = true;
-            cfg.external_stop = &stop;
-            auto r = sv.solve(p, cfg);
-            if (!stop.load()) { detail = " [not_reached]"; return false; }
-            if (!(r.verdict == Verdict::MATE && r.verified && r.shortest_proven &&
-                  r.verified_max_plies == 5 && r.pv.size() == 5)) {
-                detail = " [claim_lost_threads=" + std::to_string(threads) + "]";
-                return false;
+        // The search finds the shortest length at once in the first position, and a longer mate in the second.
+        for (const char* sfen : {"9/8k/6+S2/9/9/9/9/9/9 b BSP 1", "6k2/4B4/5p3/5+B3/9/9/9/9/9 b GN 1"}) {
+            Position p;
+            if (!p.parse_sfen(sfen)) { detail = " [sfen]"; return false; }
+            for (int threads : {1, 4}) {
+                std::atomic<bool> stop{false};
+                DfPnSolver sv(1u << 14);
+                sv.test_stop_at_final_line_ = &stop;
+                Config cfg;
+                cfg.max_nodes = 200000;
+                cfg.num_threads = threads;
+                cfg.find_shortest = true;
+                cfg.external_stop = &stop;
+                auto r = sv.solve(p, cfg);
+                // With 4 threads the first line found depends on timing and may need no final choice.
+                if (threads == 1 && !stop.load()) { detail = " [not_reached]"; return false; }
+                if (!(r.verdict == Verdict::MATE && r.verified && r.shortest_proven &&
+                      r.verified_max_plies == 5 && r.pv.size() == 5)) {
+                    detail = " [claim_lost_threads=" + std::to_string(threads) + " " + sfen + "]";
+                    return false;
+                }
             }
         }
         return true;

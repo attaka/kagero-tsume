@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+from test_cli_args import is_sanitized_binary
+
 
 COMP1 = "9/9/9/9/7lp/7pk/7P1/8G/8L b - 1"
 SURPLUS1 = "9/9/9/9/7lp/7pk/7P1/8G/8L b P 1"
@@ -53,6 +55,10 @@ BASE_RESULT_KEYS = {
 class Runner:
     def __init__(self, binary: str):
         self.binary = binary
+        # The heaviest walks take ~9 s natively but ~65 s under ASan, past the default 30 s budget.
+        sanitized = is_sanitized_binary(binary)
+        self.timeout = 360 if sanitized else 60
+        self.heavy_budget = ["--completeness-ms", "300000"] if sanitized else []
         self.passed = 0
         self.failed = 0
 
@@ -62,7 +68,7 @@ class Runner:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=60,
+            timeout=self.timeout,
         )
 
     def check(self, cond: bool, name: str, detail: str = ""):
@@ -269,6 +275,7 @@ def main():
                 "G*2c 2b1a G*1b",
                 "--json",
             ]
+            + r.heavy_budget
         ),
         "Sec7_2_final_move_non_unique",
     )
@@ -531,6 +538,7 @@ def main():
                 "G*2c 2b2a G*2b",
                 "--json",
             ]
+            + r.heavy_budget
         ),
         "Sec7_9_side_branch_only_defect",
     )

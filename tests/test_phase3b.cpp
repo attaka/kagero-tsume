@@ -15,7 +15,22 @@
 using namespace kagero::proof;
 using namespace kagero::proof::nominal;
 
+// GCC defines __SANITIZE_*__; clang reports sanitizers through __has_feature.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define KAGERO_TEST_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define KAGERO_TEST_SANITIZED 1
+#endif
+#endif
+
 namespace {
+
+#ifdef KAGERO_TEST_SANITIZED
+constexpr bool kSanitized = true;
+#else
+constexpr bool kSanitized = false;
+#endif
 
 int g_pass = 0;
 int g_fail = 0;
@@ -681,7 +696,9 @@ void integration_009_tests() {
         NominalRequest r;
         r.root_sfen = "9/9/3p2+P2/5l3/4+p1s2/2B1k4/2S3+R2/2p6/9 b RNb4g2s3n3l14p 1";
         r.budget.max_value = 15;
-        r.budget.max_time_ms = 15000.0;
+        // 15 s is the performance bound (natively ~3 s). ASan needs ~17 s for the same work,
+        // so sanitizer builds get a wider budget and check the result only.
+        r.budget.max_time_ms = kSanitized ? 120000.0 : 15000.0;
         const auto res = NominalEvaluator::evaluate(r);
         const auto bv = verify_bundle(res.bundle);
         const auto view = nominal_view_from_bundle(r, res.bundle, bv);

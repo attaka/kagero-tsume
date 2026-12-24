@@ -16,3 +16,4 @@ results_*.json
 .vscode/
 .idea/
 .ccache/
+__pycache__/

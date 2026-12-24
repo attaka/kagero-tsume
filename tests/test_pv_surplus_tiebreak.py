@@ -2,7 +2,8 @@
 """Regression: among equally long defences the representative line must take the one that leaves the
 attacker the fewest pieces in hand (RULING-08). It used to take the one that left the most, so the PV
 showed a surplus although a same-length defence without surplus existed, and --eval filed genuine
-same-length second solutions under "surplus".
+same-length second solutions under "surplus". With --shortest the attacker must likewise take the
+equally short check that leaves the fewest.
 
 Synthetic positions. The strict lengths and surplus counts were confirmed by an independent full-width
 search over all checks and all replies.
@@ -28,6 +29,12 @@ LINES = [
     # A first check that leaves the fewest possible pieces must not stop the search for a shorter mate: this
     # was 11 plies. Normal search, 1 thread only (the length found with 4 threads depends on timing).
     ("9/9/5+Bs1k/8n/5+P3/6R2/9/9/9 b S 1", [[]], (7, 0), (5, 0)),
+    # The normal search already finds the shortest length, but through a check that leaves more pieces than
+    # another equally short one. The NoMudaai line is chosen separately and is not checked here.
+    ("9/8k/6+S2/9/9/9/9/9/9 b BSP 1", SHORTEST, (5, 0), None),
+    ("4Sn1kl/9/5P3/6G+S1/9/9/9/9/9 b GSP 1", SHORTEST, (5, 0), None),
+    ("4Bl1k1/8p/9/6G2/9/9/9/9/9 b 2GLP 1", SHORTEST, (5, 1), None),
+    ("4k+l3/9/6R2/9/9/9/9/9/9 b G2SN 1", SHORTEST, (7, 0), None),
 ]
 
 # (sfen, first move, finding): another first move of the same length, also without surplus.
@@ -58,7 +65,7 @@ def main():
             n = re.search(r"NoMudaai: plies=(\d+) .* surplus_r=(\d+)", p.stdout)
             got_s = s and tuple(map(int, s.groups()))
             got_n = n and tuple(map(int, n.groups()))
-            ok = p.returncode == 0 and got_s == strict and got_n == nominal
+            ok = p.returncode == 0 and got_s == strict and nominal in (None, got_n)
             results.append(ok)
             print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts) or 'normal'}"
                   f" strict={got_s} (want {strict}) nominal={got_n} (want {nominal})")

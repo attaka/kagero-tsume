@@ -2562,6 +2562,22 @@ public:
                     res.surplus_count = compute_pv_surplus_count(pos, res.pv);
                     res.surplus = (res.surplus_count > 0);
                 }
+                if (res.shortest_proven && res.surplus_count > 0 && !aborted_) {
+                    // When the first line found is already the shortest, no bounded proof has compared the
+                    // attacker's other mates of that length. Do it here, every node counted against `cap`; the
+                    // line is replaced only by an equally long one that leaves fewer pieces.
+                    std::unordered_map<BoundedVerifyKey, BoundedMemoEntry, BoundedVerifyKeyHash> memo;
+                    std::vector<ExactVerifyKey> active;
+                    uint64_t blo = 0, bhi = 0;
+                    size_t cap = 1500;
+                    auto vr = verify_bounded_rec(pos, res.verified_max_plies, memo, active, blo, bhi, cap,
+                                                 /*in_deep_tiebreak=*/true, /*allow_surplus_tiebreak=*/true);
+                    if (vr.ok && vr.plies == res.verified_max_plies && vr.surplus_count < res.surplus_count) {
+                        res.pv = std::move(vr.pv);
+                        res.surplus_count = vr.surplus_count;
+                        res.surplus = (vr.surplus_count > 0);
+                    }
+                }
             }
             if (res.verified) {
                 res.strict_claim = res.shortest_proven ? "strict_mate_exact" : "strict_mate_upper_bound";
@@ -6822,6 +6838,7 @@ private:
         int refine_defender_surplus(Position pos, int target_plies, int cur_surplus,
                                     const std::vector<uint64_t>& prefix_path,
                                     uint64_t max_nodes, double max_ms) {
+            int best = cur_surplus;
             for (int target_r = 0; target_r < cur_surplus; ++target_r) {
                 NominalExclusionSolver s2(max_nodes, max_ms, hint_solver_, target_r, this,
                                           static_cast<int>(prefix_path.size()) + target_plies);
@@ -6830,11 +6847,15 @@ private:
                 path2.reserve(prefix_path.size() + static_cast<size_t>(target_plies + 4));
                 Eval ev2 = s2.search_excl_defender(cur2, target_plies, path2);
                 if (!s2.aborted_ && ev2.mated && ev2.surplus_count <= target_r) {
-                    return ev2.surplus_count;
+                    best = ev2.surplus_count;
+                    break;
                 }
                 if (s2.aborted_) break;
             }
-            return cur_surplus;
+            reset_budget(max_nodes, max_ms);
+            std::vector<Move> pv;
+            lower_line_surplus(pos, target_plies, prefix_path, best, pv);
+            return best;
         }
 
         EvalOutcome eval_attacker_bounded(Position pos, int start_plies, int max_plies,
@@ -7137,8 +7158,32 @@ private:
                 return res;
             }
 
-            // Phase 2: targeted lexicographic surplus minimization (r = 0, 1, ..., sur1 - 1) at fixed depth = L
+            // Phase 2: targeted lexicographic surplus minimization (r = 0, 1, ..., sur1 - 1) at fixed depth = L.
+            // It asks whether the attacker can hold *every* longest defence to <= r. The defender picks the
+            // defence with the fewest pieces left, so success yields a main line with <= r, but failure does not
+            // rule one out: whenever pieces are still left, lower_line_surplus settles the exact minimum.
             uint64_t total_nodes = s1.nodes_;
+            auto lower_surplus = [&](std::vector<Move>& pv) {
+                int cur_sur = compute_pv_surplus_count(root, pv);
+                if (cur_sur == 0 || total_nodes >= max_nodes) return false;
+                const uint64_t before = s1.nodes_;
+                s1.clear_abort();
+                s1.max_nodes_ = before + (max_nodes - total_nodes);
+                s1.max_ms_ = max_ms;
+                std::vector<Move> cand;
+                bool improved = s1.lower_line_surplus(root, target_len, {}, cur_sur, cand) &&
+                                verify_line_modulo(root, cand);
+                total_nodes += s1.nodes_ - before;
+                if (improved) {
+                    pv = std::move(cand);
+                    Position cur = root;  // the sakui enumeration must follow, and so list, this line
+                    for (Move m : pv) {
+                        if (cur.side == BLACK) s1.main_line_[nominal_key(cur)] = m;
+                        cur.do_move(m);
+                    }
+                }
+                return improved;
+            };
             for (int target_r = 0; target_r < sur1; ++target_r) {
                 double used_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - s1.t0_).count();
@@ -7161,8 +7206,9 @@ private:
                         s2.minimize_proven_pv(root, ev2.pv);
                         total_nodes += s2.nodes_;
                         int len2 = static_cast<int>(ev2.pv.size());
+                        const bool improved = lower_surplus(ev2.pv);
                         Result res{std::move(ev2.pv), true, total_nodes, {}, false, !exhausted};
-                        build_sakui_cands(s2, len2, res);
+                        build_sakui_cands(improved ? s1 : s2, len2, res);
                         return res;
                     }
                     total_nodes += s2.nodes_;
@@ -7171,6 +7217,7 @@ private:
                 }
                 if (s2.aborted_) break;
             }
+            lower_surplus(best_ev.pv);
             Result res{std::move(best_ev.pv), true, total_nodes, {}, false, !exhausted};
             build_sakui_cands(s1, target_len, res);
             return res;
@@ -7445,6 +7492,8 @@ private:
         std::unordered_map<uint64_t, MateEntry> mate_memo_;
         std::unordered_map<FutileKey, FutileEntry, FutileKeyHash> futile_cache_;
         std::unordered_map<StateKey, bool, StateKeyHash> modulo_memo_;
+        std::unordered_map<uint64_t, Move> main_line_;  // attacker's moves on the line lower_line_surplus chose
+        std::unordered_map<uint64_t, int> line_fail_;  // (position, n) -> r with no main line leaving <= r pieces
 
         // --- Bounded df-pn+ state for D_nominal search ---
         struct NominalOutcome {
@@ -7594,9 +7643,12 @@ private:
         // d.to() mates at once, or mates within `thr` plies once the captured piece is handed back to the
         // defender (i.e. without using it). Returns 1 = futile, 0 = not shown futile, -1 = the position
         // after d repeats the path or the search aborted (the caller must not probe d further).
-        int check_strip_futile_dfpn(Position& pos, uint64_t key0, Move d, int thr, std::vector<uint64_t>& path) {
+        // futile_cache_ also records interpositions that merely do not last longer than the real defences; with
+        // use_cache == false only the capture test itself counts.
+        int check_strip_futile_dfpn(Position& pos, uint64_t key0, Move d, int thr, std::vector<uint64_t>& path,
+                                    bool use_cache = true) {
             if (check_abort()) return -1;
-            {
+            if (use_cache) {
                 auto it = futile_cache_.find(FutileKey{key0, d.v});
                 if (it != futile_cache_.end() && it->second.bound <= thr &&
                     (it->second.any_path || path_is_subset(path, it->second.sorted_path))) {
@@ -8731,6 +8783,154 @@ private:
             return best;
         }
 
+        // --- Main line with the fewest pieces left (Phase 1 solver only) ---
+        // Both sides prefer the smaller surplus among equally good moves (the attacker's preference is the
+        // engine's existing rule), so the exact value is the minimum over all lines on which the attacker mates
+        // as fast as possible and the defender resists as long as possible. find_line_or / find_line_and walk
+        // exactly those lines and look for one that leaves at most r pieces.
+
+        bool mated_within(Position& pos, int plies_left, std::vector<uint64_t>& path) {
+            if (plies_left < 1) return false;
+            NominalOutcome no = mid_nominal_or(pos, INF_PN - 1, INF_PN - 1, plies_left, path);
+            return !aborted_ && no.pn == 0;
+        }
+
+        // Nominal length of the defence d (d itself included) if it is mated within `limit` plies, else 0.
+        int defence_len(Position& pos, Move d, int limit, std::vector<uint64_t>& path) {
+            pos.do_move(d);
+            int n = limit - 1;
+            const bool ok = mated_within(pos, n, path);
+            while (ok && mated_within(pos, n - 2, path)) n -= 2;
+            pos.undo_move(d);
+            return (ok && !aborted_) ? n + 1 : 0;
+        }
+
+        // `pos` (attacker to move) is mated in exactly n plies.
+        bool find_line_or(Position& pos, int n, int r, std::vector<uint64_t>& path, std::vector<Move>& pv) {
+            if (check_abort()) return false;
+            if (hand_total(pos.hand[BLACK]) - (n + 1) / 2 > r) return false;  // at most one drop per check
+            const uint64_t key0 = nominal_key(pos);
+            const uint64_t fkey = key0 ^ (static_cast<uint64_t>(n) * 0x94D049BB133111EBULL);
+            if (auto it = line_fail_.find(fkey); it != line_fail_.end() && it->second >= r) return false;
+            const uint64_t rep0 = rep_events_, und0 = undecided_events_;
+            path.push_back(key0);
+            MoveList checks;
+            pos.generate_checks(checks);
+            bool found = false;
+            // Checks already proven by the length search first, then the rest.
+            for (int pass = (n == 1) ? 1 : 0; pass < 2 && !found && !aborted_; ++pass) {
+                for (Move m : checks) {
+                    pos.do_move(m);
+                    const uint64_t ck = nominal_key(pos);
+                    NominalOutcome co;
+                    if (path_contains(path, ck)) {
+                        rep_events_++;
+                    } else if (n == 1) {
+                        bool mated = !pos.has_any_evasion(WHITE);
+                        if (!mated && has_distant_slider_check(pos)) {
+                            const int mv = mate_modulo_verdict(pos);
+                            if (mv < 0) undecided_events_++;
+                            mated = (mv == 1);
+                        }
+                        if (mated && hand_total(pos.hand[BLACK]) <= r) { pv.clear(); found = true; }
+                    } else if (hand_total(pos.hand[BLACK]) - (n - 1) / 2 <= r &&
+                               nproof_probe(ck, static_cast<uint16_t>(n - 1), co) == (pass == 0)) {
+                        const bool mated = pass == 0 ||
+                            mid_nominal_and(pos, INF_PN - 1, INF_PN - 1, n - 1, path).pn == 0;
+                        found = mated && !aborted_ && find_line_and(pos, n - 1, r, path, pv);
+                    }
+                    pos.undo_move(m);
+                    if (found) pv.insert(pv.begin(), m);
+                    if (found || aborted_) break;
+                }
+            }
+            path.pop_back();
+            if (!found && !aborted_ && rep_events_ == rep0 && undecided_events_ == und0) {
+                if (line_fail_.size() >= MAX_MEMO_ENTRIES) line_fail_.clear();
+                line_fail_[fkey] = r;
+            }
+            return found;
+        }
+
+        // `pos` (defender to move) is mated in exactly n >= 2 plies: try every defence of that length.
+        bool find_line_and(Position& pos, int n, int r, std::vector<uint64_t>& path, std::vector<Move>& pv) {
+            if (check_abort()) return false;
+            MoveList evasions, inters;
+            pos.generate_evasions(evasions);
+            const uint64_t key0 = nominal_key(pos);
+            path.push_back(key0);
+            auto try_defence = [&](Move d) {
+                pos.do_move(d);
+                bool ok = false;
+                if (path_contains(path, nominal_key(pos))) rep_events_++;
+                else ok = find_line_or(pos, n - 1, r, path, pv);
+                pos.undo_move(d);
+                if (ok) pv.insert(pv.begin(), d);
+                return ok;
+            };
+            auto finish = [&](bool ok) { path.pop_back(); return ok; };
+
+            int l0 = 0;  // longest real defence, as in mid_nominal_and
+            for (Move d : evasions) {
+                if (is_interposition(pos, d)) { inters.push_back(d); continue; }
+                const int len = defence_len(pos, d, n, path);
+                if (aborted_) return finish(false);
+                l0 = std::max(l0, len);
+                if (len == n && try_defence(d)) return finish(true);
+            }
+
+            if (l0 == n) {
+                // Interpositions that last as long as the best real defence. The length search drops them, since
+                // they cannot change the length, but the defender may prefer one that leaves fewer pieces.
+                for (Move d : inters) {
+                    if (check_strip_futile_dfpn(pos, key0, d, n, path, /*use_cache=*/false) != 0) continue;
+                    if (!aborted_ && defence_len(pos, d, n, path) == n && try_defence(d)) return finish(true);
+                    if (aborted_) return finish(false);
+                }
+                return finish(false);
+            }
+
+            // Same ascending-length scan as mid_nominal_and; defences not mated within n are futile there.
+            struct Cand { Move d; int len; };
+            std::vector<Cand> cands;
+            for (Move d : inters) {
+                if (strip_futile_at(pos, key0, d, l0, path) != 0) continue;
+                const int len = defence_len(pos, d, n, path);
+                if (aborted_) return finish(false);
+                if (len > l0) cands.push_back({d, len});
+            }
+            std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.len < b.len; });
+            int v = l0;
+            std::vector<Move> longest, ties;
+            for (const Cand& c : cands) {
+                if (c.len <= v) continue;
+                if (v > l0 && strip_futile_at(pos, key0, c.d, v, path) != 0) continue;
+                if (c.len < n) { v = c.len; continue; }
+                longest.push_back(c.d);
+                if (strip_futile_at(pos, key0, c.d, n - 2, path) == 0) ties.push_back(c.d);  // see extract_dfpn_pv_and
+            }
+            if (aborted_) return finish(false);
+            for (Move d : ties.empty() ? longest : ties) {
+                if (try_defence(d)) return finish(true);
+                if (aborted_) break;
+            }
+            return finish(false);
+        }
+
+        // Lowers `surplus` (pieces left on the main line of length n from pos) to the exact minimum and stores
+        // the line in pv. Returns false, leaving both untouched, if no better line was found within the budget.
+        bool lower_line_surplus(Position pos, int n, std::vector<uint64_t> path, int& surplus, std::vector<Move>& pv) {
+            bool improved = false;
+            std::vector<Move> line;
+            while (surplus > 0 && (pos.side == BLACK ? find_line_or(pos, n, surplus - 1, path, line)
+                                                     : n >= 2 && find_line_and(pos, n, surplus - 1, path, line))) {
+                surplus = compute_pv_surplus_count(pos, line);
+                pv = line;
+                improved = true;
+            }
+            return improved;
+        }
+
         struct SakuiEnumRes {
             bool mated = false;
             bool path_dep = false;
@@ -8768,7 +8968,9 @@ private:
             pos.generate_checks(checks);
             NominalOutcome no;
             Move pmove = Move::none();
-            if (nproof_probe(key0, static_cast<uint16_t>(plies_left), no) && !no.best_move.is_none()) {
+            if (auto it = main_line_.find(key0); it != main_line_.end()) {
+                pmove = it->second;
+            } else if (nproof_probe(key0, static_cast<uint16_t>(plies_left), no) && !no.best_move.is_none()) {
                 pmove = no.best_move;
             }
             if (!pmove.is_none()) {

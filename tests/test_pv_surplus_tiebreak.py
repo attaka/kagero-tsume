@@ -65,6 +65,18 @@ NOMINALS = [
     ("5Sl1k/6P2/6nP1/9/9/9/2+R6/9/9 b S 1", (3, 0)),
 ]
 
+# (sfen, extra options, n, start): the sakui candidates hold at least n lines as good as the NoMudaai line, that
+# line among them, and none that begins with `start`, a defence that is mated sooner than the others.
+CANDIDATES = [
+    ("7k1/9/9/6L2/9/9/9/9/9 b RG 1", [], 2, None),
+    # Off the NoMudaai line, where the checks stored with the proofs leave more pieces.
+    ("9/8k/6G2/9/9/9/9/9/9 b RBP 1", [], 5, None),
+    # The surplus search stops early here: a line that leaves fewer pieces must not push the NoMudaai line out.
+    ("7k1/7n1/3R4S/9/1b7/9/8R/9/9 b 2L 1",
+     ["--nominal-nodes", "100000", "--nominal-ms", "60000", "--sakui-max-pvs", "1"], 1, None),
+    ("9/7k1/5P3/6L2/7G1/6R2/9/9/9 b BS 1", [], 1, "3d3c+ 2b1c "),
+]
+
 # Comparing same-length interpositions is optional work: it must not use up the nominal node budget and
 # lose a length that fits in it (this ended with status=UNKNOWN). 1 thread, about a third of the budget.
 BUDGET = ("6nk1/9/2R5p/6G2/1+B7/9/9/9/9 b SL 1",
@@ -73,6 +85,14 @@ BUDGET = ("6nk1/9/2R5p/6G2/1+B7/9/9/9/9 b SL 1",
 
 def run(binary, sfen, opts):
     return subprocess.run([binary, "--sfen", sfen] + opts, capture_output=True, text=True, timeout=120)
+
+
+def sakui_lines(out):
+    """NoMudaai (plies, surplus_r) and line, and the candidates as (plies, surplus_r, line)."""
+    n = re.search(r"NoMudaai: plies=(\d+) .* surplus_r=(\d+)", out)
+    pv = re.search(r"PV \(NoMudaai USI\): (.*)", out) or re.search(r"PV \(USI\): (.*)", out)
+    cands = re.findall(r"\[Sakui #\d+\] plies=(\d+) .*surplus_r=(\d+) .*\| USI: (.*)", out)
+    return n and tuple(map(int, n.groups())), pv and pv[1], [(int(p), int(s), line) for p, s, line in cands]
 
 
 def main():
@@ -103,16 +123,25 @@ def main():
     for sfen, want in NOMINALS:
         for opts in SHORTEST:
             out = run(args.bin, sfen, opts + ["--eval", "--sakui-mode"]).stdout
-            n = re.search(r"NoMudaai: plies=(\d+) .* surplus_r=(\d+)", out)
+            nominal, line, cands = sakui_lines(out)
             b = re.search(r"better_no_surplus=(\d+)", out)
             k = re.search(r"top1_plies=(\d+) .*top1_surplus_r=(\d+)", out)
-            pv = re.search(r"PV \(NoMudaai USI\): (.*)", out) or re.search(r"PV \(USI\): (.*)", out)
-            listed = pv is not None and pv[1] in re.findall(r"\[Sakui #\d+\] .*\| USI: (.*)", out)
-            got = (n and tuple(map(int, n.groups())), b and int(b[1]), k and tuple(map(int, k.groups())), listed)
+            listed = line in [c[2] for c in cands]
+            got = (nominal, b and int(b[1]), k and tuple(map(int, k.groups())), listed)
             ok = got == (want, 0, want, True)
             results.append(ok)
             print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts)} nominal, better, top1, listed={got}"
                   f" (want {(want, 0, want, True)})")
+    for sfen, extra, want, start in CANDIDATES:
+        for opts in SHORTEST:
+            nominal, line, cands = sakui_lines(run(args.bin, sfen, opts + ["--sakui-mode"] + extra).stdout)
+            equal = sum(c[:2] == nominal for c in cands)
+            listed = line in [c[2] for c in cands]
+            longest = start is None or not any(c[2].startswith(start) for c in cands)
+            ok = equal >= want and listed and longest
+            results.append(ok)
+            print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts + extra)} candidates as good={equal}"
+                  f" (want {want}+), listed={listed}, only the longest defences={longest}")
     sfen, opts, want = BUDGET
     p = run(args.bin, sfen, opts)
     m = re.search(r"NoMudaai: plies=(\d+) .* status=(\w+)", p.stdout)

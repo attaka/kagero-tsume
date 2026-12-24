@@ -7115,6 +7115,9 @@ private:
                 src.same_to_probe_budget_ = 0;
                 src.sakui_1c_abs_max_nodes_ = 0;
                 src.sakui_1c_ceiling_active_ = false;
+                const SakuiCandidate reported{out_res.pv, static_cast<int>(out_res.pv.size()),
+                                              compute_pv_surplus_count(root, out_res.pv)};
+                src.follow_in_sakui(root, reported);
                 // The enumeration needs proofs at exactly this length; the line may come from a longer search.
                 Position ep0 = root;
                 std::vector<uint64_t> epath0;
@@ -7128,8 +7131,7 @@ private:
                 const bool aborted1 = src.aborted_;
                 const bool phase1_ok = er1.mated && !er1.cands.empty();
                 // The enumeration only follows part of the tree, so it can miss the line reported as the PV.
-                er1.cands.insert(er1.cands.begin(), SakuiCandidate{
-                    out_res.pv, static_cast<int>(out_res.pv.size()), compute_pv_surplus_count(root, out_res.pv)});
+                er1.cands.insert(er1.cands.begin(), reported);
                 if (!phase1_ok) {
                     out_res.sakui_candidates = std::move(er1.cands);
                     out_res.sakui_truncated = true;
@@ -7161,8 +7163,14 @@ private:
                 const bool aborted2 = src.aborted_;
 
                 const bool phase2_ok = er2.mated && !er2.cands.empty();
-                bool trunc = trunc1 || aborted1 || (phase2_ok ? (trunc2 || aborted2) : true);
+                bool trunc = trunc1 || aborted1 || src.sakui_least_cut_ ||
+                             (phase2_ok ? (trunc2 || aborted2) : true);
                 out_res.sakui_candidates = merge_sakui_phase1_phase2(er1.cands, er2.cands, phase2_ok, cap, trunc);
+                auto& listed = out_res.sakui_candidates;
+                if (std::none_of(listed.begin(), listed.end(),
+                                 [&](const SakuiCandidate& c) { return c.pv == reported.pv; })) {
+                    listed.back() = reported;  // cut off by the cap, behind lines that leave fewer pieces
+                }
                 out_res.sakui_truncated = trunc;
                 out_res.sakui_probe_nodes = src.sakui_probe_nodes_;
             };
@@ -7390,6 +7398,8 @@ private:
         std::chrono::steady_clock::time_point t0_;
         uint64_t nodes_ = 0;
         static constexpr uint64_t SAKUI_PROMO_RESERVE = 60000ULL;
+        static constexpr uint64_t SAKUI_LEAST_NODES = 60000ULL;
+        static constexpr uint64_t SAKUI_LEAST_CALL_NODES = 20000ULL;
         enum class NomAbortReason : uint8_t {
             NONE = 0,
             NODE_LIMIT,
@@ -8467,6 +8477,11 @@ private:
             std::vector<Move> pv;
         };
         using SurplusMemo = std::unordered_map<uint64_t, SurplusEntry>;
+        int surplus_goal_ = 0;  // min_surplus_rec stops at a line that leaves this many pieces
+
+        static uint64_t surplus_key(uint64_t key, int plies) {
+            return key ^ (static_cast<uint64_t>(plies) * 0x9e3779b97f4a7c15ULL);
+        }
 
         // 1: the side to move at pos is mated within `plies`, 0: it is not, -1: undecided.
         int nominal_mate_within(Position& pos, int plies, std::vector<uint64_t>& path) {
@@ -8483,7 +8498,7 @@ private:
                             std::vector<uint64_t>& path, SurplusMemo& memo, std::vector<Move>& pv) {
             const int hand = hand_total(pos.hand[BLACK]);
             // Each remaining attacker move drops at most one piece.
-            if (bound <= std::max(0, hand - (plies + 1) / 2) || check_abort()) return bound;
+            if (bound <= std::max(surplus_goal_, hand - (plies + 1) / 2) || check_abort()) return bound;
             const uint64_t key0 = nominal_key(pos);
             if (path_contains(path, key0)) return bound;
             MoveList moves;
@@ -8500,7 +8515,7 @@ private:
                 pos.generate_checks(moves);
             }
             if (moves.overflowed) { ++surplus_undecided_; return bound; }
-            const uint64_t mkey = key0 ^ (static_cast<uint64_t>(plies) * 0x9e3779b97f4a7c15ULL);
+            const uint64_t mkey = surplus_key(key0, plies);
             if (auto it = memo.find(mkey); it != memo.end()) {
                 if (it->second.surplus >= 0) {
                     if (it->second.surplus >= bound) return bound;
@@ -8531,7 +8546,7 @@ private:
             };
             if (pos.side == BLACK) {
                 for (Move m : moves) {
-                    if (aborted_ || bound == 0) break;
+                    if (aborted_ || bound <= surplus_goal_) break;
                     NominalOutcome co;
                     if (proven_only && plies > 1 &&
                         !nproof_probe(nominal_key(pos.child_board_hash(m), pos.child_black_hand(m), WHITE),
@@ -8545,7 +8560,7 @@ private:
                 bool undecided = false;
                 for (Move d : moves) {
                     if (is_interposition(pos, d)) { inters.push_back(d); continue; }
-                    if (aborted_ || undecided) break;
+                    if (aborted_ || undecided || bound <= surplus_goal_) break;
                     int len = 2;
                     for (; len < plies; len += 2) {
                         const int r = child_within(d, len - 1);
@@ -8560,7 +8575,7 @@ private:
                 // of these it meets; taking all of them keeps the choice independent of move order.
                 MoveList cands;
                 for (Move d : inters) {
-                    if (aborted_ || undecided || bound == 0) break;
+                    if (aborted_ || undecided || bound <= surplus_goal_) break;
                     if (l0 < plies && check_futile_dfpn(pos, key0, d, l0, path)) continue;
                     if (child_within(d, plies - 3) != 0 || child_within(d, plies - 1) != 1) continue;
                     if (l0 < plies) cands.push_back(d);
@@ -8808,6 +8823,63 @@ private:
             std::vector<SakuiCandidate> cands;
         };
 
+        // The enumeration follows one check per node. The checks stored with the proofs only keep the length,
+        // so it takes the reported line's, and off that line one that leaves no more pieces than it does.
+        std::unordered_map<uint64_t, Move> sakui_line_;
+        int sakui_surplus_ = -1;           // pieces the reported line leaves; -1: follow the stored checks
+        SurplusMemo sakui_least_[2];       // by proven_only
+        uint64_t sakui_least_nodes_ = 0;   // left for looking for such checks, so that it cannot starve the list
+        bool sakui_least_cut_ = false;     // that allowance ran out: equally good lines may be missing
+
+        void follow_in_sakui(Position pos, const SakuiCandidate& line) {
+            sakui_surplus_ = line.surplus_count;
+            sakui_least_nodes_ = SAKUI_LEAST_NODES;
+            sakui_least_cut_ = false;
+            sakui_line_.clear();
+            for (auto& memo : sakui_least_) memo.clear();
+            for (size_t i = 0; i < line.pv.size(); ++i) {
+                sakui_line_[surplus_key(nominal_key(pos), line.plies - static_cast<int>(i))] = line.pv[i];
+                pos.do_move(line.pv[i]);
+            }
+        }
+
+        // none: there is no such check, or none was found within the allowance (sakui_least_cut_).
+        Move sakui_check(Position& pos, int plies_left, std::vector<uint64_t>& path) {
+            const uint64_t key0 = nominal_key(pos);
+            if (auto it = sakui_line_.find(surplus_key(key0, plies_left)); it != sakui_line_.end()) return it->second;
+            if (sakui_surplus_ < 0) return Move::none();
+            const uint64_t before = nodes_;
+            const uint64_t all_nodes = max_nodes_;
+            max_nodes_ = std::min(all_nodes, nodes_ + std::min(SAKUI_LEAST_CALL_NODES, sakui_least_nodes_));
+            surplus_goal_ = sakui_surplus_;
+            Move check = Move::none();
+            NominalOutcome sooner;
+            if (plies_left >= 3 && nominal_mate_within(pos, plies_left - 2, path) > 0 &&
+                nproof_probe(key0, static_cast<uint16_t>(plies_left - 2), sooner)) {
+                check = sooner.best_move;  // so the defence that led here is not among the longest
+            } else {
+                for (bool proven_only : {true, false}) {
+                    std::vector<Move> line;
+                    if (min_surplus_rec(pos, plies_left, sakui_surplus_ + 1, proven_only, path,
+                                        sakui_least_[proven_only], line) <= sakui_surplus_) {
+                        check = line.front();
+                        break;
+                    }
+                }
+            }
+            surplus_goal_ = 0;
+            max_nodes_ = all_nodes;
+            sakui_least_nodes_ -= std::min(sakui_least_nodes_, nodes_ - before);
+            if (aborted_) {
+                sakui_least_cut_ = true;
+                if (abort_reason_ == NomAbortReason::NODE_LIMIT && nodes_ < all_nodes) {
+                    abort_reason_ = check_global_stop_now();
+                    aborted_ = abort_reason_ != NomAbortReason::NONE;
+                }
+            }
+            return check;
+        }
+
         SakuiEnumRes enumerate_sakui_or(Position& pos, int plies_left, std::vector<uint64_t>& path,
                                         size_t max_cands, bool& truncated,
                                         std::unordered_map<uint64_t, SakuiEnumRes>& memo) {
@@ -8831,19 +8903,19 @@ private:
             uint64_t mkey = key0 ^ (static_cast<uint64_t>(plies_left) * 0x9e3779b97f4a7c15ULL);
             auto mit = memo.find(mkey);
             if (mit != memo.end()) return mit->second;
-            path.push_back(key0);
 
             MoveList checks;
             pos.generate_checks(checks);
             NominalOutcome no;
             Move pmove = Move::none();
-            if (nproof_probe(key0, static_cast<uint16_t>(plies_left), no) && !no.best_move.is_none()) {
-                pmove = no.best_move;
-            }
-            if (!pmove.is_none()) {
-                for (size_t i = 0; i < checks.size(); ++i) {
-                    if (checks[i] == pmove) { if (i != 0) std::swap(checks[0], checks[i]); break; }
+            auto follow = [&](Move m) {
+                pmove = m;
+                for (size_t i = 1; i < checks.size(); ++i) {
+                    if (checks[i] == m) { std::swap(checks[0], checks[i]); break; }
                 }
+            };
+            if (nproof_probe(key0, static_cast<uint16_t>(plies_left), no) && !no.best_move.is_none()) {
+                follow(no.best_move);
             }
 
             // WP-5-1A: Enumerate all immediate mate-in-1 checks at the final OR ply.
@@ -8868,7 +8940,6 @@ private:
                     local_trunc = true;
                     truncated = true;
                 }
-                path.pop_back();
                 SakuiEnumRes res;
                 res.mated = true;
                 res.plies = 1;
@@ -8877,6 +8948,9 @@ private:
                 if (!local_trunc && memo.size() < 65536) memo[mkey] = res;
                 return res;
             }
+            if (Move m = sakui_check(pos, plies_left, path); !m.is_none()) follow(m);
+            if (aborted_) { truncated = true; return {}; }
+            path.push_back(key0);
 
             bool local_path_dep = false;
             bool prior_sub_trunc = false;

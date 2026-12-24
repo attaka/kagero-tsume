@@ -6778,7 +6778,7 @@ private:
                                NominalExclusionSolver* futility_oracle = nullptr,
                                int target_len = 0)
             : max_nodes_(max_nodes), max_ms_(max_ms),
-              hint_solver_(hint_solver), max_surplus_(max_surplus),
+              hint_solver_(hint_solver), tie_nodes_left_(max_nodes / 64), max_surplus_(max_surplus),
               futility_oracle_(futility_oracle), target_len_(target_len),
               t0_(std::chrono::steady_clock::now()),
               ntt_mask_(ntt_clusters_for_budget(max_nodes) - 1) {}
@@ -7375,6 +7375,8 @@ private:
         uint64_t sakui_1c_probe_nodes_ = 0;
         double max_ms_;
         const DfPnSolver* hint_solver_ = nullptr;
+        static constexpr uint64_t TIE_BREAK_NODES = 2000; // cap of one same-length interposition tie-break
+        uint64_t tie_nodes_left_;                         // allowance for all of them, outside max_nodes_
         int max_surplus_ = -1; // -1: unrestricted (Phase 1), >= 0: require terminal surplus_count <= max_surplus_
         NominalExclusionSolver* futility_oracle_ = nullptr;
         int target_len_ = 0;
@@ -8649,20 +8651,29 @@ private:
                 NominalExclusionSolver* fo = (futility_oracle_ != nullptr) ? futility_oracle_ : this;
                 if (fo->check_futile_dfpn(pos, key0, d, l0, path)) {
                     // It does not lengthen the line, but one that ties l0 and leaves fewer pieces is still the
-                    // representative defence (same rule as enumerate_sakui_and).
-                    if (l0 < 2 || best.surplus_count == 0) continue;
-                    pos.do_move(d);
-                    uint64_t tk = nominal_key(pos);
-                    Eval sub;
-                    if (!path_contains(path, tk)) {
-                        NominalOutcome co;
-                        if (nproof_probe(tk, static_cast<uint16_t>(l0 - 1), co) ||
-                            mid_nominal_or(pos, INF_PN - 1, INF_PN - 1, l0 - 1, path).pn == 0) {
-                            sub = extract_dfpn_pv_or(pos, l0 - 1, path);
-                        }
+                    // representative defence (same rule as enumerate_sakui_and). Only a tie-break, so it uses
+                    // mates already proven and an allowance of its own: what it spends is not charged to the
+                    // caller's budget, and running out keeps the line already found. It works on copies, so an
+                    // abort leaves nothing to unwind.
+                    if (l0 < 2 || best.surplus_count == 0 || tie_nodes_left_ == 0) continue;
+                    Position tie_pos = pos;
+                    tie_pos.do_move(d);
+                    const uint64_t tk = nominal_key(tie_pos);
+                    NominalOutcome co;
+                    if (path_contains(path, tk) || !nproof_probe(tk, static_cast<uint16_t>(l0 - 1), co)) continue;
+                    std::vector<uint64_t> tie_path = path;
+                    const uint64_t saved_max_nodes = max_nodes_;
+                    const uint64_t start_nodes = nodes_;
+                    max_nodes_ = start_nodes + std::min(TIE_BREAK_NODES, tie_nodes_left_);
+                    Eval sub = extract_dfpn_pv_or(tie_pos, l0 - 1, tie_path);
+                    const uint64_t used = nodes_ - start_nodes;
+                    tie_nodes_left_ -= std::min(used, tie_nodes_left_);
+                    max_nodes_ = saved_max_nodes + used;
+                    if (aborted_) {
+                        if (abort_reason_ != NomAbortReason::NODE_LIMIT) { path.pop_back(); return {}; }
+                        clear_abort();
+                        continue;
                     }
-                    pos.undo_move(d);
-                    if (aborted_) { path.pop_back(); return {}; }
                     if (sub.mated && better_defence(sub.plies + 1, sub.surplus_count, best.plies, best.surplus_count)) {
                         best.plies = sub.plies + 1;
                         best.surplus_count = sub.surplus_count;

@@ -36,6 +36,11 @@ EVALS = [
     ("6kS1/5g3/4R2+R1/9/9/9/9/9/9 b B 1", "▲５一飛", "same_length_yozume"),
 ]
 
+# Comparing same-length interpositions is optional work: it must not use up the nominal node budget and
+# lose a length that fits in it (this ended with status=UNKNOWN). 1 thread, about a third of the budget.
+BUDGET = ("6nk1/9/2R5p/6G2/1+B7/9/9/9/9 b SL 1",
+          ["--shortest", "--nodes", "100000", "--nominal-nodes", "20000", "--nominal-ms", "60000"], "7")
+
 
 def run(binary, sfen, opts):
     return subprocess.run([binary, "--sfen", sfen] + opts, capture_output=True, text=True, timeout=120)
@@ -65,6 +70,12 @@ def main():
             results.append(ok)
             print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts)} --eval {move}"
                   f" got={m and m.groups()} (want {kind}, 0)")
+    sfen, opts, want = BUDGET
+    p = run(args.bin, sfen, opts)
+    m = re.search(r"NoMudaai: plies=(\d+) .* status=(\w+)", p.stdout)
+    ok = p.returncode == 0 and m is not None and m.groups() == (want, "OPERATIONAL")
+    results.append(ok)
+    print(f"[{'PASS' if ok else 'FAIL'}] {sfen} nominal budget got={m and m.groups()} (want {want}, OPERATIONAL)")
     fails = results.count(False)
     print(f"Summary: PASS={len(results) - fails} FAIL={fails}")
     return 1 if fails else 0

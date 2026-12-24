@@ -43,6 +43,19 @@ EVALS = [
     ("6kS1/5g3/4R2+R1/9/9/9/9/9/9 b B 1", "▲５一飛", "same_length_yozume"),
 ]
 
+# (sfen, NoMudaai (plies, surplus_r)): the NoMudaai line must be the one with the fewest pieces left among the
+# lines of its length, so --eval finds no better one and the sakui candidates start with an equally good line.
+NOMINALS = [
+    ("9/5Pk2/9/6PS1/1R7/9/9/9/9 b R2S 1", (5, 0)),
+    ("5b2k/9/9/6SP1/9/9/9/9/9 b G2S 1", (9, 0)),
+    ("9/8k/6Gg1/5NP2/9/9/9/9/9 b GSL 1", (9, 0)),
+    # The length rests on interpositions that a threshold two plies shorter would all call futile.
+    ("6l2/4slk2/1R3np2/2B4+R1/7P1/9/9/9/9 b BL 1", (5, 1)),
+    ("5G1g1/7gk/9/6+N+L1/9/9/7R1/9/9 b SLP 1", (5, 2)),
+    # The candidate enumeration does not reach the best line by itself.
+    ("9/7k1/5G3/6+S2/9/9/9/9/9 b GN 1", (7, 0)),
+]
+
 # Comparing same-length interpositions is optional work: it must not use up the nominal node budget and
 # lose a length that fits in it (this ended with status=UNKNOWN). 1 thread, about a third of the budget.
 BUDGET = ("6nk1/9/2R5p/6G2/1+B7/9/9/9/9 b SL 1",
@@ -77,6 +90,17 @@ def main():
             results.append(ok)
             print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts)} --eval {move}"
                   f" got={m and m.groups()} (want {kind}, 0)")
+    for sfen, want in NOMINALS:
+        for opts in SHORTEST:
+            out = run(args.bin, sfen, opts + ["--eval", "--sakui-mode"]).stdout
+            n = re.search(r"NoMudaai: plies=(\d+) .* surplus_r=(\d+)", out)
+            b = re.search(r"better_no_surplus=(\d+)", out)
+            k = re.search(r"top1_surplus_r=(\d+)", out)
+            got = (n and tuple(map(int, n.groups())), b and int(b[1]), k and int(k[1]))
+            ok = got == (want, 0, want[1])
+            results.append(ok)
+            print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts)} nominal, better, top1 surplus={got}"
+                  f" (want {(want, 0, want[1])})")
     sfen, opts, want = BUDGET
     p = run(args.bin, sfen, opts)
     m = re.search(r"NoMudaai: plies=(\d+) .* status=(\w+)", p.stdout)

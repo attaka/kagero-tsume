@@ -2553,6 +2553,18 @@ public:
                             best_plies = vr.plies;
                         }
                     }
+                    if (last_proven_target == 0 && res.surplus_count > 0 && !aborted_) {
+                        // The first line was already the shortest, so it still comes from verify_from_tt, which
+                        // only looks at checks proven by the search. Look for an equally short line that leaves
+                        // fewer pieces. The bounded tables hold no proof of this length, hence the overall cap.
+                        auto vr = verify_from_bounded_tt(pos, best_plies, /*deep_tiebreak_nodes=*/20000,
+                                                         /*allow_surplus_tiebreak=*/true, /*cap_whole_run=*/true);
+                        if (vr.ok && vr.plies == best_plies && vr.surplus_count < res.surplus_count) {
+                            res.pv = std::move(vr.pv);
+                            res.surplus_count = vr.surplus_count;
+                            res.surplus = (vr.surplus_count > 0);
+                        }
+                    }
                     if (!aborted_ && (best_plies <= 1 || best_plies - 2 <= lb)) {
                         res.shortest_proven = true;
                     }
@@ -5871,12 +5883,13 @@ private:
 
     VerifyResult verify_from_bounded_tt(Position pos, int max_plies,
                                         size_t deep_tiebreak_nodes = 1500,
-                                        bool allow_surplus_tiebreak = true) {
+                                        bool allow_surplus_tiebreak = true,
+                                        bool cap_whole_run = false) { // budget covers every node, not only tie-breaks
         std::unordered_map<BoundedVerifyKey, BoundedMemoEntry, BoundedVerifyKeyHash> memo;
         std::vector<ExactVerifyKey> active;
         uint64_t root_blo = 0, root_bhi = 0;
         return verify_bounded_rec(pos, max_plies, memo, active, root_blo, root_bhi,
-                                  deep_tiebreak_nodes, false, allow_surplus_tiebreak);
+                                  deep_tiebreak_nodes, cap_whole_run, allow_surplus_tiebreak);
     }
 
     VerifyResult verify_bounded_rec(Position& pos, int plies_left,

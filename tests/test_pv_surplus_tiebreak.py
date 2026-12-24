@@ -3,7 +3,8 @@
 attacker the fewest pieces in hand (RULING-08). It used to take the one that left the most, so the PV
 showed a surplus although a same-length defence without surplus existed, and --eval filed genuine
 same-length second solutions under "surplus". With --shortest the attacker must likewise take the
-equally short check that leaves the fewest.
+equally short check that leaves the fewest. --eval must not call a second solution better than the main
+line unless one of its shortest lines really leaves fewer pieces.
 
 Synthetic positions. The strict lengths and surplus counts were confirmed by an independent full-width
 search over all checks and all replies.
@@ -37,14 +38,20 @@ LINES = [
     ("4k+l3/9/6R2/9/9/9/9/9/9 b G2SN 1", SHORTEST, (7, 0), None),
 ]
 
-# (sfen, first move, finding): another first move of the same length, also without surplus.
+# (sfen, ply, move, finding, alt_surplus_r): another move there with the same length as the main line, and the
+# fewest pieces its shortest lines leave.
 EVALS = [
-    ("9/6+P1k/6r2/9/8B/9/9/9/9 b RG 1", "▲１一飛打", "same_length_yozume"),
-    ("6kS1/5g3/4R2+R1/9/9/9/9/9/9 b B 1", "▲５一飛", "same_length_yozume"),
+    ("9/6+P1k/6r2/9/8B/9/9/9/9 b RG 1", 1, "▲１一飛打", "same_length_yozume", 0),
+    ("6kS1/5g3/4R2+R1/9/9/9/9/9/9 b B 1", 1, "▲５一飛", "same_length_yozume", 0),
+    # A line that leaves fewer pieces exists, but only if one side plays a longer or shorter move than it should.
+    ("7k1/4B1g1p/7+l1/6+S2/3B5/9/9/9/9 b G 1", 1, "▲３二角", "same_length_yozume", 1),
+    ("5G1s1/6pk1/6s2/5p1s1/8N/9/9/9/9 b RSNL 1", 5, "▲１二銀", "same_length_yozume", 2),
+    ("1B2k4/3s5/2G+s1p+l2/5+S3/9/9/9/9/9 b RG 1", 3, "▲６三角", "same_length_yozume", 1),
 ]
 
 # (sfen, NoMudaai (plies, surplus_r)): the NoMudaai line must be the one with the fewest pieces left among the
-# lines of its length, so --eval finds no better one and the sakui candidates start with an equally good line.
+# lines of its length, so --eval finds no better one, and the sakui candidates include it and start with an
+# equally good line.
 NOMINALS = [
     ("9/5Pk2/9/6PS1/1R7/9/9/9/9 b R2S 1", (5, 0)),
     ("5b2k/9/9/6SP1/9/9/9/9/9 b G2S 1", (9, 0)),
@@ -54,6 +61,8 @@ NOMINALS = [
     ("5G1g1/7gk/9/6+N+L1/9/9/7R1/9/9 b SLP 1", (5, 2)),
     # The candidate enumeration does not reach the best line by itself.
     ("9/7k1/5G3/6+S2/9/9/9/9/9 b GN 1", (7, 0)),
+    # The enumeration found nothing at this length and listed 11-ply lines instead.
+    ("5Sl1k/6P2/6nP1/9/9/9/2+R6/9/9 b S 1", (3, 0)),
 ]
 
 # Comparing same-length interpositions is optional work: it must not use up the nominal node budget and
@@ -82,25 +91,28 @@ def main():
             results.append(ok)
             print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts) or 'normal'}"
                   f" strict={got_s} (want {strict}) nominal={got_n} (want {nominal})")
-    for sfen, move, kind in EVALS:
-        for opts in SHORTEST:
+    for sfen, ply, move, kind, surplus in EVALS:
+        # With 4 threads the main line may take the other of two equally good moves; then only ply 1 is fixed.
+        for opts in SHORTEST if ply == 1 else SHORTEST[:1]:
             p = run(args.bin, sfen, opts + ["--eval"])
-            m = re.search(rf"\[(\w+)\] ply=1 move={move} .*alt_surplus_r=(\d+)", p.stdout)
-            ok = p.returncode == 0 and m is not None and m.groups() == (kind, "0")
+            m = re.search(rf"\[(\w+)\] ply={ply} move={move} .*alt_surplus_r=(\d+)", p.stdout)
+            ok = p.returncode == 0 and m is not None and m.groups() == (kind, str(surplus))
             results.append(ok)
-            print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts)} --eval {move}"
-                  f" got={m and m.groups()} (want {kind}, 0)")
+            print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts)} --eval {ply} {move}"
+                  f" got={m and m.groups()} (want {kind}, {surplus})")
     for sfen, want in NOMINALS:
         for opts in SHORTEST:
             out = run(args.bin, sfen, opts + ["--eval", "--sakui-mode"]).stdout
             n = re.search(r"NoMudaai: plies=(\d+) .* surplus_r=(\d+)", out)
             b = re.search(r"better_no_surplus=(\d+)", out)
-            k = re.search(r"top1_surplus_r=(\d+)", out)
-            got = (n and tuple(map(int, n.groups())), b and int(b[1]), k and int(k[1]))
-            ok = got == (want, 0, want[1])
+            k = re.search(r"top1_plies=(\d+) .*top1_surplus_r=(\d+)", out)
+            pv = re.search(r"PV \(NoMudaai USI\): (.*)", out) or re.search(r"PV \(USI\): (.*)", out)
+            listed = pv is not None and pv[1] in re.findall(r"\[Sakui #\d+\] .*\| USI: (.*)", out)
+            got = (n and tuple(map(int, n.groups())), b and int(b[1]), k and tuple(map(int, k.groups())), listed)
+            ok = got == (want, 0, want, True)
             results.append(ok)
-            print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts)} nominal, better, top1 surplus={got}"
-                  f" (want {(want, 0, want[1])})")
+            print(f"[{'PASS' if ok else 'FAIL'}] {sfen} {' '.join(opts)} nominal, better, top1, listed={got}"
+                  f" (want {(want, 0, want, True)})")
     sfen, opts, want = BUDGET
     p = run(args.bin, sfen, opts)
     m = re.search(r"NoMudaai: plies=(\d+) .* status=(\w+)", p.stdout)

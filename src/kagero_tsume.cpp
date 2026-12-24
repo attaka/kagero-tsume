@@ -3621,9 +3621,14 @@ public:
                         if (out.status == NominalExclusionSolver::EvalStatus::MATED) {
                             int alt_plies = out.plies + 1;
                             int alt_sur_r = out.surplus_count;
-                            if (alt_plies == rem && alt_sur_r > 0) {
-                                alt_sur_r = nom_eval.refine_defender_surplus(
-                                    cur, rem - 1, alt_sur_r, prefix_path, branch_max_nodes, BRANCH_MAX_MS);
+                            if (alt_plies == rem) {
+                                // out.plies is the shortest length, but the play inside out.pv need not be the
+                                // shortest for both sides, so its surplus can be off in either direction.
+                                auto least = nom_eval.eval_defender_surplus(
+                                    cur, rem - 1, prefix_path, branch_max_nodes, BRANCH_MAX_MS);
+                                if (!least.exact || least.surplus < 0) eres.unknown_branches++;
+                                if (least.surplus < 0) { cur.undo_move(m); continue; }
+                                alt_sur_r = least.surplus;
                             }
                             if (alt_plies < rem) {
                                 eres.shorter_yozume++;
@@ -6832,26 +6837,34 @@ private:
             return {EvalStatus::NO_MATE_IN_BOUND, 0, 0, {}, nodes_};
         }
 
+        struct LeastSurplus {
+            int surplus = -1;     // -1: no line below the bound was found
+            bool exact = false;   // searched to the end: no line leaves fewer (or none is below the bound)
+            std::vector<Move> pv;
+        };
+
         // Fewest pieces left over among the length-optimal lines from pos, whose nominal length is `plies`:
         // the attacker only plays checks that keep that length, the defender only defences that reach it, and
         // RULING-08 makes both prefer the smaller surplus, so the minimum over those lines is the value.
-        // Returns `bound` when no line below it was found (none exists, or the budget ran out).
-        int min_surplus_line(Position pos, int plies, int bound, std::vector<uint64_t> path,
-                             std::vector<Move>& pv) {
+        // Only lines that leave fewer than `bound` pieces are looked for.
+        LeastSurplus least_surplus(Position pos, int plies, int bound, std::vector<uint64_t> path) {
+            LeastSurplus res;
             // First only through checks already proven to mate: cheap, and it leaves less for the full pass.
             for (bool proven_only : {true, false}) {
                 SurplusMemo memo;
-                bound = min_surplus_rec(pos, plies, bound, proven_only, path, memo, pv);
+                surplus_undecided_ = 0;
+                const int s = min_surplus_rec(pos, plies, bound, proven_only, path, memo, res.pv);
+                if (s < bound) res.surplus = bound = s;
             }
-            return bound;
+            res.exact = res.surplus == 0 || (!aborted_ && surplus_undecided_ == 0);
+            return res;
         }
 
-        int refine_defender_surplus(const Position& pos, int target_plies, int cur_surplus,
-                                    const std::vector<uint64_t>& prefix_path,
-                                    uint64_t max_nodes, double max_ms) {
+        LeastSurplus eval_defender_surplus(const Position& pos, int plies, const std::vector<uint64_t>& prefix_path,
+                                           uint64_t max_nodes, double max_ms) {
+            constexpr int ANY_HAND = 39;  // more than all pieces but the kings
             reset_budget(max_nodes, max_ms);
-            std::vector<Move> pv;
-            return min_surplus_line(pos, target_plies, cur_surplus, prefix_path, pv);
+            return least_surplus(pos, plies, ANY_HAND, prefix_path);
         }
 
         EvalOutcome eval_attacker_bounded(Position pos, int start_plies, int max_plies,
@@ -7102,6 +7115,10 @@ private:
                 src.same_to_probe_budget_ = 0;
                 src.sakui_1c_abs_max_nodes_ = 0;
                 src.sakui_1c_ceiling_active_ = false;
+                // The enumeration needs proofs at exactly this length; the line may come from a longer search.
+                Position ep0 = root;
+                std::vector<uint64_t> epath0;
+                src.mid_nominal_or(ep0, INF_PN - 1, INF_PN - 1, target_len, epath0);
                 Position ep1 = root;
                 std::vector<uint64_t> epath1;
                 epath1.reserve(static_cast<size_t>(target_len + 4));
@@ -7109,16 +7126,17 @@ private:
                 bool trunc1 = false;
                 auto er1 = src.enumerate_sakui_or(ep1, target_len, epath1, cap, trunc1, memo1);
                 const bool aborted1 = src.aborted_;
-                if (!er1.mated || er1.cands.empty()) {
-                    if (aborted1 || trunc1) out_res.sakui_truncated = true;
+                const bool phase1_ok = er1.mated && !er1.cands.empty();
+                // The enumeration only follows part of the tree, so it can miss the line reported as the PV.
+                er1.cands.insert(er1.cands.begin(), SakuiCandidate{
+                    out_res.pv, static_cast<int>(out_res.pv.size()), compute_pv_surplus_count(root, out_res.pv)});
+                if (!phase1_ok) {
+                    out_res.sakui_candidates = std::move(er1.cands);
+                    out_res.sakui_truncated = true;
                     out_res.sakui_probe_nodes = src.sakui_probe_nodes_;
                     src.enable_1c_ = true;
                     return;
                 }
-
-                // The enumeration only follows part of the tree, so it can miss the line reported as the PV.
-                er1.cands.insert(er1.cands.begin(), SakuiCandidate{
-                    out_res.pv, static_cast<int>(out_res.pv.size()), compute_pv_surplus_count(root, out_res.pv)});
 
                 // Phase 2: Enrich with WP-5-1C under an independent remaining budget.
                 // Phase 1 candidates are preserved even if Phase 2 aborts.
@@ -7157,10 +7175,10 @@ private:
                 s1.clear_abort();
                 s1.max_nodes_ = max_nodes;
                 s1.max_ms_ = max_ms;
-                std::vector<Move> less;
-                if (s1.min_surplus_line(root, target_len, sur1, {}, less) < sur1 &&
-                    static_cast<int>(less.size()) == target_len && verify_line_modulo(root, less)) {
-                    best_ev.pv = std::move(less);
+                LeastSurplus less = s1.least_surplus(root, target_len, sur1, {});
+                if (less.surplus >= 0 && static_cast<int>(less.pv.size()) == target_len &&
+                    verify_line_modulo(root, less.pv)) {
+                    best_ev.pv = std::move(less.pv);
                 }
             }
             Result res{std::move(best_ev.pv), true, s1.nodes_, {}, false, !exhausted};
@@ -7368,6 +7386,7 @@ private:
         const DfPnSolver* hint_solver_ = nullptr;
         static constexpr uint64_t TIE_BREAK_NODES = 2000; // cap of one same-length interposition tie-break
         uint64_t tie_nodes_left_;                         // allowance for all of them, outside max_nodes_
+        uint64_t surplus_undecided_ = 0;                  // children least_surplus could not decide
         std::chrono::steady_clock::time_point t0_;
         uint64_t nodes_ = 0;
         static constexpr uint64_t SAKUI_PROMO_RESERVE = 60000ULL;
@@ -8458,7 +8477,7 @@ private:
             return o.pn == 0 ? 1 : (o.dn == 0 ? 0 : -1);
         }
 
-        // See min_surplus_line. pos has nominal length `plies`; a move is followed only when it is proven to
+        // See least_surplus. pos has nominal length `plies`; a move is followed only when it is proven to
         // keep the line at that length.
         int min_surplus_rec(Position& pos, int plies, int bound, bool proven_only,
                             std::vector<uint64_t>& path, SurplusMemo& memo, std::vector<Move>& pv) {
@@ -8480,7 +8499,7 @@ private:
             } else {
                 pos.generate_checks(moves);
             }
-            if (moves.overflowed) return bound;
+            if (moves.overflowed) { ++surplus_undecided_; return bound; }
             const uint64_t mkey = key0 ^ (static_cast<uint64_t>(plies) * 0x9e3779b97f4a7c15ULL);
             if (auto it = memo.find(mkey); it != memo.end()) {
                 if (it->second.surplus >= 0) {
@@ -8491,6 +8510,7 @@ private:
                 if (it->second.none_below >= bound) return bound;
             }
             const int bound0 = bound;
+            const uint64_t undecided0 = surplus_undecided_;
             path.push_back(key0);
             std::vector<Move> sub;
             auto follow = [&](Move m) {
@@ -8506,9 +8526,9 @@ private:
                 pos.do_move(m);
                 const int r = path_contains(path, nominal_key(pos)) ? 0 : nominal_mate_within(pos, n, path);
                 pos.undo_move(m);
+                if (r < 0) ++surplus_undecided_;
                 return r;
             };
-            bool undecided = false;
             if (pos.side == BLACK) {
                 for (Move m : moves) {
                     if (aborted_ || bound == 0) break;
@@ -8516,25 +8536,24 @@ private:
                     if (proven_only && plies > 1 &&
                         !nproof_probe(nominal_key(pos.child_board_hash(m), pos.child_black_hand(m), WHITE),
                                       static_cast<uint16_t>(plies - 1), co)) continue;
-                    const int r = child_within(m, plies - 1);
-                    if (r < 0) undecided = true;
-                    if (r > 0) follow(m);
+                    if (child_within(m, plies - 1) > 0) follow(m);
                 }
             } else {
                 // Real defences first: they fix l0, the length an interposition has to beat or tie.
                 MoveList inters;
                 int l0 = 0;
+                bool undecided = false;
                 for (Move d : moves) {
                     if (is_interposition(pos, d)) { inters.push_back(d); continue; }
-                    if (aborted_) break;
+                    if (aborted_ || undecided) break;
                     int len = 2;
                     for (; len < plies; len += 2) {
                         const int r = child_within(d, len - 1);
-                        if (r < 0) undecided = true;
+                        undecided = undecided || r < 0;
                         if (r != 0) break;
                     }
                     l0 = std::max(l0, len);
-                    if (len == plies && !undecided) follow(d);
+                    if (len == plies) follow(d);
                 }
                 // Interpositions that give the line its length: any that ties l0, else those not futile at the
                 // highest threshold some candidate passes. The scan in extract_dfpn_pv_and accepts the first
@@ -8558,7 +8577,7 @@ private:
                 }
             }
             path.pop_back();
-            if (!aborted_ && !undecided && memo.size() < MAX_MEMO_ENTRIES) {
+            if (!aborted_ && surplus_undecided_ == undecided0 && memo.size() < MAX_MEMO_ENTRIES) {
                 SurplusEntry& e = memo[mkey];
                 if (bound < bound0) { e.surplus = bound; e.pv = pv; }
                 else e.none_below = std::max(e.none_below, bound0);
